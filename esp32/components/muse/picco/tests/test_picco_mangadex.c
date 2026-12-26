@@ -647,6 +647,27 @@ int main(void)
         char nm[32];
         picco_md_safe_name("Foo\nBar", nm, sizeof(nm));
         CHECK(strcmp(nm, "Foo Bar") == 0);
+        /* Invisible operators/format controls the Reddit/Dash News
+         * tables already drop: U+2061-2064, U+206A-206F, Arabic
+         * mark U+061C, variation selectors U+FE00-FE0F and
+         * interlinear anchors U+FFF9-FFFB drew tofu in titles,
+         * an operator-only en title counted usable and shadowed
+         * the real one, and the folder differed from its twin. */
+        char t9[] = "Foo\xE2\x81\xA1" "Bar\xE2\x81\xA4" "Baz"
+                    "\xE2\x81\xAA" "Qux\xE2\x81\xAF";
+        picco_md_clean_str(t9); CHECK(strcmp(t9, "FooBarBazQux") == 0);
+        char t10[] = "\xD8\x9C" "Foo\xEF\xB8\x80" "Bar\xEF\xB8\x8F"
+                     "Baz\xEF\xBF\xB9" "Qux\xEF\xBF\xBB";
+        picco_md_clean_str(t10);
+        CHECK(strcmp(t10, "FooBarBazQux") == 0);
+        CHECK(!picco_md_str_usable("\xE2\x81\xA2"));     /* inv. times */
+        CHECK(!picco_md_str_usable("\xD8\x9C"));         /* Arabic mark */
+        CHECK(!picco_md_str_usable("\xEF\xB8\x8F"));     /* VS16 only */
+        CHECK(!picco_md_str_usable("\xEF\xBF\xBA"));     /* anchor only */
+        picco_md_safe_name("Foo\xE2\x81\xA3" "Bar", nm, sizeof(nm));
+        CHECK(strcmp(nm, "FooBar") == 0);
+        picco_md_safe_name("\xEF\xB8\x8F", nm, sizeof(nm));
+        CHECK(strcmp(nm, "Unknown") == 0);
     }
 
     /* A group credit with nothing safe_name keeps ("???", spaces,

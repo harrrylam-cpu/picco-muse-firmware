@@ -335,13 +335,27 @@ static size_t md_invisible_len(const unsigned char *p, bool *space)
     if (p[0] == 0xE2 && p[1] == 0x81) {
         unsigned char b = p[2];
         if (b == 0x9F) { *space = true; return 3; }
-        if (b == 0xA0 || (b >= 0xA6 && b <= 0xA9)) return 3;
+        /* Word joiner, invisible operators U+2061-2064, bidi
+         * isolates and deprecated format controls U+206A-206F:
+         * the Reddit/Dash News tables already drop these; here
+         * they drew tofu and an operator-only title shadowed
+         * the real localized one. */
+        if ((b >= 0xA0 && b <= 0xA4) || (b >= 0xA6 && b <= 0xAF))
+            return 3;
     }
     if (p[0] == 0xE3 && p[1] == 0x80 && p[2] == 0x80) {
         *space = true;
         return 3;
     }
     if (p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) return 3;
+    /* Arabic letter mark U+061C, variation selectors
+     * U+FE00-FE0F and interlinear anchors U+FFF9-FFFB: same
+     * invisible class, same tofu/shadowing/folder-twin bug. */
+    if (p[0] == 0xD8 && p[1] == 0x9C) return 2;
+    if (p[0] == 0xEF && p[1] == 0xB8 && p[2] >= 0x80 && p[2] <= 0x8F)
+        return 3;
+    if (p[0] == 0xEF && p[1] == 0xBF && p[2] >= 0xB9 && p[2] <= 0xBB)
+        return 3;
     return 0;
 }
 
