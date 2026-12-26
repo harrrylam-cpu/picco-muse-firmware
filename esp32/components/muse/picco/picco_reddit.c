@@ -636,6 +636,74 @@ static size_t html_tag_len(const char *p, bool *is_br)
     return 0;
 }
 
+/* Hidden HTML block at p (<!-- note -->, <script>..</script>,
+ * <style>..</style>, raw or entity-encoded like html_tag_len):
+ * the whole block drops, content included -- dropping only the
+ * tags would print the secret note / JS / CSS as comment words.
+ * An unclosed block eats the rest (it is all hidden); a stray
+ * closer drops alone. <scripture> is not a script tag: the
+ * name must end at a delimiter. Returns bytes to skip, 0 when
+ * p does not open a hidden block. */
+static bool ci_starts(const char *p, const char *word)
+{
+    for (; *word; p++, word++) {
+        char c = *p;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != *word) return false;
+    }
+    return true;
+}
+static size_t html_hidden_len(const char *p)
+{
+    bool encoded = strncmp(p, "&lt;", 4) == 0;
+    if (!encoded && p[0] != '<') return 0;
+    const char *q = p + (encoded ? 4 : 1);
+    const char *close = encoded ? "--&gt;" : "-->";
+    if (strncmp(q, "!--", 3) == 0) {
+        const char *e = strstr(q + 3, close);
+        return e ? (size_t)(e + strlen(close) - p) : strlen(p);
+    }
+    bool stray = *q == '/';
+    if (stray) q++;
+    const char *name = ci_starts(q, "script") ? "script"
+                       : ci_starts(q, "style") ? "style" : NULL;
+    if (!name) return 0;
+    const char *r = q + strlen(name);
+    if (*r != ' ' && *r != '\t' && *r != '/' && *r != '\n' &&
+        !(encoded ? strncmp(r, "&gt;", 4) == 0 : *r == '>'))
+        return 0;
+    /* End of the opening tag (attributes bounded like
+     * html_tag_len); a '<' inside means it was never a tag. */
+    const char *tag_end = NULL;
+    bool self_close = false;
+    for (const char *s = r; *s && s - p < 512; s++) {
+        if (encoded ? strncmp(s, "&gt;", 4) == 0 : *s == '>') {
+            tag_end = s + (encoded ? 4 : 1);
+            self_close = s > r && s[-1] == '/';
+            break;
+        }
+        if (*s == '<' || strncmp(s, "&lt;", 4) == 0) return 0;
+    }
+    if (!tag_end) return 0;
+    if (stray || self_close) return (size_t)(tag_end - p);
+    /* Content up to the matching closer, then the closer tag. */
+    for (const char *s = tag_end; *s; s++) {
+        const char *c = s + (encoded ? 4 : 1);
+        if (!(encoded ? strncmp(s, "&lt;", 4) == 0 : *s == '<') ||
+            *c != '/' || !ci_starts(c + 1, name))
+            continue;
+        const char *e = c + 1 + strlen(name);
+        if (*e != ' ' && *e != '\t' && *e != '/' && *e != '\n' &&
+            !(encoded ? strncmp(e, "&gt;", 4) == 0 : *e == '>'))
+            continue;
+        for (; *e && e - s < 512; e++)
+            if (encoded ? strncmp(e, "&gt;", 4) == 0 : *e == '>')
+                return (size_t)(e + (encoded ? 4 : 1) - p);
+        return strlen(p);   /* closer never ends: rest hidden */
+    }
+    return strlen(p);       /* unclosed: rest is script/style */
+}
+
 /* Copy link text, dropping nested image markup whole (a linked
  * image [![alt](img)](url) must not leave ![alt](img) behind)
  * and keeping nested link text. Plain bracketed words copy as-is. */
@@ -1250,6 +1318,26 @@ static bool strip_links(char *text)
                 copy_link_text(out, &o, sizeof(out),
                                open + 1, close, 0);
                 p = close + 1;
+                continue;
+            }
+        }
+        /* Hidden HTML block (<!-- note -->, <script>/<style>):
+         * drop whole, content included, separating glued
+         * words like <br> does. */
+        if (*p == '<' || *p == '&') {
+            size_t hl = html_hidden_len(p);
+            if (hl) {
+                const char *after = p + hl;
+                if (o && out[o - 1] != ' ' &&
+                    out[o - 1] != '\n' && *after &&
+                    *after != ' ' && *after != '\n' &&
+                    *after != '\t' && o + 1 < sizeof(out))
+                    out[o++] = ' ';
+                else if (o && (out[o - 1] == ' ' ||
+                               out[o - 1] == '\n'))
+                    while (*after == ' ' || *after == '\t')
+                        after++;
+                p = after;
                 continue;
             }
         }

@@ -1237,6 +1237,50 @@ int main(void)
         CHECK(strcmp(posts[0].body, "More hidden tail") == 0);
     }
 
+    /* Hidden HTML pasted into a comment (<!-- note -->,
+     * <script>/<style> blocks): the whole block is syntax /
+     * code, never words -- dropping only the tags would print
+     * the secret note and the JS/CSS. Entity-encoded form in
+     * a post body drops too; an unclosed block eats the rest
+     * (it is all hidden), a stray closer drops alone, and
+     * <scripture> is not a script tag. */
+    {
+        static const char *HIDDENC =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"hi <!-- secret note --> there friend\","
+            "\"author\":\"a\"},"
+            "{\"text\":\"hi<!--x-->there friend\",\"author\":\"b\"},"
+            "{\"text\":\"<script>alert(1)</script>real words here\","
+            "\"author\":\"c\"},"
+            "{\"text\":\"before <style>.x{color:red}</style> "
+            "after words\",\"author\":\"d\"},"
+            "{\"text\":\"keep this <!-- unclosed note\","
+            "\"author\":\"e\"},"
+            "{\"text\":\"</script>hello there friend\","
+            "\"author\":\"f\"},"
+            "{\"text\":\"<script src=\\\"https://x.example/a.js\\\">"
+            "</script>words here now\",\"author\":\"g\"},"
+            "{\"text\":\"<scripture> stays here ok\","
+            "\"author\":\"h\"}]}";
+        cn = picco_reddit_parse_gas_comments(HIDDENC, top, 32);
+        CHECK(cn == 8);
+        CHECK(strcmp(top[0].text, "hi there friend") == 0);
+        CHECK(strcmp(top[1].text, "hi there friend") == 0);
+        CHECK(strcmp(top[2].text, "real words here") == 0);
+        CHECK(strcmp(top[3].text, "before after words") == 0);
+        CHECK(strcmp(top[4].text, "keep this") == 0);
+        CHECK(strcmp(top[5].text, "hello there friend") == 0);
+        CHECK(strcmp(top[6].text, "words here now") == 0);
+        CHECK(strcmp(top[7].text, "<scripture> stays here ok") == 0);
+        static const char *HIDDENB =
+            "{\"ok\":true,\"posts\":[{\"id\":\"h3\",\"title\":\"T\","
+            "\"body\":\"hi &lt;!-- note --&gt; there "
+            "&lt;script&gt;bad()&lt;/script&gt; friend\"}]}";
+        n = picco_reddit_parse_gas(HIDDENB, posts, 20);
+        CHECK(n == 1);
+        CHECK(strcmp(posts[0].body, "hi there friend") == 0);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;
