@@ -151,6 +151,22 @@ int main(void)
     assert(picco_clock_next_wake_s(false, 0, true, 0) == 1);
     assert(picco_clock_next_wake_s(true, -5, true, -5) == 1);
 
+    /* Focus remaining is only advanced by pomo_tick, which does not
+     * run on the sleep screen: a phase with 30 s left when sleep
+     * began, then a 10 min writer/quiet wait, has long expired.
+     * Arming/saving from the stale remaining woke Harry 30 s after
+     * deep sleep instead of at once (and the tick that did run
+     * toasted the transition unseen over the sleep screen, then
+     * cycled phases). Effective left subtracts the unticked
+     * elapsed; <=0 feeds next_wake's 1 s alarm. */
+    assert(picco_clock_pomo_left_s(1500, 0) == 1500);
+    assert(picco_clock_pomo_left_s(1500, 60) == 1440);
+    assert(picco_clock_pomo_left_s(30, 600) == -570);
+    assert(picco_clock_next_wake_s(false, 0, true,
+                                   picco_clock_pomo_left_s(30, 600)) == 1);
+    assert(picco_clock_pomo_left_s(300, -5) == 300);   /* clock stepped */
+    assert(picco_clock_pomo_left_s(0, 10) == -10);
+
     printf("all clock tests passed\n");
     return 0;
 }

@@ -145,6 +145,23 @@ static inline int64_t picco_clock_next_wake_s(bool timer_running,
     return best;
 }
 
+/* Effective Focus seconds left: remaining_s only advances when
+ * pomo_tick runs, and the tick does not run on the sleep screen
+ * (its transition toast would land unseen there, then phases
+ * would cycle through a long writer/quiet wait). Arming the
+ * sleep wake or saving the deadline from the stale remaining
+ * after such a wait woke Harry that many seconds after deep
+ * sleep instead of at once. Subtract the unticked elapsed
+ * (negative elapsed = clock stepped, ignore it); <=0 is an
+ * expired phase and feeds picco_clock_next_wake_s's 1 s alarm,
+ * so the wake restore fires the transition interactively. */
+static inline int64_t picco_clock_pomo_left_s(int64_t remaining_s,
+                                              int64_t elapsed_s)
+{
+    if (elapsed_s < 0) elapsed_s = 0;
+    return remaining_s - elapsed_s;
+}
+
 /* POSIX TZ string validation for the picco_config ntp_tz override.
  * newlib has no tzdata: an IANA name ("America/Vancouver") or plain
  * garbage parses as a zone name with a zero offset, silently shifting

@@ -19897,6 +19897,18 @@ static bool epoch_valid(int64_t e) { return e > 1735689600LL; } /* 2025+ */
  * a deadline that could not restore (epoch invalid at boot) is
  * preserved in NVS instead of being overwritten with 0. */
 
+/* Effective Focus seconds left (picco_clock.h): remaining_s is
+ * stale by however long pomo_tick has not run -- the whole
+ * sleep-screen writer/quiet wait, where the tick is suppressed
+ * so its transition toast cannot land unseen. */
+static int64_t pomo_left_s(void)
+{
+    int64_t elapsed = 0;
+    if (s_pomo.running && s_pomo_last_us)
+        elapsed = (esp_timer_get_time() - s_pomo_last_us) / 1000000;
+    return picco_clock_pomo_left_s(s_pomo.remaining_s, elapsed);
+}
+
 static void clocks_save(void)
 {
     int64_t now = (int64_t)time(nullptr);
@@ -19935,9 +19947,18 @@ static void clocks_save(void)
     int64_t laps_ms[6];
     for (int i = 0; i < 6; i++) laps_ms[i] = s_sw_laps[i] / 1000;
     int64_t pomo_end = 0;
-    if (s_pomo.running && s_pomo.phase != PICCO_POMO_IDLE)
-        pomo_end = valid ? now + s_pomo.remaining_s
-                         : -(int64_t)s_pomo.remaining_s;
+    int32_t pomo_rem = s_pomo.remaining_s;
+    if (s_pomo.running && s_pomo.phase != PICCO_POMO_IDLE) {
+        /* Effective left, not stale remaining_s: after a sleep-
+         * screen wait the phase may already have expired, and a
+         * deadline re-anchored from remaining_s would resurrect
+         * it for that long after the wake. Expired + valid epoch
+         * saves a past deadline (restore fires it); expired +
+         * no epoch saves rem 0 (restore's first tick fires it). */
+        int64_t left = pomo_left_s();
+        pomo_rem = left < 0 ? 0 : left > 3599 ? 3599 : (int32_t)left;
+        pomo_end = valid ? now + left : -(int64_t)pomo_rem;
+    }
     nvs_handle_t h;
     if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_i64(h, "clk_timer_end", timer_end);
@@ -19947,7 +19968,7 @@ static void clocks_save(void)
     nvs_set_i32(h, "clk_sw_lap_n", s_sw_lap_n);
     nvs_set_blob(h, "clk_sw_laps", laps_ms, sizeof(laps_ms));
     nvs_set_i32(h, "clk_pomo_phase", s_pomo.phase);
-    nvs_set_i32(h, "clk_pomo_rem", s_pomo.remaining_s);
+    nvs_set_i32(h, "clk_pomo_rem", pomo_rem);
     nvs_set_i32(h, "clk_pomo_cyc", s_pomo.cycles);
     nvs_set_u8(h, "clk_pomo_run", s_pomo.running ? 1 : 0);
     nvs_set_i64(h, "clk_pomo_end", pomo_end);
@@ -20061,11 +20082,13 @@ static uint64_t clocks_next_wake_us(void)
 {
     /* Expired-but-running clocks wake in 1 s (picco_clock.h): the
      * sleep-screen tick never fires them, and 0 here armed no wake
-     * at all, sleeping through the alarm at <=50%. */
+     * at all, sleeping through the alarm at <=50%. Focus left is
+     * effective (pomo_left_s): stale remaining_s after a writer/
+     * quiet wait armed the wake that long after deep sleep. */
     int64_t best_s = picco_clock_next_wake_s(
         s_timer_end_us != 0, timer_left_s(),
         s_pomo.running && s_pomo.phase != PICCO_POMO_IDLE,
-        s_pomo.remaining_s);
+        pomo_left_s());
     if (best_s <= 0) return 0;
     return (uint64_t)best_s * 1000000ULL;
 }
@@ -55448,7 +55471,16 @@ static bool hub_tick_inner(void)
         if (left <= 0) { s_endcard_until_us = 0; endcard_action(0); return true; }
         if (left != s_cd_seen) { s_cd_seen = left; request_draw(); return true; }
     }
-    if (pomo_tick()) return true;   /* Focus counts down off-page too */
+    /* Focus counts down off-page too -- but not on the sleep
+     * screen: a transition there toasts unseen (draw_toast skips
+     * HUB_SLEEP), awards XP, and cycles phases through a long
+     * writer/quiet wait, so Harry never hears focus end. Timer
+     * already defers this way (its expiry check sits below the
+     * sleep block); Focus now does too -- pomo_left_s() arms a
+     * 1 s wake and the restore fires the transition on an
+     * interactive start, or a cancelled sleep ticks it here. */
+    if (s_page != HUB_SLEEP && s_page != HUB_BOOT && pomo_tick())
+        return true;
     if (s_active && s_page == HUB_TETRIS && tetris_tick()) return true;
     if (s_active && s_page == HUB_HOP && hop_tick()) return true;
     if (s_active && s_page == HUB_MINE && mine_tick()) return true;
