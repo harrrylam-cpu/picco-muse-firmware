@@ -229,6 +229,24 @@ int main(void)
         assert(picco_update_pin_parse("latest\xe2\x80\xa8\n",
                                       want, sizeof(want)));
         assert(strcmp(want, "latest") == 0);
+        /* Invisible operators/selectors lagged the other surfaces:
+         * U+2061-U+2064, deprecated U+206A-U+206F, Arabic mark
+         * U+061C, variation selectors U+FE00-U+FE0F and interlinear
+         * anchors U+FFF9-U+FFFB inside a pin failed version_ok and
+         * were silently dropped, and inside "latest" never
+         * unpinned. */
+        assert(picco_update_pin_parse("2026-12-26-029+26d\xe2\x81\xa1" "728a\n",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "2026-12-26-029+26d728a") == 0);
+        assert(picco_update_version_ok(want, sizeof(want)));
+        assert(picco_update_pin_parse("\xe2\x81\xaa\xd8\x9c" "latest"
+                                      "\xef\xb8\x80\xef\xbf\xb9\n",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "latest") == 0);
+        assert(picco_update_pin_parse("lat\xe2\x81\xa2\xe2\x81\xaf" "est"
+                                      "\xef\xb8\x8f\xef\xbf\xbb\n",
+                                      want, sizeof(want)));
+        assert(strcmp(want, "latest") == 0);
     }
 
     puts("update ok");

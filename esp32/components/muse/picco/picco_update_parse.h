@@ -51,7 +51,10 @@ static inline bool picco_update_version_ok(const char *version, size_t cap)
  * so are the invisible marks a Windows editor or a copy-paste
  * carries: a UTF-8 BOM, NBSP and the other Unicode blanks, word
  * joiner/ZWSP/ZWNJ/ZWJ, bidi marks/embeddings/isolates, U+1680,
- * U+180E, soft hyphen, and C0/DEL/C1 controls. A BOM'd pin
+ * U+180E, soft hyphen, C0/DEL/C1 controls, and the invisible
+ * operators/selectors (U+2061-U+2064, deprecated U+206A-U+206F,
+ * Arabic mark U+061C, variation selectors U+FE00-U+FE0F,
+ * interlinear anchors U+FFF9-U+FFFB). A BOM'd pin
  * used to same_build-match by sha yet fail version_ok inside
  * set_pin, so it was silently dropped and auto-update ran straight
  * past the pin; a BOM/NBSP "latest" never unpinned either. Other
@@ -81,9 +84,25 @@ static inline bool picco_update_pin_parse(const char *body, char *out, size_t ca
         }
         if (c[0] == 0xe2 && c[1] == 0x81 &&
             (c[2] == 0x9f || c[2] == 0xa0 ||
-             (c[2] >= 0xa6 && c[2] <= 0xa9))) {
+             (c[2] >= 0xa1 && c[2] <= 0xa4) ||
+             (c[2] >= 0xa6 && c[2] <= 0xa9) ||
+             (c[2] >= 0xaa && c[2] <= 0xaf))) {
             c += 2;   /* U+205F blank, U+2060 word joiner,
-                         U+2066-U+2069 bidi isolates */
+                         U+2061-U+2064 invisible operators,
+                         U+2066-U+2069 bidi isolates,
+                         U+206A-U+206F deprecated format controls */
+            continue;
+        }
+        if (c[0] == 0xd8 && c[1] == 0x9c) {
+            c++;      /* U+061C Arabic letter mark */
+            continue;
+        }
+        if ((c[0] == 0xef && c[1] == 0xb8 &&
+             c[2] >= 0x80 && c[2] <= 0x8f) ||
+            (c[0] == 0xef && c[1] == 0xbf &&
+             c[2] >= 0xb9 && c[2] <= 0xbb)) {
+            c += 2;   /* U+FE00-U+FE0F variation selectors,
+                         U+FFF9-U+FFFB interlinear anchors */
             continue;
         }
         if ((c[0] == 0xe1 && c[1] == 0x9a && c[2] == 0x80) ||
