@@ -57,8 +57,10 @@ size_t picco_md_safe_name(const char *in, char *out, size_t cap);
 /* Display strings from the API (series/chapter titles, group,
  * status): normalize invisible blanks in place — NBSP and narrow
  * NBSP read as a space, ZWSP/BOM/word-joiner/soft-hyphen drop,
- * ZWNJ/ZWJ keep their joining behaviour. Without this they draw
- * as tofu and a ZWSP-only title shadows the real localized one. */
+ * ZWNJ/ZWJ keep their joining behaviour. ASCII/C1 controls get
+ * the same treatment (whitespace controls read as a space, the
+ * rest drop). Without this they draw as tofu and a ZWSP-only
+ * title shadows the real localized one. */
 void picco_md_clean_str(char *s);
 /* True when s carries anything visible: not empty, not only
  * whitespace, and not only invisible blanks (see above). */

@@ -294,6 +294,13 @@ static size_t md_invisible_len(const unsigned char *p, bool *space)
     *space = false;
     if (p[0] == 0xC2 && p[1] == 0xA0) { *space = true; return 2; }
     if (p[0] == 0xC2 && p[1] == 0xAD) return 2;
+    /* C1 controls (U+0080-009F): invisible/tofu like the rest;
+     * NEL (U+0085) is a line break, so it reads as a space. A
+     * C1-only title counted usable and shadowed the real one. */
+    if (p[0] == 0xC2 && p[1] >= 0x80 && p[1] <= 0x9F) {
+        *space = p[1] == 0x85;
+        return 2;
+    }
     if (p[0] == 0xE1 && p[1] == 0xA0 && p[2] == 0x8E) return 3;
     if (p[0] == 0xE2 && p[1] == 0x80) {
         unsigned char b = p[2];
@@ -326,6 +333,13 @@ size_t picco_md_safe_name(const char *in, char *out, size_t cap)
     if (in) {
         for (const unsigned char *p = (const unsigned char *)in; *p; p++) {
             unsigned char c = *p;
+            /* Whitespace controls read as a space (clean_str does
+             * the same for display) so the folder matches the
+             * shown title instead of gluing "Foo\nBar" to FooBar. */
+            if (c == '\n' || c == '\r' || c == '\v' || c == '\f') {
+                pending_space = n > 0;
+                continue;
+            }
             if (c < 0x20 || c == 0x7f) continue;
             if (strchr("/\\:*?\"<>|", c)) continue;
             if (c == ' ' || c == '\t') {
@@ -411,6 +425,14 @@ void picco_md_clean_str(char *s)
         if (len) {
             if (space) *w++ = ' ';
             r += len;
+        } else if (*r == '\t' || *r == '\n' || *r == '\r' ||
+                   *r == '\v' || *r == '\f') {
+            /* A title's embedded newline/tab must not reach the
+             * one-line display or glue the download folder. */
+            *w++ = ' ';
+            r++;
+        } else if (*r < 0x20 || *r == 0x7f) {
+            r++; /* other ASCII controls: drop, they draw as tofu */
         } else {
             *w++ = *r++;
         }
@@ -426,7 +448,9 @@ bool picco_md_str_usable(const char *s)
         bool space;
         size_t len = md_invisible_len(p, &space);
         if (len) { p += len; continue; }
-        if (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\r')
+        /* Controls/DEL are not visible either: a control-only en
+         * title must not shadow the real localized title. */
+        if (*p > ' ' && *p != 0x7f)
             return true;
         p++;
     }

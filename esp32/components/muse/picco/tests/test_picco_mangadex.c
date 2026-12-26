@@ -584,6 +584,22 @@ int main(void)
         CHECK(!picco_md_str_usable(NULL));
         CHECK(picco_md_str_usable("\xE2\x80\x8B" "x"));
         CHECK(picco_md_str_usable("x"));
+        /* ASCII/C1 controls are the same class: a control-only en
+         * title counted usable and shadowed the real localized
+         * title with a blank row, and an embedded newline/tab in a
+         * title reached the display (and glued the folder name). */
+        char t7[] = "Foo\nBar\tBaz\rQux";
+        picco_md_clean_str(t7);
+        CHECK(strcmp(t7, "Foo Bar Baz Qux") == 0);
+        char t8[] = "\x01" "Foo\x7f" "Bar\xC2\x85" "Baz\xC2\x9b" "Qux";
+        picco_md_clean_str(t8);
+        CHECK(strcmp(t8, "FooBar BazQux") == 0);
+        CHECK(!picco_md_str_usable("\x01\x02\x7f"));
+        CHECK(!picco_md_str_usable("\xC2\x85\xC2\x9b"));
+        CHECK(picco_md_str_usable("\x01" "x"));
+        char nm[32];
+        picco_md_safe_name("Foo\nBar", nm, sizeof(nm));
+        CHECK(strcmp(nm, "Foo Bar") == 0);
     }
 
     /* A group credit with nothing safe_name keeps ("???", spaces,
