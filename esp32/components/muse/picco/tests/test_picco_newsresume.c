@@ -1253,6 +1253,40 @@ int main(void)
         assert(picco_news_blank_line("\xef\xbf\xb9", 3)); /* U+FFF9 */
     }
 
+    /* A bullet-first article (bullet-form headline, or headline
+     * lost) after a normal article: the blank-line joiner read
+     * back as a loose-list continuation of the previous article,
+     * so merge/stamp reported N articles while the archive
+     * recounted N-1 and the bullet-first article was hidden
+     * inside its predecessor. The written archive must recount
+     * to exactly what the writer reported. */
+    {
+        const char *batch =
+            "Normal headline here\nDate: Sat Dec 19\n"
+            "- first bullet\n- second bullet\n---\n"
+            "- Bullet headline story\n"
+            "- its first bullet\n- its second bullet\n";
+        assert(picco_news_article_count(batch) == 2);
+        char out[2048]; int fi = 0;
+        assert(picco_news_merge(out, sizeof(out), batch, NULL,
+                                100, &fi) == 2);
+        assert(picco_news_article_count(out) == 2);
+        char head[96];
+        assert(picco_news_headline_at(out, 1, head, sizeof(head)));
+        assert(strstr(head, "Bullet headline") != NULL);
+        int df = 0, ni = 0;
+        assert(picco_news_merge_roll_append(out, sizeof(out),
+                                            batch, batch, 100,
+                                            &df, &ni) == 2);
+        assert(picco_news_article_count(out) == 2);
+        assert(picco_news_drop_articles(out, sizeof(out), batch,
+                                        NULL, 0) == 2);
+        assert(picco_news_article_count(out) == 2);
+        assert(picco_news_stamp_dates(out, sizeof(out), batch,
+                                      "Sun Dec 20") == 2);
+        assert(picco_news_article_count(out) == 2);
+    }
+
     puts("newsresume ok");
     return 0;
 }

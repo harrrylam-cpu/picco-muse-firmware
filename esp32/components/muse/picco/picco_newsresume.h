@@ -1154,15 +1154,38 @@ static inline bool picco_news__hash_in(const uint32_t *hashes, int n,
     return false;
 }
 
+/* Joiner before an article being written into an archive. A
+ * bullet-first article (bullet-form headline, or headline lost;
+ * dash separates such batches with "---") joined with a plain
+ * blank line reads back as a loose-list continuation of the
+ * previous article: the writer reported N articles, the archive
+ * recounted N-1, and that article hid inside its predecessor.
+ * A divider joiner keeps it its own article on recount. */
+static inline const char *picco_news__joiner(
+    const picco_news_span_t *span, size_t *joiner_len)
+{
+    size_t len = 0;
+    while (len < span->len && span->start[len] != '\n') len++;
+    while (len && span->start[len - 1] == '\r') len--;
+    if (picco_news_bullet_line(span->start, len)) {
+        *joiner_len = 6;
+        return "\n\n---\n";
+    }
+    *joiner_len = 2;
+    return "\n\n";
+}
+
 /* Append one article if it fits whole; false when it does not
  * (caller may still fit a smaller later article). */
 static inline bool picco_news__write_one(char *out, size_t cap,
                                          size_t *used,
                                          const picco_news_span_t *span)
 {
-    size_t joiner = *used ? 2 : 0;
-    if (*used + joiner + span->len + 1 > cap) return false;
-    if (joiner) { out[(*used)++] = '\n'; out[(*used)++] = '\n'; }
+    size_t joiner_len = 0;
+    const char *joiner = *used ? picco_news__joiner(span, &joiner_len)
+                               : "";
+    if (*used + joiner_len + span->len + 1 > cap) return false;
+    for (size_t k = 0; k < joiner_len; k++) out[(*used)++] = joiner[k];
     for (size_t k = 0; k < span->len; k++)
         out[(*used)++] = span->start[k];
     out[*used] = '\0';
@@ -2010,12 +2033,14 @@ static inline int picco_news_stamp_dates(char *out, size_t cap,
             p = nl < end ? nl + 1 : nl;
         }
         size_t add = dated ? 0 : dlen + 7;   /* "\nDate: " + date */
-        size_t joiner = used ? 2 : 0;
-        if (used + joiner + span.len + add + 1 > cap) {
+        size_t joiner_len = 0;
+        const char *joiner = used ? picco_news__joiner(&span, &joiner_len)
+                                  : "";
+        if (used + joiner_len + span.len + add + 1 > cap) {
             overflow = true;
             continue;   /* a smaller later article may still fit */
         }
-        if (joiner) { out[used++] = '\n'; out[used++] = '\n'; }
+        for (size_t k = 0; k < joiner_len; k++) out[used++] = joiner[k];
         if (dated) {
             for (size_t k = 0; k < span.len; k++)
                 out[used++] = span.start[k];
