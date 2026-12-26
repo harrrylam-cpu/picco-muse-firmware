@@ -1676,7 +1676,7 @@ const WMO_ = {0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Cloudy', 45
   61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 66: 'Freezing rain', 67: 'Freezing rain',
   71: 'Light snow', 73: 'Snow', 75: 'Heavy snow', 77: 'Snow grains', 80: 'Showers', 81: 'Showers',
   82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers', 95: 'Thunderstorm', 96: 'Thunderstorm, hail',
-  99: 'Thunderstorm, hail'};
+  97: 'Heavy thunderstorm', 99: 'Thunderstorm, hail'};  /* 97: no-hail models (GEM over Vancouver) */
 
 function weatherText_(p) {
   const lat = Number(p.lat || 49.28), lon = Number(p.lon || -123.12);
