@@ -1203,6 +1203,40 @@ int main(void)
         CHECK(strcmp(posts[0].body, "H2O and bold") == 0);
     }
 
+    /* Block HTML pasted into a comment (details/summary
+     * spoiler, headings, lists, tables, figure/img): tags
+     * drop like the inline ones but separate words, so
+     * <li>one</li><li>two never glues and an <img> leaves
+     * no src="" husk. Entity-encoded form drops too. */
+    {
+        static const char *BLOCKC =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"<details><summary>More</summary>hidden "
+            "words</details> tail\",\"author\":\"a\"},"
+            "{\"text\":\"<h2>Big title</h2> body\",\"author\":\"b\"},"
+            "{\"text\":\"<ul><li>one</li><li>two</li></ul> after\","
+            "\"author\":\"c\"},"
+            "{\"text\":\"<table><tr><th>Name</th><th>Age</th></tr>"
+            "<tr><td>Bob</td><td>3</td></tr></table>\","
+            "\"author\":\"d\"},"
+            "{\"text\":\"look <img src=\\\"https://i.example/c.jpg\\\">"
+            " end<hr>done\",\"author\":\"e\"}]}";
+        cn = picco_reddit_parse_gas_comments(BLOCKC, top, 32);
+        CHECK(cn == 5);
+        CHECK(strcmp(top[0].text, "More hidden words tail") == 0);
+        CHECK(strcmp(top[1].text, "Big title body") == 0);
+        CHECK(strcmp(top[2].text, "one two after") == 0);
+        CHECK(strcmp(top[3].text, "Name Age Bob 3") == 0);
+        CHECK(strcmp(top[4].text, "look end done") == 0);
+        static const char *BLOCKB =
+            "{\"ok\":true,\"posts\":[{\"id\":\"h2\",\"title\":\"T\","
+            "\"body\":\"&lt;details&gt;&lt;summary&gt;More"
+            "&lt;/summary&gt;hidden&lt;/details&gt; tail\"}]}";
+        n = picco_reddit_parse_gas(BLOCKB, posts, 20);
+        CHECK(n == 1);
+        CHECK(strcmp(posts[0].body, "More hidden tail") == 0);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

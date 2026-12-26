@@ -549,15 +549,34 @@ static void exact_copy(char *dst, size_t cap, const char *src)
  * and the inner words stay, like emphasis markers. Only
  * known tag names drop, so a heart <3, "a < b" and an
  * unknown <widget> stay as typed. Returns the tag length
- * to skip (0 = not a tag); *is_br marks <br>, which the
- * caller turns into a space so words never glue. */
+ * to skip (0 = not a tag); *is_br marks <br> and the block
+ * tags, which the caller turns into a space so words
+ * never glue. */
 static size_t html_tag_len(const char *p, bool *is_br)
 {
     static const char *const tags[] = {
         "sub", "sup", "del", "s", "strike", "i", "em", "b",
-        "strong", "u", "ins", "kbd", "code", "br", "p", "a",
-        "span", "small", "big", "mark", "abbr", "cite", "q",
-        "time", "samp", "var", "dfn", "ruby", "rt", "rp",
+        "strong", "u", "ins", "kbd", "code", "a", "span",
+        "small", "big", "mark", "abbr", "cite", "q", "time",
+        "samp", "var", "dfn", "ruby", "rt", "rp", "wbr",
+        "font",
+    };
+    /* Block/structural tags pasted from the web (details/
+     * summary spoilers, headings, lists, tables, figures):
+     * syntax like the inline ones, but they separate words,
+     * so they act like <br> -- dropping <li>one</li><li>two
+     * plain would glue it to "onetwo", and an <img> left its
+     * src="" husk behind. *is_br marks "space separator". */
+    static const char *const block_tags[] = {
+        "br", "p", "div", "details", "summary", "section",
+        "article", "header", "footer", "nav", "main", "aside",
+        "figure", "figcaption", "blockquote", "pre", "hr",
+        "ul", "ol", "li", "dl", "dt", "dd", "table", "thead",
+        "tbody", "tfoot", "tr", "td", "th", "caption", "h1",
+        "h2", "h3", "h4", "h5", "h6", "address", "center",
+        "fieldset", "legend", "img", "video", "audio",
+        "source", "track", "iframe", "embed", "input",
+        "button",
     };
     bool encoded = strncmp(p, "&lt;", 4) == 0;
     if (!encoded && p[0] != '<') return 0;
@@ -568,22 +587,29 @@ static size_t html_tag_len(const char *p, bool *is_br)
            (*q >= '0' && *q <= '9'))
         q++;
     size_t n = (size_t)(q - name);
-    if (!n || n > 6) return 0;
+    if (!n || n > 10) return 0;   /* blockquote/figcaption */
     bool known = false;
     *is_br = false;
-    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
-        if (strlen(tags[i]) != n) continue;
-        size_t j = 0;
-        while (j < n) {
-            char c = name[j];
-            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-            if (c != tags[i][j]) break;
-            j++;
-        }
-        if (j == n) {
-            known = true;
-            *is_br = strcmp(tags[i], "br") == 0;
-            break;
+    for (int list = 0; list < 2 && !known; list++) {
+        const char *const *tab = list ? block_tags : tags;
+        size_t count = list
+            ? sizeof(block_tags) / sizeof(block_tags[0])
+            : sizeof(tags) / sizeof(tags[0]);
+        for (size_t i = 0; i < count; i++) {
+            if (strlen(tab[i]) != n) continue;
+            size_t j = 0;
+            while (j < n) {
+                char c = name[j];
+                if (c >= 'A' && c <= 'Z')
+                    c = (char)(c - 'A' + 'a');
+                if (c != tab[i][j]) break;
+                j++;
+            }
+            if (j == n) {
+                known = true;
+                *is_br = list == 1;
+                break;
+            }
         }
     }
     if (!known) return 0;
