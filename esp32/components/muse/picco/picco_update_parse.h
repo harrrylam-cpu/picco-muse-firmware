@@ -129,6 +129,29 @@ static inline bool picco_update_battery_blocks(bool powered, int pct, int mv, in
     return mv < (min_pct >= 30 ? 3700 : 3550);
 }
 
+/* Updates page version list: rows 0-2 are check/revert/pin, then up
+ * to 5 version rows, or 4 + an Older/Newer pager row when more than
+ * 5 builds are listed. Render and the tap handler must agree on
+ * where the pager sits: the handler once assumed row 7, but on the
+ * second page of a 6- or 7-build list (a rejected/deduped manifest
+ * entry drops the count below the usual 8) the pager renders at
+ * row 5/6, so tapping "Newer versions" fell into the install branch
+ * and dead-ended with "Can't install that version". */
+static inline int picco_update_version_rows_shown(int count, int off)
+{
+    if (count <= 0 || off < 0 || off >= count) return 0;
+    int shown = count - off;
+    if (count > 5 && shown > 4) shown = 4;
+    return shown;
+}
+
+/* Row index of the Older/Newer pager, or -1 when there is none. */
+static inline int picco_update_version_pager_row(int count, int off)
+{
+    if (count <= 5) return -1;
+    return 3 + picco_update_version_rows_shown(count, off);
+}
+
 /* A manifest download URL: exactly our GitHub host over https, no
  * spaces/controls/backslashes/quotes to confuse the HTTP client or
  * smuggle a second request line, and no query/fragment - a release

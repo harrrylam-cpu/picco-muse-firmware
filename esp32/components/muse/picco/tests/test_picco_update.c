@@ -135,6 +135,27 @@ int main(void)
                                  "2026-12-22-1155+027c03d",
                                  NULL, "muse"));
 
+    /* Version-list paging: render and tap handler share these, so
+     * the Older/Newer row the panel draws is the row that pages.
+     * Second page of a 6/7-build list puts the pager at row 5/6,
+     * not 7 -- assuming 7 dead-ended "Newer versions". */
+    assert(picco_update_version_rows_shown(0, 0) == 0);
+    assert(picco_update_version_pager_row(0, 0) == -1);
+    assert(picco_update_version_rows_shown(5, 0) == 5);
+    assert(picco_update_version_pager_row(5, 0) == -1);
+    assert(picco_update_version_rows_shown(6, 0) == 4);
+    assert(picco_update_version_pager_row(6, 0) == 7);
+    assert(picco_update_version_rows_shown(6, 4) == 2);
+    assert(picco_update_version_pager_row(6, 4) == 5);
+    assert(picco_update_version_rows_shown(7, 4) == 3);
+    assert(picco_update_version_pager_row(7, 4) == 6);
+    assert(picco_update_version_rows_shown(8, 0) == 4);
+    assert(picco_update_version_pager_row(8, 0) == 7);
+    assert(picco_update_version_rows_shown(8, 4) == 4);
+    assert(picco_update_version_pager_row(8, 4) == 7);
+    assert(picco_update_version_rows_shown(8, 8) == 0);   /* stale off */
+    assert(picco_update_version_rows_shown(3, -1) == 0);
+
     puts("update ok");
     return 0;
 }

@@ -105,6 +105,7 @@ extern "C" {
 #include "picco_usbdrive.h"
 #include "picco_sources.h"
 #include "picco_update.h"
+#include "picco_update_parse.h"
 #include "picco_sleep_policy.h"
 #include "picco_power_long.h"
 #include "picco_clock.h"
@@ -9733,9 +9734,9 @@ static void render_updates(Screen &screen)
     /* 8 downloadable builds, 5 version rows: page 4 + Older/Newer
      * instead of silently hiding builds 6-8. */
     if (s_upd_ver_off >= up.version_count) s_upd_ver_off = 0;
-    int ver_show = up.version_count - s_upd_ver_off;
+    int ver_show = picco_update_version_rows_shown(up.version_count,
+                                                   s_upd_ver_off);
     bool ver_more = up.version_count > 5;
-    if (ver_more && ver_show > 4) ver_show = 4;
     for (int i = 0; i < ver_show && n < 8; ++i) {
         int vi = s_upd_ver_off + i;
         char ver[48]; version_display(up.versions[vi].version, ver, sizeof(ver));
@@ -9819,7 +9820,11 @@ static void on_updates(const freeink::ui::ActionEvent &ev, void *)
                                     : "Pinned to this version");
             picco_update_check_start();
         }
-    } else if (row == 7 && up.version_count > 5) {
+    } else if (row >= 3 &&
+               row == picco_update_version_pager_row(up.version_count,
+                                                     s_upd_ver_off)) {
+        /* Pager row is 3+shown, not always 7: on the second page of
+         * a 6/7-build list it sits at row 5/6 (see parse header). */
         s_upd_ver_off = (s_upd_ver_off + 4 >= up.version_count)
                             ? 0 : s_upd_ver_off + 4;
     } else if (row >= 3) {
