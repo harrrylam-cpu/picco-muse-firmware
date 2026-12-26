@@ -1016,22 +1016,33 @@ static inline bool picco_news__divider_line(const char *p, size_t len)
  * line have started, the Date: line itself before any bullet,
  * or SUGGESTIONS after bullets. An intro block (no bullet, no
  * date) before a bullet-first article still splits, so the
- * intro drops instead of becoming the headline. Shared by the
- * span counter and the UI pager so pages == archive count. */
+ * intro drops instead of becoming the headline. A blank before
+ * a tight run of 2+ bullets also splits when this article
+ * already has bullets and they were tight (or already 3, the
+ * full short format): that run is the next bullet-first
+ * article, not a loose continuation -- counting it as one hid
+ * the whole article inside its predecessor when the predecessor
+ * had no SUGGESTIONS line to end it (Boss census variant
+ * 2026-12-26, generated shape). A single bullet after the blank
+ * still continues, as loose lists emit. Shared by the span
+ * counter and the UI pager so pages == archive count. */
 static inline bool picco_news_loose_continues(const char *art,
                                               const char *next)
 {
     if (!art || !next || next <= art) return false;
     bool head_set = false, head_bullet = false;
     bool has_bullet = false, has_date = false;
+    bool blank_after_bullet = false;
+    int bullets = 0;
     const char *p = art;
     while (p < next) {
         const char *nl = p;
         while (nl < next && *nl != '\n') nl++;
         size_t len = (size_t)(nl - p);
         while (len && p[len - 1] == '\r') len--;
-        if (!picco_news_blank_line(p, len) &&
-            !picco_news__divider_line(p, len)) {
+        if (picco_news_blank_line(p, len)) {
+            if (has_bullet) blank_after_bullet = true;
+        } else if (!picco_news__divider_line(p, len)) {
             char dv[32];
             if (picco_news_date_value(p, len, dv, sizeof(dv)))
                 has_date = true;
@@ -1039,7 +1050,10 @@ static inline bool picco_news_loose_continues(const char *art,
                 head_set = true;
                 head_bullet = picco_news_bullet_line(p, len);
             }
-            if (picco_news_bullet_line(p, len)) has_bullet = true;
+            if (picco_news_bullet_line(p, len)) {
+                has_bullet = true;
+                bullets++;
+            }
         }
         p = nl < next ? nl + 1 : nl;
     }
@@ -1051,8 +1065,30 @@ static inline bool picco_news_loose_continues(const char *art,
     char dv[32];
     if (picco_news_date_value(next, len, dv, sizeof(dv)))
         return !has_bullet;
-    if (picco_news_bullet_line(next, len))
-        return has_bullet || has_date;
+    if (picco_news_bullet_line(next, len)) {
+        if (!has_bullet) return has_date;
+        if (bullets >= 3 || !blank_after_bullet) {
+            /* Tight run of bullets ahead = next bullet-first
+             * article. Date:/SUGGESTIONS lines inside the run
+             * do not break it; a blank/divider/OPTIONS does. */
+            int run = 0;
+            const char *q = next;
+            while (*q) {
+                const char *qn = q;
+                while (*qn && *qn != '\n') qn++;
+                size_t qlen = (size_t)(qn - q);
+                while (qlen && q[qlen - 1] == '\r') qlen--;
+                if (picco_news_blank_line(q, qlen) ||
+                    picco_news__divider_line(q, qlen) ||
+                    picco_news__marker_line(q, qlen, "OPTIONS", 7))
+                    break;
+                if (picco_news_bullet_line(q, qlen)) run++;
+                if (run >= 2) return false;
+                q = *qn ? qn + 1 : qn;
+            }
+        }
+        return true;
+    }
     if (picco_news__marker_line(next, len, "SUGGESTIONS", 11))
         return has_bullet;
     return false;

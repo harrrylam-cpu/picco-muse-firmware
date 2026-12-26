@@ -1356,6 +1356,61 @@ int main(void)
         assert(picco_news_article_count(out) == 2);
     }
 
+    /* Boss census variant (2026-12-26, generated shape, no
+     * observed real batch): a bullet-first article blank-joined
+     * after a tight headline-led article with NO SUGGESTIONS
+     * line counted as a loose-list continuation -- 2 articles
+     * merged as 1, the second hidden inside the first. A blank
+     * before a tight run of 2+ bullets splits; loose lists
+     * (single bullet after each blank) still stay one article,
+     * as the loose test above pins. Permanent census shape. */
+    {
+        const char *batch =
+            "SkyTrain service restored after fault\n"
+            "Date: Sat Dec 26 - Global\n"
+            "- Signal fault cleared before morning rush hour.\n"
+            "- Trains running normally on Expo Line again.\n"
+            "- TransLink apologized for delays to riders.\n"
+            "\n"
+            "- Canucks win overtime thriller at home\n"
+            "- Winning goal came ninety seconds into overtime.\n"
+            "- Goalie stopped thirty eight shots in win.\n";
+        assert(picco_news_article_count(batch) == 2);
+        char head[96];
+        assert(picco_news_headline_at(batch, 0, head, sizeof(head)));
+        assert(strcmp(head,
+                      "SkyTrain service restored after fault") == 0);
+        assert(picco_news_headline_at(batch, 1, head, sizeof(head)));
+        assert(strstr(head, "Canucks win overtime") != NULL);
+        char out[2048]; int fi = 0;
+        assert(picco_news_merge(out, sizeof(out), batch, NULL,
+                                100, &fi) == 2);
+        assert(picco_news_article_count(out) == 2);
+        int df = 0, ni = 0;
+        assert(picco_news_merge_roll_append(out, sizeof(out),
+                                            batch, batch, 100,
+                                            &df, &ni) == 2);
+        assert(picco_news_article_count(out) == 2);
+        assert(picco_news_stamp_dates(out, sizeof(out), batch,
+                                      "Sun Dec 27") == 2);
+        assert(picco_news_article_count(out) == 2);
+        /* Same shape with the predecessor loose (blank between
+         * its 3 bullets) and still no SUGGESTIONS: the tight
+         * bullet-first run behind it still splits. */
+        const char *loose_pred =
+            "SkyTrain service restored after fault\n"
+            "- Signal fault cleared before morning rush hour.\n\n"
+            "- Trains running normally on Expo Line again.\n\n"
+            "- TransLink apologized for delays to riders.\n"
+            "\n"
+            "- Canucks win overtime thriller at home\n"
+            "- Winning goal came ninety seconds into overtime.\n";
+        assert(picco_news_article_count(loose_pred) == 2);
+        assert(picco_news_headline_at(loose_pred, 1, head,
+                                      sizeof(head)));
+        assert(strstr(head, "Canucks win overtime") != NULL);
+    }
+
     /* Roll-append byte cap must count the 6-byte divider joiner
      * before a bullet-first article, not a 2-byte blank line.
      * Assuming 2 kept one front article too many: the write ran
