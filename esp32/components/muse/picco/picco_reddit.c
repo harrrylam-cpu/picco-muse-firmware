@@ -919,9 +919,14 @@ static bool strip_links(char *text)
                 const char *q = p;
                 bool quoted = false;
                 while (*q == ' ' && q - p < 3) q++;
-                while (*q == '>' && q[1] != '!') {
+                /* Post bodies strip before entity decode, so
+                 * Reddit's "&gt; quoted" form counts too. */
+                for (;;) {
+                    size_t gl = *q == '>' ? 1
+                                : strncmp(q, "&gt;", 4) == 0 ? 4 : 0;
+                    if (!gl || q[gl] == '!') break;
                     quoted = true;
-                    q++;
+                    q += gl;
                     if (*q == ' ' || *q == '\t') q++;
                 }
                 if (quoted) p = q;
@@ -1086,14 +1091,17 @@ static bool strip_links(char *text)
         /* Spoiler >!...!<: no tap-to-reveal on ePaper, so keep
          * the words and drop the markers. Depth-tracked so an
          * unmatched !< in ordinary text stays as typed. */
-        if (p[0] == '>' && p[1] == '!') {
+        if ((p[0] == '>' && p[1] == '!') ||
+            strncmp(p, "&gt;!", 5) == 0) {
             spoiler++;
-            p += 2;
+            p += p[0] == '>' ? 2 : 5;
             continue;
         }
-        if (spoiler > 0 && p[0] == '!' && p[1] == '<') {
+        if (spoiler > 0 &&
+            ((p[0] == '!' && p[1] == '<') ||
+             strncmp(p, "!&lt;", 5) == 0)) {
             spoiler--;
-            p += 2;
+            p += p[1] == '<' ? 2 : 5;
             continue;
         }
         /* Backslash escape of punctuation (\[sic\], 50\%): the
@@ -1366,6 +1374,16 @@ static bool strip_links(char *text)
              strncmp(p + 1, "https://", 8) == 0 ||
              strncmp(p + 1, "www.", 4) == 0)) {
             p++;
+            continue;
+        }
+        /* Encoded autolink in a post body ("&lt;https://..."):
+         * drop the "&lt;" too or it decodes to a stray '<'
+         * after the bare-URL branch eats the URL and "&gt;". */
+        if (strncmp(p, "&lt;", 4) == 0 &&
+            (strncmp(p + 4, "http://", 7) == 0 ||
+             strncmp(p + 4, "https://", 8) == 0 ||
+             strncmp(p + 4, "www.", 4) == 0)) {
+            p += 4;
             continue;
         }
         /* Bare URLs only at a word boundary: "awww." / "xhttps://"

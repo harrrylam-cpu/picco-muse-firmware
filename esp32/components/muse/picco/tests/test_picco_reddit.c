@@ -1281,6 +1281,32 @@ int main(void)
         CHECK(strcmp(posts[0].body, "hi there friend") == 0);
     }
 
+    /* Entity-encoded quote/spoiler/autolink markers in a post
+     * body: Reddit selftext encodes < and >, and bodies are
+     * stripped before clean_copy decodes, so "&gt; quoted",
+     * "&gt;!secret!&lt;" and "&lt;https://...&gt;" must strip
+     * like their raw forms (comments decode first and already
+     * did). A mid-line "&gt;" comparison stays as typed. */
+    {
+        static const char *ENCQ =
+            "{\"ok\":true,\"posts\":["
+            "{\"id\":\"q1\",\"title\":\"T\",\"body\":\"&gt; quoted "
+            "line\\n\\nmy reply &gt;!secret end!&lt; done\"},"
+            "{\"id\":\"q2\",\"title\":\"T\",\"body\":\"&gt;&gt; deep "
+            "quote\\nplain\"},"
+            "{\"id\":\"q3\",\"title\":\"T\",\"body\":\"see "
+            "&lt;https://example.com/x&gt; and a &gt; b ok\"},"
+            "{\"id\":\"q4\",\"title\":\"T\",\"body\":\"&gt;!whole "
+            "spoiler!&lt;\"}]}";
+        n = picco_reddit_parse_gas(ENCQ, posts, 20);
+        CHECK(n == 4);
+        CHECK(strcmp(posts[0].body,
+                     "quoted line my reply secret end done") == 0);
+        CHECK(strcmp(posts[1].body, "deep quote plain") == 0);
+        CHECK(strcmp(posts[2].body, "see and a > b ok") == 0);
+        CHECK(strcmp(posts[3].body, "whole spoiler") == 0);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;
