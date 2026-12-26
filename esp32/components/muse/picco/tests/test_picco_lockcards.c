@@ -207,6 +207,37 @@ int main(void)
                          80, false, false, -1, NULL, 0);
     CHECK(strcmp(out, "3 unread. First: Bigstory") == 0);
 
+    /* Wider invisible set copied/synced text carries: Unicode
+     * blanks (em/ideographic/ogham/medium-math spaces) read as a
+     * space, bidi marks/embeddings/isolates and C1 controls drop,
+     * NEL and line/paragraph separators read as a space. Before,
+     * they drew tofu and an invisible-only note/headline counted
+     * as readable (blank card, dangling "First:"). */
+    CHECK(!picco_lock_clean_note("\xe3\x80\x80\xe2\x80\x8e\xe2\x80\x8f",
+                                 out, sizeof(out)));
+    CHECK(picco_lock_clean_note(
+        "Hello\xe2\x80\x83world\xe3\x80\x80" "again\xe1\x9a\x80now"
+        "\xe2\x81\x9f" "then", out, sizeof(out)));
+    CHECK(strcmp(out, "Hello world again now then") == 0);
+    CHECK(picco_lock_clean_note(
+        "\xe2\x80\xaaHello\xe2\x80\xac \xe2\x81\xa6world\xe2\x81\xa9"
+        "\xc2\x9b!\xe1\xa0\x8e", out, sizeof(out)));
+    CHECK(strcmp(out, "Hello world!") == 0);
+    CHECK(picco_lock_clean_note("Hello\xc2\x85world\xe2\x80\xa8" "again"
+                                "\xe2\x80\xa9" "now", out, sizeof(out)));
+    CHECK(strcmp(out, "Hello world again now") == 0);
+    CHECK(picco_lock_headline(
+        "Big\xe2\x80\x83story breaks today in town\n- Details\n",
+        out, sizeof(out)));
+    CHECK(strcmp(out, "Big story breaks today in town") == 0);
+    CHECK(picco_lock_news_name(
+        "2026-12-25_Big\xe3\x80\x80story_breaks_today.txt",
+        out, sizeof(out)));
+    CHECK(strcmp(out, "Big story breaks today") == 0);
+    picco_lock_dash_line(out, sizeof(out), 3, "\xe2\x80\x83\xe2\x80\x8e",
+                         80, false, false, -1, NULL, 0);
+    CHECK(strcmp(out, "3 unread articles waiting in Dash News") == 0);
+
     /* OPTIONS headline is content, not the marker block. */
     CHECK(picco_lock_headline(
         "OPTIONS trading surges on the coast today\n- Volume doubled\n"

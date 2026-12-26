@@ -279,8 +279,11 @@ static void utf8_sanitize(char *s)
 /* Invisible blanks synced/generated text carries (web headlines
  * love NBSP, editors insert ZWSP/BOM): the card font has no glyph
  * for them, so they drew tofu, and a ZWSP-only note counted as
- * readable. NBSP/narrow NBSP become a space; ZWSP, BOM, word
- * joiner and soft hyphen drop. ZWNJ/ZWJ stay (script joining).
+ * readable. Unicode blanks (NBSP, U+1680, U+2000-U+200A, narrow
+ * NBSP, U+205F, U+3000), NEL and line/paragraph separators become
+ * a space; ZWSP, BOM, word joiner, soft hyphen, bidi marks/
+ * embeddings/isolates (U+200E/F, U+202A-E, U+2066-9), U+180E and
+ * the other C1 controls drop. ZWNJ/ZWJ stay (script joining).
  * Run after utf8_sanitize, so sequences here are valid UTF-8. */
 static void invisible_sanitize(char *s)
 {
@@ -288,16 +291,43 @@ static void invisible_sanitize(char *s)
     while (s[r]) {
         unsigned char a = (unsigned char)s[r];
         unsigned char b = (unsigned char)s[r + 1];
+        if (a == 0xC2 && b >= 0x80 && b <= 0x9F) {   /* C1 controls */
+            if (b == 0x85) s[w++] = ' ';             /* NEL */
+            r += 2; continue;
+        }
         if (a == 0xC2 && b == 0xA0) { s[w++] = ' '; r += 2; continue; }
         if (a == 0xC2 && b == 0xAD) { r += 2; continue; }
-        if (a == 0xE2 && b == 0x80 && (unsigned char)s[r + 2] == 0x8B) {
-            r += 3; continue;
-        }
-        if (a == 0xE2 && b == 0x80 && (unsigned char)s[r + 2] == 0xAF) {
+        if (a == 0xE1 && b == 0x9A &&
+            (unsigned char)s[r + 2] == 0x80) {       /* U+1680 */
             s[w++] = ' '; r += 3; continue;
         }
-        if (a == 0xE2 && b == 0x81 && (unsigned char)s[r + 2] == 0xA0) {
+        if (a == 0xE1 && b == 0xA0 &&
+            (unsigned char)s[r + 2] == 0x8E) {       /* U+180E */
             r += 3; continue;
+        }
+        if (a == 0xE2 && b == 0x80) {
+            unsigned char c = (unsigned char)s[r + 2];
+            if (c >= 0x80 && c <= 0x8A) {            /* U+2000-200A */
+                s[w++] = ' '; r += 3; continue;
+            }
+            if (c == 0x8B || c == 0x8E || c == 0x8F ||
+                (c >= 0xAA && c <= 0xAE)) {          /* ZWSP/bidi */
+                r += 3; continue;
+            }
+            if (c == 0xA8 || c == 0xA9 || c == 0xAF) {
+                s[w++] = ' '; r += 3; continue;      /* LS/PS/NNBSP */
+            }
+        }
+        if (a == 0xE2 && b == 0x81) {
+            unsigned char c = (unsigned char)s[r + 2];
+            if (c == 0x9F) { s[w++] = ' '; r += 3; continue; }
+            if (c == 0xA0 || (c >= 0xA6 && c <= 0xA9)) {
+                r += 3; continue;                    /* WJ/isolates */
+            }
+        }
+        if (a == 0xE3 && b == 0x80 &&
+            (unsigned char)s[r + 2] == 0x80) {       /* U+3000 */
+            s[w++] = ' '; r += 3; continue;
         }
         if (a == 0xEF && b == 0xBB && (unsigned char)s[r + 2] == 0xBF) {
             r += 3; continue;
