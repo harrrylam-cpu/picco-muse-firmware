@@ -937,10 +937,14 @@ size_t picco_lib_series_key(const char *series, char *out, size_t cap)
             continue;
         }
         size_t used = 1;
-        /* Accented Latin (2 bytes) and fullwidth ASCII (3 bytes,
-         * Ｏｎｅ Ｐｉｅｃｅ folders) fold to the ASCII spelling,
-         * digits included, so the two spellings group as one. */
-        char base = ((c >= 0xC3 && c <= 0xC5) || c == 0xEF)
+        /* Accented Latin (2 bytes), fullwidth ASCII (3 bytes,
+         * Ｏｎｅ Ｐｉｅｃｅ folders) and circled/superscript/
+         * subscript digits (E2/C2 lead: "One Piece ①") fold to
+         * the ASCII spelling, digits included, so the spellings
+         * group as one. Other E2/C2 chars return used 1 and keep
+         * their raw bytes below. */
+        char base = ((c >= 0xC3 && c <= 0xC5) || c == 0xEF ||
+                     c == 0xE2 || c == 0xC2)
                         ? picco_search_base(p, 3, &used) : 0;
         if (used > 1 && ((base >= 'a' && base <= 'z') ||
                          (base >= '0' && base <= '9'))) {

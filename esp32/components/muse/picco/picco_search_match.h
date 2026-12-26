@@ -166,6 +166,40 @@ static inline char picco_search_base(const char *s, size_t avail,
             return picco_search_fold((char)(cp - 0xFEE0u));
         }
     }
+    /* Single-digit number forms Japanese-release folders and
+     * ebook metadata use — circled ⓪/①-⑨ (U+24EA, U+2460-2468),
+     * superscript ⁰-⁹ (U+2070, U+00B9/B2/B3, U+2074-2079) and
+     * subscript ₀-₉ (U+2080-2089) — fold to the ASCII digit, so
+     * "one piece 1" finds "One Piece ①" and exact-numeric ranking
+     * treats it as volume 1, never 10. ⑩-⑳ stay unfolded: one
+     * base char cannot carry two digits, and folding to the first
+     * would rank volume 10 exact for "vol 1". s[2] is read only
+     * past a real second byte, as above. */
+    if (a == 0xE2 && avail >= 3 &&
+        ((unsigned char)s[1] == 0x81 || (unsigned char)s[1] == 0x82 ||
+         (unsigned char)s[1] == 0x91 || (unsigned char)s[1] == 0x92)) {
+        unsigned char b = (unsigned char)s[1];
+        unsigned char c = (unsigned char)s[2];
+        int digit = -1;
+        if (b == 0x91 && c >= 0xA0 && c <= 0xA8) digit = c - 0xA0 + 1;
+        else if (b == 0x92 && c == 0xAA) digit = 0;      /* ⓪ */
+        else if (b == 0x81 && c == 0xB0) digit = 0;      /* ⁰ */
+        else if (b == 0x81 && c >= 0xB4 && c <= 0xB9)
+            digit = c - 0xB4 + 4;                        /* ⁴-⁹ */
+        else if (b == 0x82 && c >= 0x80 && c <= 0x89)
+            digit = c - 0x80;                            /* ₀-₉ */
+        if (digit >= 0) {
+            *used = 3;
+            return (char)('0' + digit);
+        }
+    }
+    if (a == 0xC2 && avail >= 2 && s[1]) {
+        unsigned char b = (unsigned char)s[1];
+        if (b == 0xB9 || b == 0xB2 || b == 0xB3) {       /* ¹ ² ³ */
+            *used = 2;
+            return b == 0xB9 ? '1' : b == 0xB2 ? '2' : '3';
+        }
+    }
     if (avail < 2 || !s[1] || (a != 0xC3 && a != 0xC4 && a != 0xC5))
         return picco_search_fold(s[0]);
     unsigned char b = (unsigned char)s[1];

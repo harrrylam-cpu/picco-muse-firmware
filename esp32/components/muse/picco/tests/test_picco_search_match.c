@@ -197,6 +197,23 @@ int main(void)
                              "/x", "dont"));   /* Ｄｏｎ＇ｔ */
     CHECK(!picco_search_match("\xef\xbc\xaf\xef\xbd\x8e\xef\xbd\x85",
                               "/x", "two"));
+    /* Circled/superscript/subscript digits (Japanese-release
+     * folders: "One Piece ①", "Vol ²") fold to the ASCII digit:
+     * the keyboard query must find them, exact-numeric ranking
+     * must treat ① as volume 1 and ② as not-1, and ⑩ must not
+     * fold to its first digit and rank exact for "vol 1". */
+    CHECK(picco_search_score("One Piece \xe2\x91\xa0", "/x",
+                             "one piece 1") == 3);        /* ① */
+    CHECK(picco_search_score("One Piece \xe2\x91\xa1", "/x",
+                             "one piece 1") < 3);         /* ② */
+    CHECK(picco_search_match("Vol \xc2\xb2", "/x", "vol 2"));   /* ² */
+    CHECK(picco_search_match("Vol \xe2\x82\x82", "/x", "vol 2")); /* ₂ */
+    CHECK(picco_search_match("Vol \xe2\x81\xb4", "/x", "vol 4")); /* ⁴ */
+    CHECK(picco_search_match("Vol \xe2\x92\xaa", "/x", "vol 0")); /* ⓪ */
+    CHECK(!picco_search_match("One Piece \xe2\x91\xa9", "/x",
+                              "one piece 1"));            /* ⑩ */
+    CHECK(!picco_search_match("One Piece \xe2\x91\xa0", "/x",
+                              "one piece 2"));
     /* Local add (MangaDex/Catalog download) the sync index doesn't
      * know: search must card-scan until the index stamp moves. */
     CHECK(picco_search_use_card_scan(true, 42, true, 42));

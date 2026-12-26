@@ -246,6 +246,12 @@ int main(void)
     CHECK(picco_lib_series_id("\xef\xbc\xa4\xef\xbd\x8f\xef\xbd\x8e"
                               "\xef\xbc\x87\xef\xbd\x94") ==
           picco_lib_series_id("Dont"));
+    /* Circled/superscript digit spelling groups with the ASCII
+     * one, like fullwidth. */
+    CHECK(picco_lib_series_id("One Piece \xe2\x91\xa0") ==
+          picco_lib_series_id("One Piece 1"));
+    CHECK(picco_lib_series_id("Vol \xc2\xb2") ==
+          picco_lib_series_id("Vol 2"));
     /* NBSP (U+00A0, C2 A0) is a blank like any space: real metadata
      * uses it, and a series mixing NBSP/space spellings must not
      * split in two, nor lose its author/chapter parse. */
