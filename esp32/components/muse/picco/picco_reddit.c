@@ -145,24 +145,33 @@ static size_t finish_copy(char *dst, size_t cap, size_t w,
     return w;
 }
 
-/* Invisible blanks Reddit's editor inserts (&#x200B; blank
- * paragraphs, raw ZWSP/BOM/word-joiner/soft-hyphen): no glyph
- * on the panel, so they rendered as tofu. Same set the library
- * and search matchers treat as blanks; ZWNJ/ZWJ stay (they join
- * real script). */
+/* Blanks/invisibles Reddit's editor and copy-paste insert
+ * (&#x200B; blank paragraphs, Unicode spaces, bidi marks):
+ * no glyph on the panel, so they rendered as tofu. Unicode
+ * blanks, NEL and LS/PS read as a space; ZWSP, BOM, word
+ * joiner, soft hyphen, bidi marks/embeddings/overrides/
+ * isolates, U+180E and C1 controls drop. Same classification
+ * as comics/lock cards; ZWNJ/ZWJ stay (they join real script). */
+static bool blank_cp(uint32_t cp)
+{
+    return cp == 0xA0 || cp == 0x85 || cp == 0x1680 ||
+           (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 ||
+           cp == 0x2029 || cp == 0x202F || cp == 0x205F ||
+           cp == 0x3000;
+}
 static bool invisible_cp(uint32_t cp)
 {
     return cp == 0x200B || cp == 0xFEFF || cp == 0x2060 ||
-           cp == 0x00AD;
+           cp == 0x00AD || cp == 0x180E || cp == 0x200E ||
+           cp == 0x200F || (cp >= 0x202A && cp <= 0x202E) ||
+           (cp >= 0x2066 && cp <= 0x2069) ||
+           (cp >= 0x80 && cp <= 0x9F && cp != 0x85);
 }
-/* Raw UTF-8 form of invisible_cp: sequence length, else 0. */
-static size_t invisible_seq_len(const unsigned char *p)
+static uint32_t utf8_decode(const unsigned char *p, size_t len)
 {
-    if (p[0] == 0xC2 && p[1] == 0xAD) return 2;            /* SHY */
-    if (p[0] == 0xE2 && p[1] == 0x80 && p[2] == 0x8B) return 3;
-    if (p[0] == 0xE2 && p[1] == 0x81 && p[2] == 0xA0) return 3;
-    if (p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) return 3;
-    return 0;
+    uint32_t cp = p[0] & (len == 2 ? 0x1F : len == 3 ? 0x0F : 0x07);
+    for (size_t i = 1; i < len; i++) cp = (cp << 6) | (p[i] & 0x3F);
+    return cp;
 }
 
 static void clean_copy(char *dst, size_t cap, const char *src)
@@ -176,8 +185,8 @@ static void clean_copy(char *dst, size_t cap, const char *src)
         size_t elen;
         if (*p == '&' && entity_decode(p, &cp, &elen)) {
             p += elen - 1;
-            if (cp == ' ' || cp == 0xA0 || cp < 0x20 || cp == 0x7F ||
-                invisible_cp(cp)) {
+            if (cp == ' ' || cp < 0x20 || cp == 0x7F ||
+                blank_cp(cp) || invisible_cp(cp)) {
                 space = w > 0;
                 continue;
             }
@@ -199,14 +208,23 @@ static void clean_copy(char *dst, size_t cap, const char *src)
             continue;
         }
         if (c < 0x20 || c == 0x7F) continue;  /* tofu controls */
+        if (c >= 0x80) {
+            size_t len = utf8_seq_len((const unsigned char *)p);
+            if (len) {
+                uint32_t cp = utf8_decode((const unsigned char *)p, len);
+                if (blank_cp(cp) || invisible_cp(cp)) {
+                    space = w > 0;
+                    p += len - 1;
+                    continue;
+                }
+            }
+        }
         if (space) {
             dst[w++] = ' ';
             space = false;
             if (w + 1 >= cap) { truncated = true; break; }
         }
         if (c >= 0x80) {
-            size_t inv = invisible_seq_len((const unsigned char *)p);
-            if (inv) { space = w > 0; p += inv - 1; continue; }
             size_t len = utf8_seq_len((const unsigned char *)p);
             if (!len) { dst[w++] = '?'; continue; }
             if (w + len >= cap) { truncated = true; break; }
@@ -489,6 +507,14 @@ static void exact_copy(char *dst, size_t cap, const char *src)
              * blank-line count, so a &#x200B; paragraph still
              * collapses to one blank line. */
             if (invisible_cp(cp)) continue;
+            if (blank_cp(cp)) {
+                /* A blank reads as a space mid-line; at a line
+                 * start it is a blank paragraph, so drop it
+                 * without resetting the blank-line count. */
+                if (w && dst[w - 1] != '\n' && dst[w - 1] != ' ')
+                    dst[w++] = ' ';
+                continue;
+            }
             if (cp == '\r') continue;
             if (cp < 0x20 && cp != '\n' && cp != '\t') continue;
             if (cp == 0x7F) continue;
@@ -499,7 +525,7 @@ static void exact_copy(char *dst, size_t cap, const char *src)
             }
             newlines = 0;
             char enc[4];
-            size_t en = utf8_encode(enc, cp == 0xA0 ? ' ' : cp);
+            size_t en = utf8_encode(enc, cp);
             if (w + en >= cap) { truncated = true; break; }
             memcpy(dst + w, enc, en);
             w += en;
@@ -515,8 +541,17 @@ static void exact_copy(char *dst, size_t cap, const char *src)
             continue;
         }
         if ((unsigned char)*p >= 0x80) {
-            size_t inv = invisible_seq_len((const unsigned char *)p);
-            if (inv) { p += inv - 1; continue; }
+            size_t len = utf8_seq_len((const unsigned char *)p);
+            if (len) {
+                uint32_t cp = utf8_decode((const unsigned char *)p, len);
+                if (invisible_cp(cp)) { p += len - 1; continue; }
+                if (blank_cp(cp)) {
+                    if (w && dst[w - 1] != '\n' && dst[w - 1] != ' ')
+                        dst[w++] = ' ';
+                    p += len - 1;
+                    continue;
+                }
+            }
         }
         newlines = 0;
         if ((unsigned char)*p >= 0x80) {

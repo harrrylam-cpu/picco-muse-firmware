@@ -936,6 +936,28 @@ int main(void)
         CHECK(strcmp(posts[1].title, "Hi there") == 0);
     }
 
+    /* Unicode blanks (en/ideographic/Ogham space), bidi marks
+     * and C1 controls tofu'd the same way: blanks read as a
+     * space, bidi/C1 drop, a blank-only comment is empty. */
+    {
+        static const char *UB =
+            "{\"ok\":true,\"posts\":[{\"id\":\"a1\",\"title\":"
+            "\"Hello\xE2\x80\x82" "world\xE3\x80\x80" "again"
+            "\xE1\x9A\x80" "x\xE2\x80\x8E" "y\xC2\x85" "z\"}]}";
+        n = picco_reddit_parse_gas(UB, posts, PICCO_REDDIT_MAX_POSTS);
+        CHECK(n == 1);
+        CHECK(strcmp(posts[0].title,
+                     "Hello world again x y z") == 0);
+        static const char *UBC =
+            "{\"ok\":true,\"comments\":["
+            "{\"text\":\"a\xE2\x80\x82" "b&#x3000;c&#x200E;"
+            "d\xC2\x9F" "e\",\"author\":\"amy\"},"
+            "{\"text\":\"&#x2002;&#x202E;\",\"author\":\"cy\"}]}";
+        cn = picco_reddit_parse_gas_comments(UBC, top, 8);
+        CHECK(cn == 1);
+        CHECK(strcmp(top[0].text, "a b cde") == 0);
+    }
+
     /* Read-lane identity: same-title Lemmy posts must not share a
      * key (marking one read hid the other); rid wins; title hash
      * only when neither id exists, and stays available as the
