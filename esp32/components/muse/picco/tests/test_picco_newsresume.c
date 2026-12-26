@@ -1059,6 +1059,75 @@ int main(void)
                                          25, head, sizeof(head)));
     }
 
+    /* More bullet glyphs: "+" (markdown), en/em dash, ‣ and ·
+     * batches counted zero articles and vanished as intro text.
+     * The tap prompt asks for bullets without naming a glyph. */
+    {
+        const char *glyphs2 =
+            "Headline one here\nDate: Sat Dec 26 - Global\n"
+            "+ first point\n+ second point\n+ third point\n"
+            "SUGGESTIONS: Top story | World\n\n"
+            "Headline two here\nDate: Sat Dec 26 - Canada\n"
+            "\xe2\x80\x93 first point\n\xe2\x80\x93 second point\n"
+            "\xe2\x80\x93 third point\n"
+            "SUGGESTIONS: Top story | Canada\n\n"
+            "Headline three here\n\xe2\x80\x94 first point\n"
+            "\xe2\x80\x94 second point\n\n"
+            "Headline four here\n\xe2\x80\xa3 first point\n"
+            "\xc2\xb7 second point\n\n"
+            "OPTIONS:\n1. Top story\n2. New items\n";
+        assert(picco_news_article_count(glyphs2) == 4);
+        char head[72];
+        assert(picco_news_headline_at(glyphs2, 1, head, sizeof(head)));
+        assert(strcmp(head, "Headline two here") == 0);
+        char merged[2048]; int fi = 0;
+        assert(picco_news_merge(merged, sizeof(merged), glyphs2, NULL,
+                                100, &fi) == 4);
+        assert(picco_news_article_count(merged) == 4);
+        assert(picco_news_bullet_prefix("+ point", 7) == 2);
+        assert(picco_news_bullet_prefix("\xe2\x80\x93 point", 9) == 4);
+        assert(picco_news_bullet_prefix("\xc2\xb7 point", 8) == 3);
+        /* No blank after the marker: not a bullet. */
+        assert(!picco_news_bullet_line("+5 degrees and rising",
+                                       strlen("+5 degrees and rising")));
+        assert(!picco_news_bullet_line("\xe2\x80\x93" "5 degrees today",
+                                       strlen("\xe2\x80\x93"
+                                              "5 degrees today")));
+        /* Such bullets are not seen-headlines either. */
+        assert(!picco_news_seen_headline(
+            "+ some long bullet text here",
+            strlen("+ some long bullet text here"),
+            head, sizeof(head)));
+        assert(!picco_news_seen_headline(
+            "\xe2\x80\x93 some long bullet text",
+            strlen("\xe2\x80\x93 some long bullet text"),
+            head, sizeof(head)));
+        /* Bullet-form headline identity/lane match the plain form
+         * whatever the glyph, or dedupe splits the article. */
+        const char *plain =
+            "Same headline here\n- first point\n- second point\n";
+        const char *plus =
+            "+ Same headline here\n+ first point\n+ second point\n";
+        const char *endash =
+            "\xe2\x80\x93 Same headline here\n"
+            "\xe2\x80\x93 first point\n\xe2\x80\x93 second point\n";
+        uint32_t hp[1], hq[1], hr[1];
+        assert(picco_news_article_hashes(plain, hp, 1) == 1);
+        assert(picco_news_article_hashes(plus, hq, 1) == 1);
+        assert(picco_news_article_hashes(endash, hr, 1) == 1);
+        assert(hp[0] == hq[0] && hp[0] == hr[0]);
+        assert(picco_news_headline_at(plus, 0, head, sizeof(head)));
+        assert(strcmp(head, "Same headline here") == 0);
+        assert(picco_news_headline_at(endash, 0, head, sizeof(head)));
+        assert(strcmp(head, "Same headline here") == 0);
+        /* Loose list with "+" bullets stays one article. */
+        const char *loose =
+            "Loose headline here\n\nDate: Sat Dec 26 - Global\n\n"
+            "+ first point\n\n+ second point\n\n"
+            "SUGGESTIONS: Top story | World\n";
+        assert(picco_news_article_count(loose) == 1);
+    }
+
     /* NBSP (U+00A0) typography: "-\u00a0" bullets and a blank
      * separator line holding only NBSP/spaces must still split
      * and count articles, not drop/merge the whole batch. */

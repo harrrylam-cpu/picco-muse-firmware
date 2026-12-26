@@ -636,23 +636,35 @@ static inline size_t picco_news_blank_sep(const char *r)
 }
 
 /* A bullet line, any glyph the generator might emit: "- ", "-\t",
- * "* ", "*\t", or "• " (U+2022), NBSP after the marker included.
- * "*italic*" is not a bullet: the marker must be followed by a
- * blank. Leading indent allowed. Returns bytes to skip to reach
- * the bullet text, 0 if not one. */
+ * "* ", "+ " (the third markdown bullet), "• " (U+2022),
+ * "‣ " (U+2023), an en/em dash ("– "/"— ", U+2013/U+2014) or
+ * "· " (U+00B7), NBSP after the marker included. The tap prompt
+ * asks for bullets without naming a glyph, and a batch bulleted
+ * with "+" or "–" counted zero articles: the whole batch was
+ * dropped as intro text and Dash News stayed empty/stale.
+ * "*italic*" and "+5 degrees" are not bullets: the marker must
+ * be followed by a blank. Leading indent allowed. Returns bytes
+ * to skip to reach the bullet text, 0 if not one. */
 static inline size_t picco_news_bullet_prefix(const char *p, size_t len)
 {
     if (!p) return 0;
     size_t i = picco_news__skip_blank(p, 0, len);
     size_t m = 0;
-    if (i < len && (p[i] == '-' || p[i] == '*') &&
+    if (i < len && (p[i] == '-' || p[i] == '*' || p[i] == '+') &&
         picco_news__skip_blank(p, i + 1, len) > i + 1)
         m = i + 1;
     else if (len - i >= 3 && (unsigned char)p[i] == 0xE2 &&
              (unsigned char)p[i + 1] == 0x80 &&
-             (unsigned char)p[i + 2] == 0xA2 &&
+             ((unsigned char)p[i + 2] == 0xA2 ||
+              (unsigned char)p[i + 2] == 0xA3 ||
+              (unsigned char)p[i + 2] == 0x93 ||
+              (unsigned char)p[i + 2] == 0x94) &&
              picco_news__skip_blank(p, i + 3, len) > i + 3)
         m = i + 3;
+    else if (len - i >= 2 && (unsigned char)p[i] == 0xC2 &&
+             (unsigned char)p[i + 1] == 0xB7 &&
+             picco_news__skip_blank(p, i + 2, len) > i + 2)
+        m = i + 2;
     if (!m) return 0;
     return picco_news__skip_blank(p, m, len);
 }
@@ -920,7 +932,13 @@ static inline uint32_t picco_news__head_hash(const char *line, size_t len)
     const char *src = line;
     size_t n = len;
     size_t skip_lo = (size_t)-1, skip_hi = 0;  /* ** before colon */
-    if (n >= 2 && src[0] == '-' && src[1] == ' ') { src += 2; n -= 2; }
+    /* Bullet-form headline ("- Foo", "+ Foo", "– Foo"): identity
+     * is the headline text, matching the plain form, or dedupe
+     * splits one article by bullet glyph. */
+    {
+        size_t bp = picco_news_bullet_prefix(src, n);
+        if (bp) { src += bp; n -= bp; }
+    }
     if (picco_news_seen_headline(src, n, head, sizeof(head))) {
         src = head;
         n = 0;
@@ -1932,7 +1950,11 @@ static inline bool picco_news_headline_at(const char *text, int idx,
         while (len && (src[0] == ' ' || src[0] == '\t' || src[0] == '#')) {
             src++; len--;
         }
-        if (len >= 2 && src[0] == '-' && src[1] == ' ') { src += 2; len -= 2; }
+        /* Bullet-form headline: lane row is the text, no glyph. */
+        {
+            size_t bp = picco_news_bullet_prefix(src, len);
+            if (bp) { src += bp; len -= bp; }
+        }
         size_t e = picco_news__enum_prefix(src, len);
         src += e; len -= e;
         while (len && (src[len - 1] == ' ' || src[len - 1] == '\t')) len--;
