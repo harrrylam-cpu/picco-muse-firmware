@@ -901,6 +901,29 @@ static inline uint32_t picco_news__head_hash(const char *line, size_t len)
     return h ? h : 1;
 }
 
+/* Markdown thematic break: 3+ of '-', '*' or '_' (spaces may
+ * sit between, "- - -"), nothing else on the line. Dash
+ * separates articles with "---" instead of a blank line in
+ * some batches; unrecognized, the divider glued the next
+ * article onto this one (count halved, second headline never
+ * its own page) and a leading divider became the headline
+ * identity, so merge dedupe duplicated the article. */
+static inline bool picco_news__divider_line(const char *p, size_t len)
+{
+    size_t i = picco_news__skip_blank(p, 0, len);
+    if (i >= len || (p[i] != '-' && p[i] != '*' && p[i] != '_'))
+        return false;
+    char mark = p[i];
+    int n = 0;
+    while (i < len) {
+        if (p[i] == mark) { n++; i++; continue; }
+        size_t j = picco_news__skip_blank(p, i, len);
+        if (j == i) return false;   /* other text on the line */
+        i = j;
+    }
+    return n >= 3;
+}
+
 /* Next article span at/after *cursor; advances the cursor past
  * it. False at end of text / OPTIONS block. */
 static inline bool picco_news__next_span(const char **cursor,
@@ -928,6 +951,16 @@ static inline bool picco_news__next_span(const char **cursor,
             while (len && p[len - 1] == '\r') len--;
             if (picco_news_blank_line(p, len)) {
                 p = *nl ? nl + 1 : nl; break;
+            }
+            if (picco_news__divider_line(p, len)) {
+                p = *nl ? nl + 1 : nl;
+                if (has_bullet) break;  /* article separator */
+                /* Leading divider, or a setext underline under
+                 * the headline ("Headline\n---\n- bullet"):
+                 * not a headline, and it must not split the
+                 * headline from its bullets. */
+                if (!head_set) start = p;
+                continue;
             }
             if (picco_news__marker_line(p, len, "OPTIONS", 7)) {
                 stop_all = true;

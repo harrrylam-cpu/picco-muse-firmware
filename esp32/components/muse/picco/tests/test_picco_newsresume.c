@@ -1089,6 +1089,42 @@ int main(void)
         assert(strcmp(head, "Foo bar baz:") == 0);
     }
 
+    /* Markdown divider separators: dash sometimes separates
+     * articles with "---"/"***" and no blank line, which glued
+     * the next article onto this one; a leading divider became
+     * the headline identity, so the same article plain vs
+     * divider-led duplicated in merge instead of deduping. A
+     * setext underline ("Headline\n---\n- bullet") must not
+     * split the headline from its bullets. */
+    {
+        const char *div =
+            "First headline here\n- bullet one\n---\n"
+            "Second headline here\n- bullet two\n***\n"
+            "Third headline here\n- bullet three\n";
+        char head[72];
+        assert(picco_news_article_count(div) == 3);
+        assert(picco_news_headline_at(div, 1, head, sizeof(head)));
+        assert(strcmp(head, "Second headline here") == 0);
+        const char *lead = "---\nFirst headline here\n- bullet one\n";
+        const char *plain = "First headline here\n- bullet one\n";
+        assert(picco_news_headline_at(lead, 0, head, sizeof(head)));
+        assert(strcmp(head, "First headline here") == 0);
+        char merged[512];
+        assert(picco_news_merge(merged, sizeof(merged), lead, plain,
+                                10, NULL) == 1);
+        const char *setext = "First headline here\n---\n- bullet one\n";
+        assert(picco_news_article_count(setext) == 1);
+        assert(picco_news_headline_at(setext, 0, head, sizeof(head)));
+        assert(strcmp(head, "First headline here") == 0);
+        /* Spaced divider and CRLF divider separate too; a
+         * two-dash line is not a divider. */
+        const char *spaced =
+            "First headline here\n- a\n- - -\n"
+            "Second headline here\n- b\r\n---\r\n"
+            "Third headline here\n- c\n--\n- d\n";
+        assert(picco_news_article_count(spaced) == 3);
+    }
+
     puts("newsresume ok");
     return 0;
 }
