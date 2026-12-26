@@ -120,6 +120,7 @@ extern "C" {
 #include "picco_instr.h"
 #include "picco_textnorm.h"
 #include "picco_safemode.h"
+#include "picco_quarantine.h"
 #include "picco_task.h"
 #include "picco_qol.h"
 #include "picco_anim.h"
@@ -2605,7 +2606,7 @@ static void open_stats(void);
 static void open_daily(void);
 static void render_daily(Screen &screen);
 static void daily_action(int row);
-static bool hub_open_child(const char *type);
+static bool hub_open_child(const char *type, bool manual = true);
 static bool play_type_known(const char *type);
 static void open_play(void);
 static void open_photos(void);
@@ -3536,6 +3537,22 @@ static void apply_orientation(void);   /* horizontal reading, below */
 static RTC_NOINIT_ATTR uint32_t s_reader_guard;
 static void reader_guard_arm(void) { s_reader_guard = READER_GUARD_MAGIC; }
 static void reader_guard_clear(void) { s_reader_guard = 0; }
+/* Crash-quarantine suspect record (defined with the open worker
+ * below): kind is "book"/"manga"/"app". Clean exits clear only
+ * their own kind; a crash boot quarantines whatever is recorded. */
+static void suspect_clear_kind(const char *kind);
+static void suspect_clear_all(void);
+/* Graceful failure clears only its own record: a superseded
+ * worker must not erase the newer tap's suspect. */
+static void suspect_clear_id(const char *kind, const char *id)
+{
+    FILE *f = fopen("/sdcard/.picco_state/opening.txt", "r");
+    if (!f) return;
+    char line[256] = "";
+    if (!fgets(line, sizeof(line), f)) line[0] = '\0';
+    fclose(f);
+    if (picco_q_line_matches(line, kind, id)) suspect_clear_all();
+}
 
 static void enter_page(HubPage p)
 {
@@ -3543,8 +3560,14 @@ static void enter_page(HubPage p)
      * opening/sleep transitions keep it (sleep clears it in
      * begin_sleep / the deep-sleep bless hook). */
     if (p != HUB_TEXT_READ && p != HUB_MANGA_READ &&
-        p != HUB_OPENING && p != HUB_SLEEP && p != HUB_BOOT)
+        p != HUB_OPENING && p != HUB_SLEEP && p != HUB_BOOT) {
         reader_guard_clear();
+        suspect_clear_kind("book");   /* clean reader exit */
+        suspect_clear_kind("manga");
+    }
+    if (p == HUB_HOME || p == HUB_APPS || p == HUB_PLAY ||
+        p == HUB_PHOTOS || p == HUB_JOURNAL)
+        suspect_clear_kind("app");    /* back on a hub: app proven */
     /* Leaving a JSON app frees its parsed tree at once: opening apps
      * in succession retained up to 64 KB of cJSON until the next
      * JSON app or Back. Resume re-parses from the recorded app id. */
@@ -4234,10 +4257,14 @@ static RTC_NOINIT_ATTR uint32_t s_app_guard_magic;
 static RTC_NOINIT_ATTR uint32_t s_app_guard_hash;
 static EXT_RAM_BSS_ATTR uint32_t s_app_crashed_hash;  /* this boot */
 static EXT_RAM_BSS_ATTR char s_app_crash_toast[64];
-static void app_guard_arm(uint32_t hash)
+static void suspect_mark(const char *kind, const char *id);
+static void app_guard_arm(uint32_t hash, const char *id)
 {
     s_app_guard_hash = hash;
     s_app_guard_magic = APP_GUARD_MAGIC;
+    /* Record the suspect before the risky open: one crash boot
+     * quarantines this app (manual tap forgives). */
+    if (id && id[0]) suspect_mark("app", id);
 }
 static void app_guard_clear_after_render(void)
 {
@@ -5031,54 +5058,70 @@ static void open_display_job(OpenJob *job)
     request_draw();
 }
 
-/* Book crash quarantine: opening writes opening.txt; success or
- * graceful failure clears it. If the device rebooted mid-open the
- * file survives, boot moves that path to opening_bad.txt, and
- * tapping it again fails gracefully instead of rebooting again.
- * Manga folders keep the RTC guard only (no quarantine file):
- * a chapter that crashed decoding must not auto-resume, but Harry
- * can still tap it again after a re-sync. */
-static void open_quarantine_mark(const char *path)
+/* Crash quarantine (Harry via Boss 2026-12-25: "crash-quarantine
+ * after one crash"). Before a risky open (book / manga chapter /
+ * app) the suspect is recorded in opening.txt and stays recorded
+ * while that content is up. A crash-reset boot moves it to
+ * opening_bad.txt: never auto-resumed, never deleted, forgiven
+ * only by Harry's explicit tap (or the Stats forgive button).
+ * A clean reset (OTA/sleep/power-on mid-open) drops the suspect
+ * without quarantining — good content is never punished for a
+ * clean reboot. Independent of the bad-boot counter: clearing
+ * that counter never unquarantines. Pure decisions/format in
+ * picco_quarantine.h. */
+static EXT_RAM_BSS_ATTR char s_suspect_kind[8];  /* this boot's record */
+static void suspect_mark(const char *kind, const char *id)
 {
+    char line[256];
+    if (picco_q_format_line(line, sizeof(line), kind, "crash", id) < 0)
+        return;   /* unrecordable id: guard still blocks resume */
     mkdir("/sdcard/.picco_state", 0775);
     FILE *f = fopen("/sdcard/.picco_state/opening.txt", "w");
-    if (f) { fprintf(f, "%s\n", path); fclose(f); }
+    if (f) {
+        fprintf(f, "%s\n", line);
+        if (fclose(f) == 0)
+            strlcpy(s_suspect_kind, kind, sizeof(s_suspect_kind));
+    }
 }
-static void open_quarantine_clear(void)
+static void suspect_clear_all(void)
 {
-    remove("/sdcard/.picco_state/opening.txt");
+    if (s_suspect_kind[0]) {
+        remove("/sdcard/.picco_state/opening.txt");
+        s_suspect_kind[0] = '\0';
+    }
 }
-static bool open_quarantined(const char *path)
+static void suspect_clear_kind(const char *kind)
+{
+    /* RAM-cache gated: at boot the file is last boot's record and
+     * only quarantine_boot_apply may touch it. */
+    if (strcmp(s_suspect_kind, kind) == 0) suspect_clear_all();
+}
+static bool quarantined_id(const char *kind, const char *id)
 {
     FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
     if (!f) return false;
-    char line[224];
+    char line[256];
     bool bad = false;
-    while (fgets(line, sizeof(line), f)) {
-        line[strcspn(line, "\r\n")] = '\0';
-        if (strcmp(line, path) == 0) bad = true;
-    }
+    while (fgets(line, sizeof(line), f))
+        if (picco_q_line_matches(line, kind, id)) bad = true;
     fclose(f);
     return bad;
 }
-/* Harry explicitly tapping a quarantined book retries it: the
- * quarantine exists to stop an auto-resume crash loop, not to
- * brick a book forever after one reboot mid-open (OTA/sleep
- * reboot while opening.txt was present quarantined a good book,
- * and every tap then failed instantly -- Harry 2026-12-23).
- * Rewrite opening_bad.txt without this path. */
-static void open_quarantine_forgive(const char *path)
+/* Harry explicitly tapping a quarantined item retries it: the
+ * quarantine stops an auto-resume crash loop, it does not brick
+ * content forever. Rewrite opening_bad.txt without this entry. */
+static void quarantine_forgive(const char *kind, const char *id)
 {
     FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
     if (!f) return;
-    char (*keep)[224] = (char (*)[224])heap_caps_malloc(
-        32 * 224, MALLOC_CAP_SPIRAM);
+    char (*keep)[256] = (char (*)[256])heap_caps_malloc(
+        32 * 256, MALLOC_CAP_SPIRAM);
     int n = 0;
-    char line[224];
+    char line[256];
     while (keep && n < 32 && fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = '\0';
-        if (line[0] && strcmp(line, path) != 0)
-            strlcpy(keep[n++], line, 224);
+        if (line[0] && kind && !picco_q_line_matches(line, kind, id))
+            strlcpy(keep[n++], line, 256);
     }
     fclose(f);
     if (!keep) return;
@@ -5092,6 +5135,62 @@ static void open_quarantine_forgive(const char *path)
         } else remove("/sdcard/.picco_state/opening_bad.txt.tmp");
     }
     free(keep);
+}
+/* Boot: apply the decision to last boot's suspect record.
+ * Returns true when an entry was quarantined this boot. */
+static bool quarantine_boot_apply(bool guard_armed)
+{
+    char line[256] = "";
+    FILE *f = fopen("/sdcard/.picco_state/opening.txt", "r");
+    if (f) {
+        if (!fgets(line, sizeof(line), f)) line[0] = '\0';
+        fclose(f);
+    }
+    line[strcspn(line, "\r\n")] = '\0';
+    char kind[16], id[224];
+    bool known = picco_q_parse_line(line, kind, sizeof(kind), NULL, 0,
+                                    id, sizeof(id));
+    picco_q_boot_t act = picco_q_boot_decide(
+        picco_safemode_crash_reset(), known, guard_armed);
+    if (line[0]) remove("/sdcard/.picco_state/opening.txt");
+    if (act != PICCO_Q_QUARANTINE) {
+        if (act == PICCO_Q_RESUME_ONLY)
+            ESP_LOGW("picco.hub",
+                     "crash with unknown suspect: resume state only");
+        return false;
+    }
+    if (!quarantined_id(kind, id)) {
+        FILE *b = fopen("/sdcard/.picco_state/opening_bad.txt", "a");
+        if (b) { fprintf(b, "%s\n", line); fclose(b); }
+    }
+    ESP_LOGW("picco.hub", "quarantined %s after crash: %s", kind, id);
+    return true;
+}
+/* Stats/diagnostics: "Quarantined (n): name (kind, reason)..." */
+static int quarantine_summary(char *out, size_t cap)
+{
+    if (cap) out[0] = '\0';
+    FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
+    if (!f) return 0;
+    char line[256], kind[16], reason[24], id[224];
+    int n = 0;
+    size_t used = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (!picco_q_parse_line(line, kind, sizeof(kind), reason,
+                                sizeof(reason), id, sizeof(id)))
+            continue;
+        n++;
+        if (n <= 3 && cap) {
+            const char *base = strrchr(id, '/');
+            base = base ? base + 1 : id;
+            int w = snprintf(out + used, cap - used, "%s%.40s (%s, %s)",
+                             n > 1 ? ", " : "", base, kind, reason);
+            if (w > 0) used += (size_t)w < cap - used ? (size_t)w
+                                                       : cap - used - 1;
+        }
+    }
+    fclose(f);
+    return n;
 }
 
 /* A newer tap is waiting: this job's landing is already cancelled,
@@ -5139,6 +5238,9 @@ static esp_err_t manga_open_and_decode(OpenJob *job, const char *path,
 static void open_job_run(OpenJob *job)
 {
     s_open_guard = OPEN_GUARD_MAGIC;
+    /* Suspect recorded BEFORE the risky open/decode, kept while
+     * the reader is up; graceful failure clears it below. */
+    suspect_mark(job->manga ? "manga" : "book", job->path);
     if (job->sibling_dir != 0) {
         /* Next/prev chapter: probe candidates in order, skipping
          * empty/damaged chapters; if none opens, restore the
@@ -5152,6 +5254,7 @@ static void open_job_run(OpenJob *job)
             if (err == ESP_OK) {
                 strlcpy(job->path, job->cands[i].path,
                         sizeof(job->path));
+                suspect_mark("manga", job->path);
                 const char *slash = strrchr(job->path, '/');
                 strlcpy(job->title, slash ? slash + 1 : job->path,
                         sizeof(job->title));
@@ -5174,7 +5277,6 @@ static void open_job_run(OpenJob *job)
                                          job->manga_dir,
                                          job->manga_page);
     } else {
-        open_quarantine_mark(job->path);
         job->err = picco_reader_open_text(job->path);
         if (job->err == ESP_FAIL || job->err == ESP_ERR_NOT_FOUND) {
             /* Transient SD/cover contention must not strand a good
@@ -5185,8 +5287,12 @@ static void open_job_run(OpenJob *job)
                      job->path, esp_err_to_name(job->err));
             job->err = picco_reader_open_text(job->path);
         }
-        open_quarantine_clear();   /* graceful either way: not a crash */
     }
+    if (job->err != ESP_OK && !job->restored)
+        suspect_clear_id(job->manga ? "manga" : "book", job->path);
+    /* Success keeps the suspect while the reader is up: a crash
+     * on a later page quarantines this chapter/book. Clean exit
+     * or sleep clears it (enter_page / begin_sleep). */
     s_open_guard = 0;
 }
 
@@ -5318,13 +5424,15 @@ static bool open_document_ex(const char *path, bool manga_dir,
                              picco_lib_t fallback_lib,
                              const char *fallback_dir)
 {
-    if (!manga_dir && !show_now && open_quarantined(path)) {
+    const char *qkind = (manga_dir || picco_fmt_is_cbz(path))
+                            ? "manga" : "book";
+    if (!picco_q_open_allowed(quarantined_id(qkind, path), show_now)) {
         /* Auto-resume only: never loop a crashed open at boot. */
-        toast("That book crashed the Picco - not reopening it");
+        toast("That crashed the Picco - not reopening it");
         return false;
     }
-    if (!manga_dir && show_now && open_quarantined(path))
-        open_quarantine_forgive(path);   /* Harry tapped it: retry */
+    if (show_now && quarantined_id(qkind, path))
+        quarantine_forgive(qkind, path);  /* Harry tapped it: retry */
     bool news = strncmp(path, "/sdcard/news/", 13) == 0;
     if (s_open_busy || (show_now && !news)) {
         /* Busy always queues/adopts: a synchronous open here would
@@ -5348,7 +5456,9 @@ static bool open_document_ex(const char *path, bool manga_dir,
         /* Worker spawn failed with nothing busy: synchronous open. */
     }
     s_open_guard = OPEN_GUARD_MAGIC;
+    suspect_mark(qkind, path);   /* synchronous open: same record */
     bool ok = open_document_inner(path, manga_dir, manga_page, show_now);
+    if (!ok) suspect_clear_id(qkind, path);
     s_open_guard = 0;
     return ok;
 }
@@ -5701,6 +5811,13 @@ static void load_ui_state(void)
         s_lane_offset = 0;
         s_resume_page = HUB_LIST;
     }
+    /* Crash quarantine: one crash boot quarantines the recorded
+     * suspect (book/manga/app); a clean boot drops the record.
+     * Unknown suspect = resume state only (guards below). */
+    quarantine_boot_apply(s_app_guard_magic == APP_GUARD_MAGIC ||
+                          s_open_guard == OPEN_GUARD_MAGIC ||
+                          s_open_guard == COVER_GUARD_MAGIC ||
+                          s_reader_guard == READER_GUARD_MAGIC);
     if (s_app_guard_magic == APP_GUARD_MAGIC) {
         /* Opening that app crashed the Picco: Home, no resume of it.
          * Name from the saved resume id when there is one. */
@@ -5731,18 +5848,6 @@ static void load_ui_state(void)
     if (s_open_guard == OPEN_GUARD_MAGIC) {   /* opening it crashed the Picco: don't loop */
         /* Keep the guard set until the resume check below has seen
          * it: clearing here let resume reopen the crashed app. */
-        {   /* quarantine the exact book that crashed the open */
-            FILE *f = fopen("/sdcard/.picco_state/opening.txt", "r");
-            if (f) {
-                char line[224] = {0};
-                if (fgets(line, sizeof(line), f) && line[0]) {
-                    FILE *b = fopen("/sdcard/.picco_state/opening_bad.txt", "a");
-                    if (b) { fputs(line, b); fclose(b); }
-                }
-                fclose(f);
-                remove("/sdcard/.picco_state/opening.txt");
-            }
-        }
         ESP_LOGW("picco.hub", "opening %s crashed last time: not reopening it", s_doc_path);
         forget_continue_doc();
         if (page == HUB_TEXT_READ || page == HUB_MANGA_READ) page = HUB_LIST;
@@ -5785,10 +5890,10 @@ static void load_ui_state(void)
          * any more, so reopen the child itself, Back to its hub. */
         if ((s_sub_return == HUB_PLAY || s_sub_return == HUB_PHOTOS ||
              s_sub_return == HUB_JOURNAL) && s_resume_app[0])
-            opened = hub_open_child(s_resume_app);
+            opened = hub_open_child(s_resume_app, false);
         if (!opened && s_resume_app[0] &&
             play_type_known(s_resume_app))
-            opened = hub_open_child(s_resume_app);
+            opened = hub_open_child(s_resume_app, false);
         for (int i = 0; !opened && i < s_app_count && s_resume_app[0]; i++) {
             if (strcmp(s_apps[i].path, s_resume_app) == 0 ||
                 strcmp(s_apps[i].type, s_resume_app) == 0) {
@@ -11229,6 +11334,19 @@ static bool save_app_state(void)
 static bool open_app_inner(int i);
 static bool open_app(int i, bool count_use)
 {
+    if (i >= 0 && i < s_app_count) {
+        const char *qid = s_apps[i].path[0] ? s_apps[i].path
+                                            : s_apps[i].type;
+        /* count_use=false is the boot resume: quarantined apps
+         * never auto-resume; Harry's tap forgives and retries. */
+        if (!picco_q_open_allowed(quarantined_id("app", qid),
+                                  count_use)) {
+            toast("That app crashed the Picco - not reopening it");
+            return false;
+        }
+        if (count_use && quarantined_id("app", qid))
+            quarantine_forgive("app", qid);
+    }
     uint32_t hash = (i >= 0 && i < s_app_count)
                         ? app_identity_hash(s_apps[i]) : 0;
     bool ok = open_app_inner(i);
@@ -11273,7 +11391,8 @@ static bool open_app_inner(int i)
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     leave_current_page();
-    app_guard_arm(app_identity_hash(s_apps[i]));
+    app_guard_arm(app_identity_hash(s_apps[i]),
+                  s_apps[i].path[0] ? s_apps[i].path : s_apps[i].type);
     if (s_page == HUB_HOME || s_page == HUB_APPS) s_app_return = s_page;
     s_apps_focus = i;   /* resume records the app actually opened */
     /* Builtin tiles have no file; a JSON app that happens to use a
@@ -19187,10 +19306,16 @@ static void render_play(Screen &screen)
     snprintf(pg, sizeof(pg), "%d / %d", s_play_page + 1, pages);
     draw_text_centered(g_w / 2, 700, FONT_M16, pg, Color::DarkGray);
 }
-static bool hub_open_child(const char *type)
+static bool hub_open_child(const char *type, bool manual)
 {
+    if (!picco_q_open_allowed(quarantined_id("app", type), manual)) {
+        toast("That app crashed the Picco - not reopening it");
+        return false;
+    }
+    if (manual && quarantined_id("app", type))
+        quarantine_forgive("app", type);
     leave_current_page();
-    app_guard_arm(hub_type_hash(type));
+    app_guard_arm(hub_type_hash(type), type);
     if (strcmp(type, "tetris") == 0) {
         hub_child_used(type, "Tetris", HUB_PLAY, "play", "Play");
         open_tetris(); return true;
@@ -20470,6 +20595,13 @@ static void stats_action(int row)
                  first_dup, broken, broken ? " e.g. " : "", first_bad,
                  skipped ? " Long names skipped." : "");
         request_draw();
+    } else if (row == 2) {   /* forgive quarantined: explicit tap only */
+        char sum[192];
+        int n = quarantine_summary(sum, sizeof(sum));
+        if (n <= 0) { toast("Nothing quarantined"); return; }
+        quarantine_forgive(nullptr, nullptr);   /* all entries */
+        toast("Quarantine forgiven - tap it to retry");
+        request_draw();
     }
 }
 static void open_stats(void)
@@ -20566,6 +20698,23 @@ static void render_stats(Screen &screen)
                 (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 1),
                 s_keys_used && s_stats_focus == 1);
     y += 68;
+    {   /* Crash quarantine: what is held + why; tap forgives. */
+        char sum[192], qline[224];
+        int qn = quarantine_summary(sum, sizeof(sum));
+        if (qn > 0) {
+            snprintf(qline, sizeof(qline), "Quarantined (%d): %s%s",
+                     qn, sum, qn > 3 ? ", ..." : "");
+            draw_wrapped(24, y, g_w - 48, FONT_M14, qline, 3, 4,
+                         false, Color::DarkGray);
+            y += 56;
+            draw_button(screen,
+                        Rect{24, (int16_t)y, (int16_t)(g_w - 48), 56},
+                        "Forgive quarantined (retry on tap)",
+                        (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 2),
+                        s_keys_used && s_stats_focus == 2);
+            y += 68;
+        }
+    }
     if (s_stats_note[0])
         draw_wrapped(24, y, g_w - 48, FONT_M14, s_stats_note, 5, 4, false,
                      Color::DarkGray);
@@ -21162,6 +21311,7 @@ static void begin_sleep(void)
     s_app_guard_magic = 0;   /* clean sleep is not an app crash */
     s_app_guard_hash = 0;
     reader_guard_clear();    /* clean sleep is not a reader crash */
+    suspect_clear_all();     /* clean sleep quarantines nothing */
     picco_reader_stop_conversion();   /* clean stop: no stall attempt counted */
     save_ui_state();
     news_save_state_flush();   /* deferred news state survives sleep */
@@ -21236,7 +21386,10 @@ static int manga_sibling(int dir)
         int cmp = picco_reader_manga_name_cmp(
             s_items[i].name, s_items[cur].name, parent_name);
         if ((dir > 0 && cmp <= 0) || (dir < 0 && cmp >= 0)) continue;
-        if (!s_items[i].is_dir && open_quarantined(s_items[i].path))
+        if (quarantined_id(s_items[i].is_dir ||
+                                   picco_fmt_is_cbz(s_items[i].path)
+                               ? "manga" : "book",
+                           s_items[i].path))
             continue;   /* crashed the Picco before: skip it */
         strlcpy(cands[n].path, s_items[i].path,
                 sizeof(cands[n].path));
@@ -51562,7 +51715,8 @@ static void activate_tile(int idx)
         recent_push(d);
     }
     leave_current_page();
-    if (idx != HI_SLEEP) app_guard_arm(home_tile_hash(idx));
+    if (idx != HI_SLEEP) app_guard_arm(home_tile_hash(idx),
+                                       HOME_LABELS[idx]);
     switch (idx) {
     case HI_CONTINUE: {
         if (s_doc_path[0] && !picco_sd_mounted()) {
@@ -53890,8 +54044,10 @@ static void apply_key(int key)
         request_draw();
         break;
     case HUB_STATS:
-        if (key == PICCO_KEY_UP) s_stats_focus = 0;
-        else if (key == PICCO_KEY_DOWN) s_stats_focus = 1;
+        if (key == PICCO_KEY_UP)
+            s_stats_focus = s_stats_focus > 0 ? s_stats_focus - 1 : 0;
+        else if (key == PICCO_KEY_DOWN)
+            s_stats_focus = s_stats_focus < 2 ? s_stats_focus + 1 : 2;
         else { stats_action(s_stats_focus); return; }
         request_draw();
         break;
@@ -54801,6 +54957,7 @@ static bool hub_tick_inner(void);
 extern "C" void picco_bless_before_deep_sleep(void)
 {
     reader_guard_clear();   /* every deep-sleep path is a clean exit */
+    suspect_clear_all();    /* clean sleep quarantines nothing */
     picco_instr_record_sleep();   /* drain log: every deep-sleep path */
     bless_before_sleep();
 }

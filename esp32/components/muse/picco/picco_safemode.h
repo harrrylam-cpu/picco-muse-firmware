@@ -34,6 +34,10 @@ extern "C" {
 bool picco_safemode_boot_check(void);
 
 bool picco_safemode_active(void);
+/* This boot followed a panic/watchdog reset (vs clean/power-on).
+ * Crash quarantine keys off this, independent of the counter:
+ * a clean reboot mid-open must never quarantine good content. */
+bool picco_safemode_crash_reset(void);
 /* Consecutive unproven start-ups, including this one. */
 int picco_safemode_bad_boots(void);
 /* "3 unhealthy boots" / "side button held" / "" when not in safe mode. */

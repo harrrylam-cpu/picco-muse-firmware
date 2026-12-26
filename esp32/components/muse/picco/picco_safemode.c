@@ -24,6 +24,7 @@ static const char *TAG = "picco.safe";
 #define FORCE_HOLD_MS 700
 
 static bool s_active;
+static bool s_crash_reset;    /* this boot followed a panic/watchdog */
 static bool s_cleared;        /* counter already cleared this boot */
 static uint8_t s_bad;
 static bool s_unreadable;
@@ -95,6 +96,7 @@ bool picco_safemode_boot_check(void)
     esp_reset_reason_t rr = esp_reset_reason();
     bool crash = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
                  rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
+    s_crash_reset = crash;
     picco_safe_reset_t reset = crash ? PICCO_SAFE_RESET_CRASH
                                : rr == ESP_RST_BROWNOUT
                                    ? PICCO_SAFE_RESET_BROWNOUT
@@ -128,6 +130,7 @@ bool picco_safemode_boot_check(void)
 }
 
 bool picco_safemode_active(void) { return s_active; }
+bool picco_safemode_crash_reset(void) { return s_crash_reset; }
 int picco_safemode_bad_boots(void) { return s_bad; }
 const char *picco_safemode_reason(void) { return s_active ? s_reason : ""; }
 
