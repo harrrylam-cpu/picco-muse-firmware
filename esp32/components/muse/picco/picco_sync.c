@@ -769,6 +769,24 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
         remove(part_path);
         return false;
     }
+    /* Empty landing over a readable copy (Drive file truncated
+     * to 0, conversion produced nothing): keep the old copy —
+     * the swap below removes the .bak, so swapping would lose
+     * the good book/page whole. Returning true lets the caller
+     * record the old copy at the manifest epoch: converted
+     * (size-0 manifest) items then size-hit and a later Drive
+     * change (new epoch) retries; a nonzero manifest size
+     * still mismatches the old size and retries next sync.
+     * No old copy: the empty file lands. */
+    if (offset == 0) {
+        struct stat ost;
+        if (stat(local_path, &ost) == 0 && S_ISREG(ost.st_mode) &&
+            picco_sync_empty_keep_old(0, ost.st_size)) {
+            ESP_LOGW(TAG, "empty download, keeping old copy: %s", rel_path);
+            remove(part_path);
+            return true;
+        }
+    }
     /* Shared swap: never deletes a .bak that is the only copy
      * left (crash mid-swap parked the synced book/manga there,
      * canonical missing) before the new copy lands — the old

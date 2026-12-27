@@ -430,3 +430,16 @@ static inline bool picco_sync_failed_keep_old(int64_t old_size)
 {
     return old_size > 0;
 }
+
+/* A download that landed empty (the Drive file was truncated to
+ * 0 after the manifest, or a page conversion produced nothing)
+ * must not swap over a readable old copy: the swap removes the
+ * .bak, so the good book/page would be gone whole. With no old
+ * copy the empty file lands as before — a genuinely empty new
+ * item still indexes, and its size-0 record never size-hits, so
+ * a later non-empty Drive version is picked up. */
+static inline bool picco_sync_empty_keep_old(int64_t downloaded,
+                                             int64_t old_size)
+{
+    return downloaded == 0 && old_size > 0;
+}

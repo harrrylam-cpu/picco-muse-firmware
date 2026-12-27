@@ -296,6 +296,17 @@ int main(void)
     CHECK(!picco_sync_failed_keep_old(0));
     CHECK(!picco_sync_failed_keep_old(-1));
 
+    /* Empty download (Drive file truncated to 0, or a page
+     * conversion that produced nothing): never swap it over a
+     * readable old copy. With no old copy the empty file lands
+     * as before, so a genuinely empty new item still indexes. */
+    CHECK(picco_sync_empty_keep_old(0, 12345));
+    CHECK(picco_sync_empty_keep_old(0, 1));
+    CHECK(!picco_sync_empty_keep_old(0, 0));
+    CHECK(!picco_sync_empty_keep_old(0, -1));
+    CHECK(!picco_sync_empty_keep_old(1, 12345));
+    CHECK(!picco_sync_empty_keep_old(-1, 12345));
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;
