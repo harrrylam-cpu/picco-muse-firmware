@@ -13,6 +13,7 @@
 #include "picco_textnorm.h"
 #include "picco_natural.h"
 #include "picco_reader_logic.h"
+#include "picco_store_text.h" /* picco_store_swap_in */
 #include "picco_manga_seek.h"
 #include "picco_task.h"
 
@@ -443,18 +444,11 @@ static void state_write(const char *sp, unsigned pos, const char *owner)
     bool ok = fprintf(f, "%u\n%s\n", pos, owner) >= 0;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); return; }
-    if (rename(tmp, sp) == 0) return;
-    /* FAT rename won't overwrite: swap via .bak so a failed rename
-     * never destroys the only saved position (remove-first did). */
+    /* Shared swap: FAT rename won't overwrite, and a .bak holding
+     * the only saved position survives until the new one lands. */
     char bak[140];
     snprintf(bak, sizeof(bak), "%s.bak", sp);
-    remove(bak);
-    if (rename(sp, bak) == 0) {
-        if (rename(tmp, sp) == 0) remove(bak);
-        else { rename(bak, sp); remove(tmp); }
-    } else {
-        remove(tmp);
-    }
+    if (!picco_store_swap_in(tmp, sp, bak)) remove(tmp);
 }
 
 

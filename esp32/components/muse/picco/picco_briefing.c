@@ -10,6 +10,7 @@
 #include "picco_http.h"
 #include "picco_heavy.h"
 #include "picco_newsresume.h"
+#include "picco_store_text.h" /* picco_store_swap_in */
 
 #include <errno.h>
 #include <stdatomic.h>
@@ -100,18 +101,13 @@ static void fetch_task(void *arg)
     }
     if (c) esp_http_client_cleanup(c);
     if (err == ESP_OK) {
-        /* .bak swap: FAT rename won't overwrite, and remove-first
-         * loses the cached briefing if the rename then fails. */
+        /* Swap in without ever deleting a .bak that is the only
+         * briefing left (crash mid-swap parked it there): the
+         * shared helper keeps it until the new copy lands. */
         char bak[160];
         snprintf(bak, sizeof(bak), "%s.bak", PICCO_BRIEFING_PATH);
-        remove(bak);
-        bool parked = rename(PICCO_BRIEFING_PATH, bak) == 0;
-        if (rename(tmp, PICCO_BRIEFING_PATH) == 0) {
-            if (parked) remove(bak);
-        } else {
-            if (parked) rename(bak, PICCO_BRIEFING_PATH);
+        if (!picco_store_swap_in(tmp, PICCO_BRIEFING_PATH, bak))
             err = ESP_FAIL;
-        }
     } else {
         remove(tmp);
     }

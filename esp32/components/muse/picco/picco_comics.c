@@ -1886,6 +1886,7 @@ bool picco_comics_gif_gray(const uint8_t *data, size_t len,
 #include "picco_formats.h"
 #include "picco_http.h"
 #include "picco_mangadex.h" /* picco_md_sniff_image */
+#include "picco_store_text.h" /* picco_store_swap_in */
 
 static const char *TAG = "picco.comics";
 #define COMICS_UA "PiccoMuse/0.1 (BOOX Picco e-reader)"
@@ -1935,14 +1936,9 @@ static bool rename_swap(const char *part, const char *dest)
     char bak[160];
     if (snprintf(bak, sizeof(bak), "%s.bak", dest) >= (int)sizeof(bak))
         return false;
-    remove(bak);   /* stale .bak from a crashed swap */
-    bool had = rename(dest, bak) == 0;
-    if (rename(part, dest) == 0) {
-        if (had) remove(bak);
-        return true;
-    }
-    if (had) rename(bak, dest);
-    return false;
+    /* Shared swap: never deletes a .bak that is the only copy
+     * left (crash mid-swap) before the new copy lands. */
+    return picco_store_swap_in(part, dest, bak);
 }
 
 /* Crash mid-swap parks the previous copy in .bak with the

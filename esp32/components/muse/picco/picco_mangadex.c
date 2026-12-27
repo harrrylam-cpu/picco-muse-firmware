@@ -828,6 +828,7 @@ bool picco_md_api_url_ok(const char *url)
 #include "freertos/task.h"
 #include "muse_wifi.h"
 #include "picco_http.h"
+#include "picco_store_text.h" /* picco_store_swap_in */
 
 static const char *MD_TAG = "picco.mangadex";
 #define MD_API "https://api.mangadex.org"
@@ -2165,19 +2166,16 @@ static enum md_page_rc md_download_page(md_session_t *sess,
         md_err(err, err_cap, "Can't save page to microSD");
         return MD_PAGE_FAIL;
     }
-    if (rename(part, dest) != 0) {
-        /* FAT rename-over-existing can fail: swap via .bak so a
-         * failed second rename restores the old page, not deletes. */
+    /* Shared swap: FAT rename-over-existing can fail, and a .bak
+     * holding the only old page survives until the new one lands. */
+    {
         char bak[208];
         snprintf(bak, sizeof(bak), "%s.bak", dest);
-        remove(bak);
-        if (rename(dest, bak) != 0 || rename(part, dest) != 0) {
-            rename(bak, dest);
+        if (!picco_store_swap_in(part, dest, bak)) {
             remove(part);
             md_err(err, err_cap, "Can't save page to microSD");
             return MD_PAGE_FAIL;
         }
-        remove(bak);
     }
     return MD_PAGE_OK;
 }

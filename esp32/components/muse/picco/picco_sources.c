@@ -9,6 +9,7 @@
 #include "picco_hw.h"
 #include "picco_opds.h"
 #include "picco_sync.h"
+#include "picco_store_text.h" /* picco_store_swap_in */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -215,18 +216,11 @@ static void save_cache(const char *json)
     bool ok = fputs(json, f) >= 0;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(part); return; }
-    /* .bak swap: remove-first loses the only offline copy if the
-     * rename then fails. */
+    /* Shared swap: keeps a .bak-only offline copy until the new
+     * list lands. */
     char bak[80];
     snprintf(bak, sizeof(bak), "%s.bak", CACHE_PATH);
-    remove(bak);
-    bool parked = rename(CACHE_PATH, bak) == 0;
-    if (rename(part, CACHE_PATH) == 0) {
-        if (parked) remove(bak);
-    } else {
-        if (parked) rename(bak, CACHE_PATH);
-        remove(part);
-    }
+    if (!picco_store_swap_in(part, CACHE_PATH, bak)) remove(part);
 }
 
 static bool load_cache_file(const char *path)

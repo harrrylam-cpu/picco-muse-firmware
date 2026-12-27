@@ -17,6 +17,7 @@
 #include "picco_clock.h"
 #include "picco_fav.h"
 #include "picco_upload.h"
+#include "picco_store_text.h" /* picco_store_swap_in */
 #include "esp_timer.h"
 
 #include <ctype.h>
@@ -572,14 +573,12 @@ static bool swap_in(const char *tmp, const char *dest)
             return false;
         }
     }
-    remove(bak);
-    bool had_old = rename(dest, bak) == 0;
-    if (rename(tmp, dest) != 0) {
-        if (had_old) rename(bak, dest);
+    /* Shared swap: a .bak holding the only copy (crash mid-swap,
+     * sync key/state) survives until the new copy lands. */
+    if (!picco_store_swap_in(tmp, dest, bak)) {
         remove(tmp);
         return false;
     }
-    if (had_old) remove(bak);
     return true;
 }
 

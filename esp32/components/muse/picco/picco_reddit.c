@@ -1,5 +1,6 @@
 /* See picco_reddit.h. Parser is pure; fetch/image are device-only. */
 #include "picco_reddit.h"
+#include "picco_store_text.h" /* picco_store_swap_in */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -2068,17 +2069,10 @@ static void write_cache(const char *path, const char *json)
     bool ok = fwrite(json, 1, len, f) == len;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); return; }
-    /* FAT rename does not overwrite: a plain rename onto the old
-     * cache failed forever after the first write, pinning stale
-     * posts. Swap via .bak, restore on failure. */
-    remove(bak);
-    bool had_old = rename(path, bak) == 0;
-    if (rename(tmp, path) != 0) {
-        remove(tmp);
-        if (had_old) rename(bak, path);
-        return;
-    }
-    if (had_old) remove(bak);
+    /* Shared swap: FAT rename does not overwrite (a plain rename
+     * pinned stale posts), and a .bak-only cache survives until
+     * the new copy lands. */
+    if (!picco_store_swap_in(tmp, path, bak)) remove(tmp);
 }
 
 static char s_reddit_sub[24];

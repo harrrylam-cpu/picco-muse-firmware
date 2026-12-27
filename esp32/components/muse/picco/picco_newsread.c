@@ -7,6 +7,7 @@
 #include "picco_newsread.h"
 #include "picco_gone.h"
 #include "picco_hw.h"
+#include "picco_store_text.h" /* picco_store_swap_in */
 
 #include <dirent.h>
 #include <errno.h>
@@ -68,14 +69,8 @@ static bool swap_in(const char *tmp, const char *dest)
     char bak[224];
     if (snprintf(bak, sizeof(bak), "%s.bak", dest) >= (int)sizeof(bak))
         return false;
-    remove(bak);
-    bool parked = rename(dest, bak) == 0;
-    if (rename(tmp, dest) == 0) {
-        if (parked) remove(bak);
-        return true;
-    }
-    if (parked) rename(bak, dest);
-    return false;
+    /* Shared swap: keeps a .bak-only read list until tmp lands. */
+    return picco_store_swap_in(tmp, dest, bak);
 }
 
 /* Crash mid-swap parks the only copy in .bak (main renamed

@@ -14,6 +14,7 @@
 #include "picco_textnorm.h"
 #include "picco_natural.h"
 #include "picco_formats_parse.h"
+#include "picco_store_text.h" /* picco_store_swap_in */
 
 #include <ctype.h>
 #include <stdio.h>
@@ -84,22 +85,17 @@ static bool part_path_for(const char *dst, char *out, size_t cap)
 
 static bool commit_part(const char *part, const char *dst)
 {
-    if (rename(part, dst) == 0) return true;
-    /* FATFS rename won't overwrite: swap via .bak so a failed rename
-     * keeps the previous cache instead of remove-first data loss. */
+    /* Shared swap: FATFS rename won't overwrite, and a .bak holding
+     * the only previous cache survives until the new copy lands. */
     char bak[176];
     if (snprintf(bak, sizeof(bak), "%s.bak", dst) >= (int)sizeof(bak)) {
         remove(part);
         return false;
     }
-    remove(bak);
-    if (rename(dst, bak) != 0) { remove(part); return false; }
-    if (rename(part, dst) != 0) {
-        rename(bak, dst);
+    if (!picco_store_swap_in(part, dst, bak)) {
         remove(part);
         return false;
     }
-    remove(bak);
     return true;
 }
 

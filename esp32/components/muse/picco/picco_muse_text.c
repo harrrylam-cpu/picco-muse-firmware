@@ -16,6 +16,7 @@
 #include "picco_sync.h"
 #include "picco_newsresume.h"
 #include "picco_muse_seen.h"
+#include "picco_store_text.h" /* picco_store_swap_in */
 #include "muse_link.h"
 
 #include <inttypes.h>
@@ -447,16 +448,10 @@ static void save_reply_locked(bool complete)
             if (!ok) {
                 remove(tmp);   /* truncated cache never replaces good */
             } else {
-                /* .bak swap: FAT rename won't overwrite, and
-                 * remove-first lost the only cache on failure. */
-                remove(bak);
-                bool parked = rename(BRIEFING_CACHE, bak) == 0;
-                if (rename(tmp, BRIEFING_CACHE) == 0) {
-                    if (parked) remove(bak);
-                } else {
-                    if (parked) rename(bak, BRIEFING_CACHE);
+                /* Swap in keeping a .bak-only briefing (crash
+                 * mid-swap) until the new copy actually lands. */
+                if (!picco_store_swap_in(tmp, BRIEFING_CACHE, bak))
                     remove(tmp);
-                }
             }
         }
     }
@@ -1562,18 +1557,10 @@ static void append_seen_exclusion(char *prompt, size_t cap)
             if (ok) {
                 const char *bak =
                     "/sdcard/.picco_state/seen-headlines.txt.bak";
-                remove(bak);
-                bool parked = rename(
-                    "/sdcard/.picco_state/seen-headlines.txt", bak) == 0;
-                if (rename(tmp,
-                           "/sdcard/.picco_state/seen-headlines.txt") == 0) {
-                    if (parked) remove(bak);
-                } else {
-                    if (parked)
-                        rename(bak,
-                               "/sdcard/.picco_state/seen-headlines.txt");
+                if (!picco_store_swap_in(
+                        tmp, "/sdcard/.picco_state/seen-headlines.txt",
+                        bak))
                     remove(tmp);
-                }
             } else {
                 remove(tmp);
             }
