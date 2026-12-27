@@ -51,16 +51,25 @@ void picco_heavy_release(picco_heavy_t who);
  * back). True only if `from` currently owns it. */
 bool picco_heavy_transfer(picco_heavy_t from, picco_heavy_t to);
 picco_heavy_t picco_heavy_owner(void);
-/* A claim older than 180 s is stale for every owner except Sync
- * and Update (legitimately long): a worker that hung in TLS must
- * not block Reddit/books-adjacent jobs forever (Harry
- * 2026-12-22 basics trio). picco_heavy_owner() expires stale
- * claims on device; pure helper so host tests pin the rule. */
+/* A claim older than 180 s is stale for every owner except the
+ * legitimately long jobs: Sync, Update, a MangaDex chapter
+ * download (up to 1024 pages at 30 s/page), a Catalog book
+ * download, and a Comics load+prefetch — all pass 180 s healthy
+ * on slow Wi-Fi, and expiring them let a second TLS job overlap
+ * the running download (the internal-heap crash class this
+ * arbiter exists to prevent; each is bounded by per-request
+ * timeouts and its own busy/cancel flags). For the rest, a worker
+ * that hung in TLS must not block Reddit/books-adjacent jobs
+ * forever (Harry 2026-12-22 basics trio). picco_heavy_owner()
+ * expires stale claims on device; pure helper so host tests pin
+ * the rule. */
 static inline bool picco_heavy_stale(picco_heavy_t who,
                                      int64_t claimed_us, int64_t now_us)
 {
     if (who == PICCO_HEAVY_NONE || who == PICCO_HEAVY_SYNC ||
-        who == PICCO_HEAVY_OTA || claimed_us <= 0)
+        who == PICCO_HEAVY_OTA || who == PICCO_HEAVY_MANGADEX ||
+        who == PICCO_HEAVY_CATALOG || who == PICCO_HEAVY_COMICS ||
+        claimed_us <= 0)
         return false;
     return now_us - claimed_us > 180000000LL;
 }

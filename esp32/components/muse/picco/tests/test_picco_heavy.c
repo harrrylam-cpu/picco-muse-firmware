@@ -70,11 +70,18 @@ int main(void)
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_STORE), "Store") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_PAIR), "Sign-in") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_LOGS), "Log upload") == 0);
-    /* Stale-claim rule: hung TLS owners expire, Sync/Update don't. */
+    /* Stale-claim rule: hung TLS owners expire; legitimately long
+     * jobs don't. A MangaDex chapter (up to 1024 pages, 30 s/page),
+     * a Catalog book download, and a Comics load+prefetch all pass
+     * 180 s on slow Wi-Fi while healthy — expiring them let a second
+     * TLS job overlap the running download. */
     assert(picco_heavy_stale(PICCO_HEAVY_REDDIT, 1000000, 1000000 + 181000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_REDDIT, 1000000, 1000000 + 179000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_SYNC, 1000000, 1000000 + 999000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_OTA, 1000000, 1000000 + 999000000LL));
+    assert(!picco_heavy_stale(PICCO_HEAVY_MANGADEX, 1000000, 1000000 + 999000000LL));
+    assert(!picco_heavy_stale(PICCO_HEAVY_CATALOG, 1000000, 1000000 + 999000000LL));
+    assert(!picco_heavy_stale(PICCO_HEAVY_COMICS, 1000000, 1000000 + 999000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_NONE, 1000000, 1000000 + 999000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_DASH, 0, 999000000LL));
     printf("test_picco_heavy: ok\n");
