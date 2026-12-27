@@ -22836,9 +22836,10 @@ static void news_hist_path(int i, char *out, size_t cap)
 
 /* Position only (every page turn): tiny write, hash-keyed so a
  * stale save can never resurrect a page in a different batch. */
-static void news_save_pos_flush(void)
+static bool news_save_pos_flush(void)
 {
-    if (!picco_sd_mounted() || !s_news_archive || !s_news_archive[0]) return;
+    if (!s_news_archive || !s_news_archive[0]) return true;
+    if (!picco_sd_mounted()) return false;
     mkdir("/sdcard/.picco_state", 0777);
     char buf[192];
     int n = snprintf(buf, sizeof(buf), "v2 %08lx %d %d %lld",
@@ -22858,7 +22859,7 @@ static void news_save_pos_flush(void)
         n < (int)sizeof(buf) - 20)
         snprintf(buf + n, sizeof(buf) - (size_t)n, " %s",
                  s_news_archive_theme);
-    news_write_file("/sdcard/.picco_state/dash-news-pos.txt", buf);
+    return news_write_file("/sdcard/.picco_state/dash-news-pos.txt", buf);
 }
 
 static void news_mark_save_dirty(void)
@@ -22873,34 +22874,52 @@ static void news_save_pos(void)
     news_mark_save_dirty();
 }
 
+/* A failed flush keeps the dirty flags and retries on a bounded
+ * schedule: clearing them first (the old shape) meant one
+ * transient SD write failure silently dropped the new batch /
+ * position, and sleep or reboot reverted to the old archive. */
+static void news_save_retry_later(uint8_t flags)
+{
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000000LL);
+    s_news_dirty_flags = flags;
+    s_news_dirty_since_s = now;   /* reset the 10 s cap: no tick hammer */
+    s_news_save_due_s = now + 5;
+}
+static bool news_remove_ok(const char *path)
+{
+    return remove(path) == 0 || errno == ENOENT;
+}
+
 /* Full state (batch adopted / appended / history changed). */
 static void news_save_state_flush(void)
 {
     if (!picco_sd_mounted()) return;   /* keep dirty: retry on remount */
-    s_news_dirty_flags = 0;
     mkdir("/sdcard/.picco_state", 0777);
+    bool ok = true;
     if (s_news_archive && s_news_archive[0])
-        news_write_file("/sdcard/.picco_state/dash-news-archive.txt",
-                        s_news_archive);
+        ok = news_write_file("/sdcard/.picco_state/dash-news-archive.txt",
+                             s_news_archive) && ok;
     else {
         /* Remove the .bak too: news_read_file falls back to it,
          * so a crash-parked copy would resurrect a cleared batch. */
-        remove("/sdcard/.picco_state/dash-news-archive.txt");
-        remove("/sdcard/.picco_state/dash-news-archive.txt.bak");
+        ok = news_remove_ok("/sdcard/.picco_state/dash-news-archive.txt") && ok;
+        ok = news_remove_ok("/sdcard/.picco_state/dash-news-archive.txt.bak") && ok;
     }
     for (int i = 0; i < NEWS_HISTORY_MAX; i++) {
         char path[96];
         news_hist_path(i, path, sizeof(path));
         if (i < s_news_hist_count && s_news_hist[i].body)
-            news_write_file(path, s_news_hist[i].body);
+            ok = news_write_file(path, s_news_hist[i].body) && ok;
         else {
-            remove(path);
+            ok = news_remove_ok(path) && ok;
             char bak[104];
             snprintf(bak, sizeof(bak), "%s.bak", path);
-            remove(bak);
+            ok = news_remove_ok(bak) && ok;
         }
     }
-    news_save_pos_flush();
+    ok = news_save_pos_flush() && ok;
+    if (ok) s_news_dirty_flags = 0;
+    else news_save_retry_later(1);
 }
 
 /* Deferred: coalesce a whole streamed batch (and page turns)
@@ -22920,8 +22939,8 @@ static void news_save_flush_if_due(void)
         return;
     if (s_news_dirty_flags & 1) news_save_state_flush();
     else if (picco_sd_mounted()) {
-        s_news_dirty_flags = 0;
-        news_save_pos_flush();
+        if (news_save_pos_flush()) s_news_dirty_flags = 0;
+        else news_save_retry_later(2);
     }
 }
 
