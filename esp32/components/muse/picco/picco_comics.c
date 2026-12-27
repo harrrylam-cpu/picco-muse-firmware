@@ -1654,13 +1654,14 @@ bool picco_comics_sniff_decodable(picco_md_img_t kind, bool gif,
  * memory" — GoComics serves GIF (900x258, width=2800 in the feed),
  * which the JPEG/PNG-only path rejected. Decode LZW streaming into
  * box-averaged fitted gray: no full-size frame buffer, scratch is
- * caller-owned (sums/counts, W*H each). Same landscape rotation as
+ * caller-owned (sums/counts W*H each, lzw tables). Same landscape rotation as
  * fit_to_size so strips match the JPEG/PNG render. Pure. */
 bool picco_comics_gif_gray(const uint8_t *data, size_t len,
                            uint8_t *gray, int W, int H,
-                           uint32_t *sums, uint16_t *counts)
+                           uint32_t *sums, uint16_t *counts,
+                           uint8_t *lzw)
 {
-    if (!data || !gray || !sums || !counts || W <= 0 || H <= 0 ||
+    if (!data || !gray || !sums || !counts || !lzw || W <= 0 || H <= 0 ||
         len < 13 || memcmp(data, "GIF8", 4) != 0 ||
         (data[4] != '7' && data[4] != '9') || data[5] != 'a')
         return false;
@@ -1725,12 +1726,14 @@ bool picco_comics_gif_gray(const uint8_t *data, size_t len,
         memset(gray, 0xFF, (size_t)W * H);
         memset(sums, 0, (size_t)W * H * sizeof(uint32_t));
         memset(counts, 0, (size_t)W * H * sizeof(uint16_t));
-        /* LZW: prefix/suffix tables, stack for string emit. */
+        /* LZW: prefix/suffix tables, stack for string emit, in
+         * caller scratch — as locals they were a 16,576 B frame on
+         * 10-16 KB worker stacks (stack overflow on any GIF). */
         static const int interlace_start[4] = {0, 4, 2, 1};
         static const int interlace_step[4] = {8, 8, 4, 2};
-        int16_t prefix[4096];
-        uint8_t suffix[4096];
-        uint8_t stack[4096];
+        int16_t *prefix = (int16_t *)lzw;
+        uint8_t *suffix = lzw + 4096 * sizeof(int16_t);
+        uint8_t *stack = suffix + 4096;
         int clear = 1 << min_code, eoi = clear + 1;
         int code_size = min_code + 1, next_code = eoi + 1;
         int prev = -1;
@@ -2801,7 +2804,11 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
                 uint16_t *counts = heap_caps_malloc(
                     (size_t)dw * dh * sizeof(uint16_t),
                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                if (!img || !sums || !counts) derr = ESP_ERR_NO_MEM;
+                uint8_t *lzw = heap_caps_malloc(
+                    PICCO_COMICS_GIF_LZW_BYTES,
+                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (!img || !sums || !counts || !lzw)
+                    derr = ESP_ERR_NO_MEM;
                 else {
                     FILE *f = fopen(img_path, "rb");
                     bool read_ok = f &&
@@ -2810,12 +2817,13 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
                     if (!read_ok) derr = ESP_ERR_NO_MEM;
                     else if (picco_comics_gif_gray(img, (size_t)size,
                                                    gray, dw, dh,
-                                                   sums, counts))
+                                                   sums, counts, lzw))
                         derr = ESP_OK;
                 }
                 free(img);
                 free(sums);
                 free(counts);
+                free(lzw);
             }
         } else {
             derr = picco_fmt_jpeg_file_sized(img_path, gray, dw, dh);

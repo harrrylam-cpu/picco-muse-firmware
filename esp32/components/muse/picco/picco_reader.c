@@ -1923,12 +1923,16 @@ static esp_err_t manga_gif_gray(const uint8_t *img, size_t len,
         (size_t)dw * dh * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
     uint16_t *counts = (uint16_t *)heap_caps_malloc(
         (size_t)dw * dh * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    uint8_t *lzw = (uint8_t *)heap_caps_malloc(
+        PICCO_COMICS_GIF_LZW_BYTES, MALLOC_CAP_SPIRAM);
     esp_err_t err = ESP_ERR_NO_MEM;
-    if (sums && counts)
-        err = picco_comics_gif_gray(img, len, tmp, dw, dh, sums, counts)
+    if (sums && counts && lzw)
+        err = picco_comics_gif_gray(img, len, tmp, dw, dh, sums, counts,
+                                    lzw)
                   ? ESP_OK : ESP_FAIL;
     free(sums);
     free(counts);
+    free(lzw);
     if (err == ESP_OK && tmp != gray) {
         for (int y = 0; y < H; ++y) {
             const uint8_t *src = tmp + (size_t)(y * dh / H) * dw;

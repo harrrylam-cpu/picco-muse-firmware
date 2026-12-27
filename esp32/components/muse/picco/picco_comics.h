@@ -221,10 +221,16 @@ bool picco_comics_sniff_decodable(picco_md_img_t kind, bool gif,
 
 /* GIF first frame fitted into gray[W*H] (box-averaged, landscape
  * rotated like the JPEG/PNG render). sums/counts are caller scratch
- * of W*H each. Pure, host-tested. */
+ * of W*H each; lzw is caller scratch of PICCO_COMICS_GIF_LZW_BYTES
+ * for the LZW prefix/suffix/stack tables. The tables must not live
+ * as locals: 16 KB of them made a 16,576 B frame, and every caller
+ * runs on a 10-16 KB worker stack — a GIF comic/manga page wrote
+ * below its task stack. Pure, host-tested. */
+#define PICCO_COMICS_GIF_LZW_BYTES (4096 * 4)
 bool picco_comics_gif_gray(const uint8_t *data, size_t len,
                            uint8_t *gray, int W, int H,
-                           uint32_t *sums, uint16_t *counts);
+                           uint32_t *sums, uint16_t *counts,
+                           uint8_t *lzw);
 
 /* Device only (ESP_PLATFORM). Call once from the UI thread before
  * spawning workers (creates the cache mutex). */

@@ -1263,8 +1263,13 @@ int main(void)
         static uint8_t gray[480 * 500];
         static uint32_t sums[480 * 500];
         static uint16_t counts[480 * 500];
+        static uint8_t lzw[PICCO_COMICS_GIF_LZW_BYTES];
         CHECK(picco_comics_gif_gray(gif, sizeof(gif), gray, 480, 500,
-                                    sums, counts));
+                                    sums, counts, lzw));
+        /* No LZW scratch = clean reject, never a stack fallback:
+         * the tables as locals overflowed the worker stacks. */
+        CHECK(!picco_comics_gif_gray(gif, sizeof(gif), gray, 480, 500,
+                                     sums, counts, NULL));
         int dark = 0, light = 0;
         for (int i = 0; i < 480 * 500; i++) {
             if (gray[i] < 64) dark++;
@@ -1298,7 +1303,7 @@ int main(void)
                 if (gray[y * 480 + x] > 192) holes++;
         CHECK(holes == 0);
         CHECK(!picco_comics_gif_gray(gif, 40, gray, 480, 500,
-                                     sums, counts));
+                                     sums, counts, lzw));
         char url[160] =
             "https://featureassets.gocomics.com/assets/x"
             "?optimizer=image&width=2800&quality=85";
@@ -1423,8 +1428,9 @@ int main(void)
         static uint8_t gray[200 * 200];
         static uint32_t sums[200 * 200];
         static uint16_t counts[200 * 200];
+        static uint8_t lzw[PICCO_COMICS_GIF_LZW_BYTES];
         CHECK(picco_comics_gif_gray(gif, sizeof(gif), gray, 200, 200,
-                                    sums, counts));
+                                    sums, counts, lzw));
         CHECK(gray[100 * 200 + 50] < 64);    /* opaque black left */
         CHECK(gray[100 * 200 + 150] > 192);  /* transparent = white */
         CHECK(gray[100 * 200 + 199] > 192);
@@ -1452,14 +1458,15 @@ int main(void)
         uint8_t gray[8];
         uint32_t sums[8];
         uint16_t counts[8];
+        static uint8_t lzw[PICCO_COMICS_GIF_LZW_BYTES];
         CHECK(picco_comics_gif_gray(gif2, sizeof(gif2), gray, 2, 2,
-                                    sums, counts));
+                                    sums, counts, lzw));
         CHECK(gray[0] == 0 && gray[2] == 64);
         CHECK(picco_comics_gif_gray(gif3, sizeof(gif3), gray, 2, 3,
-                                    sums, counts));
+                                    sums, counts, lzw));
         CHECK(gray[0] == 0 && gray[2] == 64 && gray[4] == 128);
         CHECK(picco_comics_gif_gray(gif4, sizeof(gif4), gray, 2, 4,
-                                    sums, counts));
+                                    sums, counts, lzw));
         CHECK(gray[0] == 0 && gray[2] == 64 && gray[4] == 128 &&
               gray[6] == 192);
     }
