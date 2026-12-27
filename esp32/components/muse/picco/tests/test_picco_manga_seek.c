@@ -207,6 +207,23 @@ int main(void)
     assert(!picco_manga_finish_ok(43, 44, true, false, 43));
     assert(!picco_manga_finish_ok(43, 44, false, true, 43));
     assert(!picco_manga_finish_ok(0, 0, false, false, 0));
+    /* Prefetch PSRAM gate: XIP text+rodata reserve ~4.94 MB of the
+     * 8 MB PSRAM, so the heap is only ~2.7 MB and a 1.5 MB gate
+     * blocked next-page prefetch in normal reading (every turn
+     * decoded serially, 2-3 s). Strip decode transient is <=128 KB
+     * incl. the 48 KB slot, so 300 KB free is enough headroom. */
+    assert(picco_manga_prefetch_psram_ok(1500000));
+    assert(picco_manga_prefetch_psram_ok(300001));
+    assert(!picco_manga_prefetch_psram_ok(300000));
+    assert(!picco_manga_prefetch_psram_ok(135000));
+    /* A turn landing while prefetch still decodes the prev page
+     * skipped the spawn (busy), leaving the new next page cold:
+     * the finishing task chains a prefetch for the current page. */
+    assert(picco_manga_prefetch_chain(5, 6, true, false));
+    assert(!picco_manga_prefetch_chain(5, 5, true, false));
+    assert(!picco_manga_prefetch_chain(5, 6, false, false));
+    assert(!picco_manga_prefetch_chain(5, 6, true, true));
+    assert(!picco_manga_prefetch_chain(5, -1, true, false));
     puts("manga_seek ok");
     return 0;
 }

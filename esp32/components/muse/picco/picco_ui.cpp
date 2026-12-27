@@ -4611,6 +4611,7 @@ static void manga_cache_unlock(void)
     if (s_manga_cache_mu) xSemaphoreGive(s_manga_cache_mu);
 }
 
+static void manga_prefetch_maybe(int page);
 static void manga_prefetch_task(void *arg)
 {
     int page = (int)(intptr_t)arg;
@@ -4656,6 +4657,12 @@ static void manga_prefetch_task(void *arg)
         manga_cache_unlock();
     }
     s_manga_prefetch_busy = false;
+    /* Harry turned while this task still decoded the prev page:
+     * that turn's spawn was skipped (busy), so the new next page
+     * is cold. Chain a prefetch for the page he is on now. */
+    if (picco_manga_prefetch_chain(page, picco_manga_current_page(),
+                                   gen == s_manga_gen, s_manga_zoom))
+        manga_prefetch_maybe(picco_manga_current_page());
     /* picco_task_spawn falls back to a PSRAM stack (12288+2048);
      * plain vTaskDelete leaks that 14 KB stack every page turn
      * (Harry 2026-12-20: PSRAM free fell exactly 14K/page until
@@ -4729,6 +4736,8 @@ static void zoom_apply_series(const char *chapter_path)
  * the UI task forgets the per-series zoom and says so. */
 static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
 {
+    int64_t t0 = esp_timer_get_time();
+    const char *src = s_manga_zoom ? "zoom" : "miss";
     if (zoom_dropped) *zoom_dropped = false;
     if (!s_manga_bw1) s_manga_bw1 = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
     if (!s_manga_bw1) return ESP_ERR_NO_MEM;
@@ -4765,9 +4774,11 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
             }
             manga_cache_unlock();
             if (err == ESP_OK || !writing_target) break;
+            src = "wait";   /* adopting the in-flight prefetch */
             vTaskDelay(pdMS_TO_TICKS(10));
         }
         if (err == ESP_OK) {
+            if (strcmp(src, "wait") != 0) src = "hit";
             picco_manga_note_seen(page);   /* cached page is a seen page */
             picco_manga_set_current(page);
         }
@@ -4819,8 +4830,9 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
         }
     }
     s_manga_bw1_ok = err == ESP_OK;
-    ESP_LOGI("picco.hub", "manga page %d %s psram %uK int %uK",
-             page, esp_err_to_name(err),
+    ESP_LOGI("picco.hub", "manga page %d %s src=%s %dms psram %uK int %uK",
+             page, esp_err_to_name(err), src,
+             (int)((esp_timer_get_time() - t0) / 1000),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
     return err;
@@ -4828,12 +4840,26 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
 
 static void manga_prefetch_maybe(int page)
 {
-    if (!s_manga_zoom && !s_manga_prefetch_busy &&
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 1500000) {
-        s_manga_prefetch_busy = true;
-        if (!picco_task_spawn(manga_prefetch_task, "picco_manga_pf", 12288, (void *)(intptr_t)page, 2))
-            s_manga_prefetch_busy = false;
+    if (s_manga_zoom || s_manga_prefetch_busy) return;
+    /* Gate on the decode's real need, not 1.5 MB: the app XIPs
+     * from PSRAM (~4.94 MB reserved), so the heap is ~2.7 MB and
+     * the old gate blocked prefetch in normal reading -- every
+     * turn decoded serially (Harry: 2-3 s). Pages outrank cover
+     * thumbs: drop them before giving up. */
+    if (!picco_manga_prefetch_psram_ok(
+            heap_caps_get_free_size(MALLOC_CAP_SPIRAM))) {
+        clear_thumbs();
+        if (!picco_manga_prefetch_psram_ok(
+                heap_caps_get_free_size(MALLOC_CAP_SPIRAM))) {
+            ESP_LOGI("picco.hub", "manga prefetch blocked psram %uK",
+                     (unsigned)(heap_caps_get_free_size(
+                                    MALLOC_CAP_SPIRAM) / 1024));
+            return;
+        }
     }
+    s_manga_prefetch_busy = true;
+    if (!picco_task_spawn(manga_prefetch_task, "picco_manga_pf", 12288, (void *)(intptr_t)page, 2))
+        s_manga_prefetch_busy = false;
 }
 
 static esp_err_t show_manga_page(int page)
@@ -4846,9 +4872,13 @@ static esp_err_t show_manga_page(int page)
         zoom_remember_series();
         toast("Zoom unavailable - fit page");
     }
-    /* Partial refresh per turn; the area-weighted clean budget handles ghosting. */
-    request_draw();
+    /* Start the next page decoding before the refresh is even
+     * requested: request_draw only flags the UI task, and the
+     * unpinned prefetch task decodes on the other core while the
+     * panel refreshes. Partial refresh per turn; the
+     * area-weighted clean budget handles ghosting. */
     manga_prefetch_maybe(page);
+    request_draw();
     return err;
 }
 

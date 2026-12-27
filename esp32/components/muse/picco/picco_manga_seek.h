@@ -267,3 +267,29 @@ static inline int picco_manga_jump_or_none(int cur, int target)
 {
     return target == cur ? -1 : target;
 }
+
+/* Next/prev-page prefetch PSRAM gate. The app XIPs from PSRAM:
+ * .ext_ram.dummy reserves ~4.94 MB of the 8 MB for text+rodata and
+ * EXT_RAM_BSS takes ~343 KB, leaving a ~2.7 MB heap. The old
+ * 1.5 MB gate therefore blocked prefetch in normal reading and
+ * every turn paid a serial decode (Harry: 2-3 s). A strip decode's
+ * transient is <=128 KB including the retained 48 KB slot; a gray
+ * fallback that cannot allocate fails NO_MEM, publishes nothing,
+ * and marks nothing unseen. 300 KB free is the real need. */
+#define PICCO_MANGA_PREFETCH_MIN_PSRAM 300000
+static inline bool picco_manga_prefetch_psram_ok(size_t free_bytes)
+{
+    return free_bytes > PICCO_MANGA_PREFETCH_MIN_PSRAM;
+}
+
+/* A turn landing while prefetch still decodes the prev page skips
+ * its spawn (busy flag), leaving the new next page cold. The
+ * finishing prefetch task chains one for the page Harry is on now,
+ * same chapter generation and not zoomed (zoom renders differ). */
+static inline bool picco_manga_prefetch_chain(int spawned_page,
+                                              int current_page,
+                                              bool same_gen, bool zoom)
+{
+    return same_gen && !zoom && current_page >= 0 &&
+           current_page != spawned_page;
+}
