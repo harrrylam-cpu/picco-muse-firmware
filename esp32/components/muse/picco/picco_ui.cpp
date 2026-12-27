@@ -15932,9 +15932,11 @@ static void lock_prefs_save(void)
         toast("Couldn't save lock panels");
         return;
     }
-    s_lock_panels_dirty = false;
     nvs_handle_t h;
     if (nvs_open("picco_lock", NVS_READWRITE, &h) != ESP_OK) {
+        /* Keep dirty: the RAM pick is Harry's intent and the next
+         * chip/Done/Back save (or load recovery) retries it. */
+        s_lock_panels_dirty = true;
         toast("Couldn't save lock panels");
         return;
     }
@@ -15943,6 +15945,7 @@ static void lock_prefs_save(void)
     ok = (nvs_set_u8(h, "panel_n", (uint8_t)s_lock_panel_count) == ESP_OK) && ok;
     ok = (nvs_commit(h) == ESP_OK) && ok;
     nvs_close(h);
+    s_lock_panels_dirty = !ok;   /* clear only on committed success */
     if (!ok) toast("Couldn't save lock panels");
 }
 
@@ -17078,11 +17081,14 @@ static void stocks_sort_load(void)
 static void stocks_sort_save(void)
 {
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_i32(h, "stk_sort", s_stk_sort);
-        nvs_commit(h);
-        nvs_close(h);
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGW("picco.hub", "stocks sort save: nvs_open failed");
+        return;
     }
+    bool ok = nvs_set_i32(h, "stk_sort", s_stk_sort) == ESP_OK;
+    ok = (nvs_commit(h) == ESP_OK) && ok;
+    nvs_close(h);
+    if (!ok) ESP_LOGW("picco.hub", "stocks sort save failed");
 }
 
 static void open_stocks(void)
@@ -20012,20 +20018,24 @@ static void clocks_save(void)
         pomo_end = valid ? now + left : -(int64_t)pomo_rem;
     }
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_i64(h, "clk_timer_end", timer_end);
-    nvs_set_i32(h, "clk_timer_min", s_timer_min);
-    nvs_set_i64(h, "clk_sw_accum", sw_accum_ms);
-    nvs_set_i64(h, "clk_sw_start", sw_start);
-    nvs_set_i32(h, "clk_sw_lap_n", s_sw_lap_n);
-    nvs_set_blob(h, "clk_sw_laps", laps_ms, sizeof(laps_ms));
-    nvs_set_i32(h, "clk_pomo_phase", s_pomo.phase);
-    nvs_set_i32(h, "clk_pomo_rem", pomo_rem);
-    nvs_set_i32(h, "clk_pomo_cyc", s_pomo.cycles);
-    nvs_set_u8(h, "clk_pomo_run", s_pomo.running ? 1 : 0);
-    nvs_set_i64(h, "clk_pomo_end", pomo_end);
-    nvs_commit(h);
+    if (nvs_open("picco_cfg", NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGW("picco.hub", "clocks save: nvs_open failed");
+        return;
+    }
+    bool ok = nvs_set_i64(h, "clk_timer_end", timer_end) == ESP_OK;
+    ok = (nvs_set_i32(h, "clk_timer_min", s_timer_min) == ESP_OK) && ok;
+    ok = (nvs_set_i64(h, "clk_sw_accum", sw_accum_ms) == ESP_OK) && ok;
+    ok = (nvs_set_i64(h, "clk_sw_start", sw_start) == ESP_OK) && ok;
+    ok = (nvs_set_i32(h, "clk_sw_lap_n", s_sw_lap_n) == ESP_OK) && ok;
+    ok = (nvs_set_blob(h, "clk_sw_laps", laps_ms, sizeof(laps_ms)) == ESP_OK) && ok;
+    ok = (nvs_set_i32(h, "clk_pomo_phase", s_pomo.phase) == ESP_OK) && ok;
+    ok = (nvs_set_i32(h, "clk_pomo_rem", pomo_rem) == ESP_OK) && ok;
+    ok = (nvs_set_i32(h, "clk_pomo_cyc", s_pomo.cycles) == ESP_OK) && ok;
+    ok = (nvs_set_u8(h, "clk_pomo_run", s_pomo.running ? 1 : 0) == ESP_OK) && ok;
+    ok = (nvs_set_i64(h, "clk_pomo_end", pomo_end) == ESP_OK) && ok;
+    ok = (nvs_commit(h) == ESP_OK) && ok;
     nvs_close(h);
+    if (!ok) ESP_LOGW("picco.hub", "clocks save failed");
 }
 
 /* Restore at hub start. Returns true when a Timer/Focus expired
