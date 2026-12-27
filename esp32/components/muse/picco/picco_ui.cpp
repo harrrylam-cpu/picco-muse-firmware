@@ -28157,10 +28157,22 @@ static void chess_save(void)
             err = nvs_set_i32(h, "chess_side", s_chess_next_human);
         }
         if (err == ESP_OK && s_chess_started) {
-            uint8_t buf[PICCO_CHESS_SAVE_MAX];
-            int len = picco_chess_pack(&s_chess, buf, sizeof(buf));
-            if (len > 0)
-                err = nvs_set_blob(h, "chess_bd", buf, (size_t)len);
+            /* Transient PSRAM, not stack: open_chess can call this
+             * nested, and two ~1.8 KB stack buffers plus hub frames
+             * overflow the 10 KB reduced UI fallback. Alloc failure
+             * skips the save (pref_dirty stays set, retried later);
+             * never fall back to a stack buffer. */
+            uint8_t *buf = (uint8_t *)heap_caps_malloc(
+                PICCO_CHESS_SAVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!buf) {
+                err = ESP_ERR_NO_MEM;
+            } else {
+                int len = picco_chess_pack(&s_chess, buf,
+                                           PICCO_CHESS_SAVE_MAX);
+                if (len > 0)
+                    err = nvs_set_blob(h, "chess_bd", buf, (size_t)len);
+                free(buf);
+            }
         }
         if (err == ESP_OK) err = nvs_commit(h);
         if (err == ESP_OK) s_chess_pref_dirty = false;   /* only once committed */
@@ -28222,9 +28234,14 @@ static void open_chess(void)
     if (err == ESP_OK) {
         int32_t side = 1;
         esp_err_t e1 = nvs_get_i32(h, "chess_side", &side);
-        uint8_t buf[PICCO_CHESS_SAVE_MAX];
-        size_t len = sizeof(buf);
-        esp_err_t e2 = nvs_get_blob(h, "chess_bd", buf, &len);
+        /* Transient PSRAM, not stack (see chess_save). Alloc
+         * failure is a load hiccup: e2 fails, s_chess_no_save is
+         * set below, and the stored game is never overwritten. */
+        uint8_t *buf = (uint8_t *)heap_caps_malloc(
+            PICCO_CHESS_SAVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        size_t len = PICCO_CHESS_SAVE_MAX;
+        esp_err_t e2 = buf ? nvs_get_blob(h, "chess_bd", buf, &len)
+                           : ESP_ERR_NO_MEM;
         nvs_close(h);
         bool ok = (e1 == ESP_OK || e1 == ESP_ERR_NVS_NOT_FOUND) &&
                   (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND);
@@ -28244,6 +28261,7 @@ static void open_chess(void)
         } else {
             s_chess_no_save = true;
         }
+        free(buf);
     } else if (err == ESP_ERR_NVS_NOT_FOUND) {
         s_chess_no_save = false;
         if (s_chess_pref_dirty) chess_save();
@@ -28690,10 +28708,23 @@ static void checkers_save(void)
             err = nvs_set_i32(h, "chk_side", s_checkers_next_human);
         }
         if (err == ESP_OK && s_checkers_started) {
-            uint8_t buf[PICCO_CHECKERS_SAVE_MAX];
-            int len = picco_checkers_pack(&s_checkers, buf, sizeof(buf));
-            if (len > 0)
-                err = nvs_set_blob(h, "chk_bd", buf, (size_t)len);
+            /* Transient PSRAM, not stack: open_checkers can call
+             * this nested, and two 2.2 KB stack buffers plus hub
+             * frames overflow the 10 KB reduced UI fallback. Alloc
+             * failure skips the save (pref_dirty stays set, retried
+             * later); never fall back to a stack buffer. */
+            uint8_t *buf = (uint8_t *)heap_caps_malloc(
+                PICCO_CHECKERS_SAVE_MAX,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!buf) {
+                err = ESP_ERR_NO_MEM;
+            } else {
+                int len = picco_checkers_pack(&s_checkers, buf,
+                                              PICCO_CHECKERS_SAVE_MAX);
+                if (len > 0)
+                    err = nvs_set_blob(h, "chk_bd", buf, (size_t)len);
+                free(buf);
+            }
         }
         if (err == ESP_OK) err = nvs_commit(h);
         if (err == ESP_OK) s_checkers_pref_dirty = false;   /* only once committed */
@@ -28740,9 +28771,14 @@ static void open_checkers(void)
     if (err == ESP_OK) {
         int32_t side = 1;
         esp_err_t e1 = nvs_get_i32(h, "chk_side", &side);
-        uint8_t buf[PICCO_CHECKERS_SAVE_MAX];
-        size_t len = sizeof(buf);
-        esp_err_t e2 = nvs_get_blob(h, "chk_bd", buf, &len);
+        /* Transient PSRAM, not stack (see checkers_save). Alloc
+         * failure is a load hiccup: e2 fails, s_checkers_no_save
+         * is set below, and the stored game is never overwritten. */
+        uint8_t *buf = (uint8_t *)heap_caps_malloc(
+            PICCO_CHECKERS_SAVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        size_t len = PICCO_CHECKERS_SAVE_MAX;
+        esp_err_t e2 = buf ? nvs_get_blob(h, "chk_bd", buf, &len)
+                           : ESP_ERR_NO_MEM;
         nvs_close(h);
         bool ok = (e1 == ESP_OK || e1 == ESP_ERR_NVS_NOT_FOUND) &&
                   (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND);
@@ -28761,6 +28797,7 @@ static void open_checkers(void)
         } else {
             s_checkers_no_save = true;
         }
+        free(buf);
     } else if (err == ESP_ERR_NVS_NOT_FOUND) {
         s_checkers_no_save = false;
         if (s_checkers_pref_dirty) checkers_save();
