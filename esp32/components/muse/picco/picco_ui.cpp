@@ -23517,13 +23517,49 @@ static void news_delete_all_read(void)
     request_draw();
 }
 
+/* Remove already-read fresh-news articles from the loaded
+ * archive (Harry 2026-12-27: "Remove those i already read / Im
+ * not reading something twice"). Read hashes are RETAINED, not
+ * cleared: they stop a repeated read headline landing again on
+ * the next merge. Themed archives keep their articles. Returns
+ * articles removed; alloc failure keeps the archive as-is. */
+static int news_purge_read_articles(void)
+{
+    if (news_themed() || !s_news_archive || !s_news_archive[0])
+        return 0;
+    news_read_load();
+    if (s_news_read_count == 0) return 0;
+    char *tmp = (char *)heap_caps_calloc(
+        1, NEWS_ARCHIVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!tmp) return 0;
+    int before = news_archive_count();
+    int kept = picco_news_purge_read(tmp, NEWS_ARCHIVE_MAX,
+                                     s_news_archive,
+                                     s_news_read_hashes,
+                                     s_news_read_count);
+    if (kept < before) {
+        memcpy(s_news_archive, tmp, NEWS_ARCHIVE_MAX);
+        s_news_total = kept;
+        if (s_news_page >= kept)
+            news_set_page(kept > 0 ? kept - 1 : 0);
+        news_save_state();
+    }
+    free(tmp);
+    return before - kept > 0 ? before - kept : 0;
+}
+
 /* Land a fetched batch in the archive. Prepend: newest first,
- * cached articles shift down toward the 100 cap (tap New /
- * sleep preload / stale refresh). Append: continuation behind
- * the cached articles, rolling the oldest front off at the cap
- * (top-up while reading). Deduped by headline either way.
- * Page: jump to #1 when asked (or still on #1), else shift so
- * the article on screen stays on screen. False when the body
+ * cached articles shift down toward the cap (tap New / sleep
+ * preload / stale refresh). Append: continuation behind the
+ * cached articles, rolling the oldest front off at the cap
+ * (top-up while reading). Deduped by headline either way, and
+ * already-read fresh-news articles are purged from the merged
+ * archive (Harry: not reading something twice; read hashes
+ * retained so repeats are purged too). Page: a prepend ALWAYS
+ * jumps to #1 (Harry 2026-12-27: new articles land on top and
+ * he may be 15 in -- take him to the new ones, never anchor
+ * him at the old article with the new batch behind him); an
+ * append keeps the article on screen. False when the body
  * holds no bullet articles (caller falls back to raw adopt). */
 static bool news_merge_into_archive(const char *body, bool prepend,
                                     bool jump)
@@ -23536,19 +23572,17 @@ static bool news_merge_into_archive(const char *body, bool prepend,
      * in the archive keep the date they landed with. */
     char *stamped = news_stamped_copy(body, (int64_t)time(nullptr));
     const char *src = stamped ? stamped : body;
-    /* Anchor the article on screen across a background prepend:
-     * streaming merges the growing prefix, then the settled merge
-     * re-runs the whole batch, so shifting by first_included
-     * counted already-merged articles again and Harry's article
-     * drifted down the archive on every streamed article. */
+    (void)jump;   /* prepends always jump to #1 now (Harry) */
+    /* Article on screen, for append page-keeping across the
+     * read purge / roll drop below. */
     uint32_t cur_hash = 0;
-    bool anchored = prepend && !jump && s_news_page > 0 &&
+    bool have_cur = !prepend && s_news_page >= 0 &&
         picco_news_head_hash_at(s_news_archive, s_news_page, &cur_hash);
-    int first_included = 0, dropped = 0, added = 0, total = 0;
+    int dropped = 0, added = 0, total = 0;
     if (prepend)
         total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, src,
                                  s_news_archive,
-                                 PICCO_NEWS_MAX_ARTICLES, &first_included);
+                                 PICCO_NEWS_MAX_ARTICLES, NULL);
     else if (news_archive_count() >= PICCO_NEWS_MAX_ARTICLES) {
         /* Roll bookkeeping is ~6.2 KB: PSRAM scratch, never UI
          * stack. Alloc failure leaves total 0, caller keeps the
@@ -23569,7 +23603,21 @@ static bool news_merge_into_archive(const char *body, bool prepend,
                                  src, PICCO_NEWS_MAX_ARTICLES, NULL);
     free(stamped);
     if (total <= 0 || !tmp[0]) { free(tmp); return false; }
-    memcpy(s_news_archive, tmp, NEWS_ARCHIVE_MAX);
+    if (!news_themed()) {
+        /* Purge read articles from the merged archive in place
+         * (tmp -> archive, no alias): old read articles go, and
+         * a read headline the new batch repeats goes too, since
+         * its hash is retained. Unread keep their order. */
+        news_read_load();
+        if (s_news_read_count > 0)
+            total = picco_news_purge_read(s_news_archive,
+                                          NEWS_ARCHIVE_MAX, tmp,
+                                          s_news_read_hashes,
+                                          s_news_read_count);
+        else
+            memcpy(s_news_archive, tmp, NEWS_ARCHIVE_MAX);
+    } else
+        memcpy(s_news_archive, tmp, NEWS_ARCHIVE_MAX);
     strlcpy(s_news_archive_theme, s_news_theme,
             sizeof(s_news_archive_theme));
     free(tmp);
@@ -23580,18 +23628,22 @@ static bool news_merge_into_archive(const char *body, bool prepend,
         s_news_archive_epoch = (int64_t)now;
     s_news_total = total;
     if (prepend) {
-        if (jump || s_news_page <= 0) {
-            news_set_page(0);
-        } else {
-            int at = anchored
-                ? picco_news_index_of_head_hash(s_news_archive, cur_hash)
-                : -1;
-            if (at >= 0) news_set_page(at);
-            else news_set_page(s_news_page + first_included > 199
-                                   ? 199 : s_news_page + first_included);
-        }
-    } else if (dropped > 0) {
-        news_set_page(s_news_page > dropped ? s_news_page - dropped : 0);
+        news_set_page(0);   /* Harry: jump to the new articles */
+    } else {
+        /* Append: stay on the article on screen across the read
+         * purge / roll drop; if it was purged or rolled off,
+         * clamp into the archive instead of past its end. */
+        int at = have_cur
+            ? picco_news_index_of_head_hash(s_news_archive, cur_hash)
+            : -1;
+        if (at >= 0) news_set_page(at);
+        else if (dropped > 0 || s_news_page >= total)
+            news_set_page(total > 0
+                              ? (s_news_page - dropped < total
+                                     ? (s_news_page > dropped
+                                            ? s_news_page - dropped : 0)
+                                     : total - 1)
+                              : 0);
     }
     news_save_state();
     ESP_LOGI("picco.hub", "dash news %s: %d articles ready",
@@ -24171,6 +24223,10 @@ static void open_dash_news(bool force)
      * Two-lane: land on the newest UNREAD article. */
     s_news_lanes_view = false;
     if (have_batch) {
+        /* Harry 2026-12-27: remove already-read articles on open
+         * too, so the loaded archive is unread-only without
+         * waiting for the next fetch. */
+        news_purge_read_articles();
         news_read_load();
         int first = picco_news_first_unread(s_news_archive,
                                             s_news_read_hashes,
@@ -24187,7 +24243,7 @@ static void open_dash_news(bool force)
          * keep topping up toward 100 ready. */
         if (picco_news_stale((int64_t)time(nullptr),
                              s_news_archive_epoch, 1500))
-            news_start_prepend(false);
+            news_start_prepend(true) /* jump to newest (Harry) */;
         else
             news_maybe_prefetch();
     } else if (!st.busy && !have_batch && !wifi_online(nullptr, 0)) {
@@ -24659,21 +24715,21 @@ static void render_muse_chat(Screen &screen)
         if (s_news_prepend_pending && !st.busy && live &&
             body_has_text &&
             picco_news_hash(body) != s_news_old_hash) {
-            /* Fresh batch landed: prepend as the new #1.., cached
-             * articles shift down toward 100. Tap New jumps to
-             * #1; a background refresh keeps Harry's article. */
+            /* Fresh batch landed: prepend as the new #1.. and
+             * jump Harry to it (2026-12-27), read articles purged
+             * in the merge. */
             bool jump = s_news_prepend_jump;
             s_news_prepend_pending = false;
             s_news_live_seen_hash = picco_news_hash(body);
             if (news_merge_into_archive(body, true, jump)) {
-                toast(jump ? "Newest articles" : "Newest added at top");
+                toast("Newest articles");
             } else if (!s_news_archive[0]) {
                 news_adopt_raw(body);
                 time_t now = time(nullptr);
                 if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
                 news_set_page(0);
                 news_save_state();
-                toast(jump ? "Newest articles" : "Newest added at top");
+                toast("Newest articles");
             } else {
                 /* Reply held no bullet articles: keep the ready
                  * archive instead of replacing it with junk. */
@@ -24714,8 +24770,10 @@ static void render_muse_chat(Screen &screen)
                 strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
                 strlcpy(s_news_archive_theme, s_news_theme,
                         sizeof(s_news_archive_theme));
-            } else
+            } else {
                 news_adopt_raw(body);
+                news_purge_read_articles();
+            }
             s_news_expect_new = false;
             s_news_adopting = true;
             s_news_live_seen_hash = picco_news_hash(body);
@@ -24730,8 +24788,10 @@ static void render_muse_chat(Screen &screen)
                 strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
                 strlcpy(s_news_archive_theme, s_news_theme,
                         sizeof(s_news_archive_theme));
-            } else
+            } else {
                 news_adopt_raw(body);   /* settled: stamp dates */
+                news_purge_read_articles();
+            }
             s_news_live_seen_hash = picco_news_hash(body);
             if (!st.busy) {
                 s_news_adopting = false;
@@ -24746,8 +24806,10 @@ static void render_muse_chat(Screen &screen)
                 strlcpy(s_news_archive, body, NEWS_ARCHIVE_MAX);
                 strlcpy(s_news_archive_theme, s_news_theme,
                         sizeof(s_news_archive_theme));
-            } else
+            } else {
                 news_adopt_raw(body);
+                news_purge_read_articles();
+            }
             if (live && !news_themed()) {
                 time_t now = time(nullptr);
                 if (now > 1700000000) s_news_archive_epoch = (int64_t)now;
@@ -24768,7 +24830,7 @@ static void render_muse_chat(Screen &screen)
              * replacing up to 100 ready articles. Never into a
              * themed archive: that relabelled news as Trivia. */
             s_news_live_seen_hash = picco_news_hash(body);
-            if (news_merge_into_archive(body, true, false)) {
+            if (news_merge_into_archive(body, true, true)) {
                 toast("dash reply arrived");
             } else if (!s_news_archive[0]) {
                 news_adopt_raw(body);
@@ -56245,7 +56307,7 @@ static bool hub_tick_inner(void)
             s_news_topup_try_us = now_us;
             if (picco_news_stale((int64_t)time(nullptr),
                                  s_news_archive_epoch, 1500))
-                news_start_prepend(false);
+                news_start_prepend(true) /* jump to newest (Harry) */;
             else
                 news_start_topup();
         }

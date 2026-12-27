@@ -1625,6 +1625,24 @@ static inline int picco_news_drop_articles(char *out, size_t cap,
     return kept;
 }
 
+/* Purge already-read articles from the archive (Harry
+ * 2026-12-27: "Remove those i already read / Im not reading
+ * something twice"). Applied on batch merge and on Dash News
+ * open, fresh news only. The caller RETAINS the read hashes:
+ * they are the dedupe protection that keeps a read headline a
+ * later batch repeats from landing again (the merge adds it,
+ * this purge drops it before it is shown). Unread articles,
+ * including the one on screen not yet marked read, keep their
+ * order. Returns articles kept; out must not alias text. */
+static inline int picco_news_purge_read(char *out, size_t cap,
+                                        const char *text,
+                                        const uint32_t *read_hashes,
+                                        int nread)
+{
+    return picco_news_drop_articles(out, cap, text, read_hashes,
+                                    nread);
+}
+
 
 
 /* ---- Topic filter chips (Harry): Canada / World / Manga on the

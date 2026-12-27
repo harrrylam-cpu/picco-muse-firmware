@@ -516,6 +516,34 @@ int main(void)
         kept = picco_news_drop_articles(out, sizeof(out), arch,
                                         hashes, 3);
         assert(kept == 0 && out[0] == '\0');
+        /* Harry 2026-12-27: "Remove those i already read / Im not
+         * reading something twice" -- purge read articles from the
+         * archive on merge/open, unread keep their order, and a
+         * read headline repeated by a later batch is purged from
+         * the merged archive too (read hashes are retained). */
+        uint32_t read02[2] = {hashes[0], hashes[2]};
+        kept = picco_news_purge_read(out, sizeof(out), arch,
+                                     read02, 2);
+        assert(kept == 1);
+        assert(strstr(out, "Alpha") == NULL);
+        assert(strstr(out, "Beta headline") == out);
+        assert(strstr(out, "Gamma") == NULL);
+        char merged[1024];
+        int mn = picco_news_merge(merged, sizeof(merged),
+            "Alpha headline here\n- repeat\n- b\n\n"
+            "Delta headline here\n- a\n- b\n", arch, 100, NULL);
+        assert(mn == 4);
+        kept = picco_news_purge_read(out, sizeof(out), merged,
+                                     read02, 2);
+        assert(kept == 2);
+        assert(strstr(out, "Alpha") == NULL);
+        assert(strstr(out, "Delta headline") == out);
+        assert(strstr(out, "Beta headline") != NULL);
+        assert(picco_news_purge_read(out, sizeof(out), arch,
+                                     NULL, 0) == 3);
+        assert(picco_news_purge_read(out, sizeof(out), arch,
+                                     hashes, 3) == 0);
+        assert(out[0] == '\0');
         assert(PICCO_NEWS_READ_KEEP == 25);
         char head[64];
         assert(picco_news_headline_at(arch, 1, head, sizeof(head)));
