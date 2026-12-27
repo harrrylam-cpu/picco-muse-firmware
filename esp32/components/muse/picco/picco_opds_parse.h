@@ -244,6 +244,12 @@ static inline bool picco_opds_resolve(const char *base, const char *href,
     } else if (!scheme_end) {
         return false;
     } else if (href[0] == '/' && href[1] == '/') {
+        /* "//" alone, "///path" and "//?q" have no host: they used
+         * to resolve to "https://" / "https:///path", a dead entry
+         * whose tap only failed later as a mystery network error. */
+        if (href[2] == '\0' || href[2] == '/' || href[2] == '?' ||
+            href[2] == '#')
+            return false;
         size_t sl = (size_t)(scheme_end - base);
         if (sl + 1 + strlen(href) >= sizeof(tmp)) return false;
         memcpy(tmp, base, sl);
@@ -621,6 +627,12 @@ static inline const char *picco_js_value_end(const char *p, const char *end)
         const char *m = picco_js_match(p, end);
         return m ? m + 1 : NULL;
     }
+    /* An empty value (stray '}' / ',' / ']' where a value belongs,
+     * e.g. a truncated or hand-edited catalog feed) is malformed,
+     * not a zero-length value: returning p here made every array
+     * walker loop forever on the same byte, freezing the catalog
+     * screen. NULL makes all of them stop. */
+    if (*p == ',' || *p == '}' || *p == ']') return NULL;
     while (p < end && *p != ',' && *p != '}' && *p != ']') p++;
     return p;
 }

@@ -140,6 +140,10 @@ int main(void)
     res(b, "book.epub#chap1", "https://standardebooks.org/feeds/opds/book.epub");
     {
         char out[224];
+        /* Hostless protocol-relative hrefs are not entries. */
+        assert(!picco_opds_resolve(b, "//", out, sizeof(out)));
+        assert(!picco_opds_resolve(b, "///a.epub", out, sizeof(out)));
+        assert(!picco_opds_resolve(b, "//?page=2", out, sizeof(out)));
         assert(!picco_opds_resolve(b, "ftp://x/y.epub", out, sizeof(out)));
         assert(!picco_opds_resolve(b, "urn:isbn:123", out, sizeof(out)));
         assert(!picco_opds_resolve(b, "#frag", out, sizeof(out)));
@@ -236,6 +240,21 @@ int main(void)
         assert(picco_opds2_parse("{not json", "https://h/", out, 4) == 0);
         assert(picco_opds2_parse("", "https://h/", out, 4) == 0);
         assert(picco_opds2_parse(NULL, "https://h/", out, 4) == 0);
+        /* A stray '}' inside an array froze the catalog screen:
+         * the value scanner returned a zero-length value and every
+         * array walker spun on the same byte forever. All four
+         * walkers (publications/groups/links/categorymembers)
+         * must stop and yield nothing. */
+        assert(picco_opds2_parse("{\"publications\":[}]}",
+                                 "https://h/", out, 4) == 0);
+        assert(picco_opds2_parse("{\"groups\":[}]}",
+                                 "https://h/", out, 4) == 0);
+        assert(picco_opds2_parse(
+                   "{\"metadata\":{\"title\":\"T\"},\"links\":[}]}",
+                   "https://h/", out, 4) == 0);
+        assert(picco_wikisource_parse(
+                   "{\"query\":{\"categorymembers\":[}]}}",
+                   out, 4) == 0);
     }
     /* Wikisource: featured categorymembers (ns 0, no subpages) and
      * opensearch titles become ws-export epub downloads. */
