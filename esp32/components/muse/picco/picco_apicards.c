@@ -1,6 +1,7 @@
 /* Cached API cards — see picco_apicards.h. */
 #include "picco_apicards.h"
 #include "picco_stocks.h"  /* watchlist: validator == reader */
+#include "picco_store_text.h" /* picco_store_swap_in */
 
 #include <math.h>
 #include <stdatomic.h>
@@ -1334,33 +1335,15 @@ static char *fetch_json(const char *url, int64_t task_deadline_us,
     return buf;
 }
 
-/* rename(tmp,path), keeping the old cache if the fallback fails:
- * park path at path.bak first, restore it on failure. (FAT
- * rename-over usually works, so the fallback rarely runs.) */
+/* Swap tmp over path via the shared helper: parks the old cache
+ * at path.bak, restores it on failure, and never deletes a .bak
+ * that is the only copy left (crash mid-swap) before the new
+ * cache lands. */
 static bool rename_over(const char *tmp, const char *path)
 {
     char bak[140];
     snprintf(bak, sizeof(bak), "%.120s.bak", path);
-    if (rename(tmp, path) == 0) {
-        remove(bak);   /* a stale .bak must not outlive a good cache */
-        return true;
-    }
-    /* No canonical cache: the .bak may be the only copy left
-     * (crash mid-swap parked it there). Deleting it to chase a
-     * swap that already failed once would lose the card whole;
-     * just retry the plain rename and keep the .bak. */
-    struct stat st;
-    if (stat(path, &st) != 0)
-        return rename(tmp, path) == 0;
-    remove(bak);
-    if (rename(path, bak) != 0)
-        return rename(tmp, path) == 0;   /* no old cache to protect */
-    if (rename(tmp, path) == 0) {
-        remove(bak);
-        return true;
-    }
-    rename(bak, path);   /* previous good cache back in place */
-    return false;
+    return picco_store_swap_in(tmp, path, bak);
 }
 
 static bool write_cache(const char *path, const char *body, const char *sub)

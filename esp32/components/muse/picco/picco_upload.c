@@ -11,6 +11,7 @@
 #include "picco_upload.h"
 #include "picco_hw.h"
 #include "picco_sync.h"
+#include "picco_store_text.h" /* picco_store_swap_in */
 
 #include <ctype.h>
 #include <stdio.h>
@@ -281,25 +282,20 @@ static esp_err_t post_put_inner(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "incomplete");
         return ESP_FAIL;
     }
-    /* FAT rename won't overwrite: park the old copy as .bak first,
-     * so a failed second rename restores it instead of the old
-     * remove-then-rename losing the original outright. */
+    /* Shared swap: FAT rename won't overwrite, a failed swap
+     * restores the original, and a .bak holding the only copy
+     * (crash mid-swap, dest missing) is never deleted before
+     * the uploaded file lands. */
     char bak[264];
     snprintf(bak, sizeof(bak), "%s.bak", dest);
     struct stat dst;
     bool had_dest = stat(dest, &dst) == 0;
-    if (had_dest) {
-        remove(bak);
-        if (rename(dest, bak) != 0) had_dest = false;   /* try plain rename below */
-    }
-    if (rename(part, dest) != 0) {
-        if (had_dest) rename(bak, dest);   /* put the original back */
+    if (!picco_store_swap_in(part, dest, bak)) {
         remove(part);
         if (!had_dest) remove_created_parents(dest, first_created);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "rename");
         return ESP_FAIL;
     }
-    if (had_dest) remove(bak);
     portENTER_CRITICAL(&s_lock);
     s_count++;
     strlcpy(s_last, name, sizeof(s_last));

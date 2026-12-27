@@ -654,20 +654,13 @@ static void series_mark_seen(const char *path)
             bool ok = t && fwrite(keep, 1, got - (size_t)(keep - buf), t) ==
                                got - (size_t)(keep - buf);
             if (t && fclose(t) != 0) ok = false;
-            if (ok) {
-                remove("/sdcard/.picco_state/seen.txt.bak");
-                if (rename("/sdcard/.picco_state/seen.txt",
-                           "/sdcard/.picco_state/seen.txt.bak") == 0) {
-                    if (rename("/sdcard/.picco_state/seen.txt.tmp",
-                               "/sdcard/.picco_state/seen.txt") == 0)
-                        remove("/sdcard/.picco_state/seen.txt.bak");
-                    else {
-                        rename("/sdcard/.picco_state/seen.txt.bak",
-                               "/sdcard/.picco_state/seen.txt");
-                        remove("/sdcard/.picco_state/seen.txt.tmp");
-                    }
-                } else remove("/sdcard/.picco_state/seen.txt.tmp");
-            } else remove("/sdcard/.picco_state/seen.txt.tmp");
+            /* Shared swap: never deletes a .bak that is the only
+             * copy left (crash mid-swap) before the new copy lands. */
+            if (!ok || !picco_store_swap_in(
+                           "/sdcard/.picco_state/seen.txt.tmp",
+                           "/sdcard/.picco_state/seen.txt",
+                           "/sdcard/.picco_state/seen.txt.bak"))
+                remove("/sdcard/.picco_state/seen.txt.tmp");
         }
         free(buf);
     }
@@ -1290,14 +1283,9 @@ static void reddit_read_rewrite(void)
                      s_reddit_read[i].title) > 0;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); return; }
-    remove(bak);
-    bool had_old = rename(path, bak) == 0;
-    if (rename(tmp, path) != 0) {
-        remove(tmp);
-        if (had_old) rename(bak, path);
-        return;
-    }
-    if (had_old) remove(bak);
+    /* Shared swap: a .bak holding the only copy (crash mid-swap,
+     * canonical missing) survives until the new copy lands. */
+    if (!picco_store_swap_in(tmp, path, bak)) remove(tmp);
 }
 static void reddit_read_load(void)
 {
@@ -3850,25 +3838,20 @@ static bool index_load(void)
                     wok = w > 0 && fwrite(line, 1, w, tf) == w;
                 }
                 if (tf && fclose(tf) != 0) wok = false;
-                /* A stale .bak from a crashed compaction would make
-                 * the FAT rename fail every time, so the journal
-                 * would never compact again. */
-                if (wok) remove(PICCO_JOURNAL_FILE ".bak");
-                if (wok && rename(PICCO_JOURNAL_FILE,
-                                  PICCO_JOURNAL_FILE ".bak") == 0) {
-                    if (rename(PICCO_JOURNAL_FILE ".tmp",
-                               PICCO_JOURNAL_FILE) == 0) {
-                        remove(PICCO_JOURNAL_FILE ".bak");
-                        struct stat nst;
-                        if (stat(PICCO_JOURNAL_FILE, &nst) == 0)
-                            jstamp = ((int64_t)nst.st_size << 32) |
-                                     (uint32_t)nst.st_mtime;
-                        ESP_LOGI("picco.hub", "journal compacted: %u entries",
-                                 (unsigned)en);
-                    } else {
-                        rename(PICCO_JOURNAL_FILE ".bak", PICCO_JOURNAL_FILE);
-                        remove(PICCO_JOURNAL_FILE ".tmp");
-                    }
+                /* Shared swap: a .bak holding the only journal
+                 * copy (crash mid-compaction, canonical missing)
+                 * survives until the compacted copy lands; the old
+                 * pre-swap remove(bak) deleted all read state if
+                 * the swap then failed. */
+                if (wok && picco_store_swap_in(PICCO_JOURNAL_FILE ".tmp",
+                                               PICCO_JOURNAL_FILE,
+                                               PICCO_JOURNAL_FILE ".bak")) {
+                    struct stat nst;
+                    if (stat(PICCO_JOURNAL_FILE, &nst) == 0)
+                        jstamp = ((int64_t)nst.st_size << 32) |
+                                 (uint32_t)nst.st_mtime;
+                    ESP_LOGI("picco.hub", "journal compacted: %u entries",
+                             (unsigned)en);
                 } else {
                     remove(PICCO_JOURNAL_FILE ".tmp");
                 }
@@ -4691,21 +4674,11 @@ static void zoom_remember_series(void)
     bool ok = fprintf(f, "%d %s\n", s_manga_zoom ? 1 : 0, series) >= 0;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove("/sdcard/.picco_state/zoom.txt.tmp"); return; }
-    remove("/sdcard/.picco_state/zoom.txt.bak");
-    if (rename("/sdcard/.picco_state/zoom.txt",
-               "/sdcard/.picco_state/zoom.txt.bak") == 0) {
-        if (rename("/sdcard/.picco_state/zoom.txt.tmp",
-                   "/sdcard/.picco_state/zoom.txt") == 0)
-            remove("/sdcard/.picco_state/zoom.txt.bak");
-        else {
-            rename("/sdcard/.picco_state/zoom.txt.bak",
-                   "/sdcard/.picco_state/zoom.txt");
-            remove("/sdcard/.picco_state/zoom.txt.tmp");
-        }
-    } else if (rename("/sdcard/.picco_state/zoom.txt.tmp",
-                      "/sdcard/.picco_state/zoom.txt") != 0) {
+    /* Shared swap: never deletes a .bak-only copy before landing. */
+    if (!picco_store_swap_in("/sdcard/.picco_state/zoom.txt.tmp",
+                             "/sdcard/.picco_state/zoom.txt",
+                             "/sdcard/.picco_state/zoom.txt.bak"))
         remove("/sdcard/.picco_state/zoom.txt.tmp");
-    }
 }
 static void zoom_apply_series(const char *chapter_path)
 {
@@ -5151,23 +5124,14 @@ static void quarantine_forgive(const char *kind, const char *id)
         remove("/sdcard/.picco_state/opening_bad.txt.tmp");
         return;   /* original list untouched */
     }
-    /* .bak swap (FAT rename does not overwrite): a failed or
+    /* Shared swap (FAT rename does not overwrite): a failed or
      * crashed swap restores the original instead of losing the
-     * whole quarantine list. */
-    remove("/sdcard/.picco_state/opening_bad.txt.bak");
-    if (rename("/sdcard/.picco_state/opening_bad.txt",
-               "/sdcard/.picco_state/opening_bad.txt.bak") != 0) {
+     * whole quarantine list, and a .bak holding the only copy
+     * is never deleted before the new list lands. */
+    if (!picco_store_swap_in("/sdcard/.picco_state/opening_bad.txt.tmp",
+                             "/sdcard/.picco_state/opening_bad.txt",
+                             "/sdcard/.picco_state/opening_bad.txt.bak"))
         remove("/sdcard/.picco_state/opening_bad.txt.tmp");
-        return;
-    }
-    if (rename("/sdcard/.picco_state/opening_bad.txt.tmp",
-               "/sdcard/.picco_state/opening_bad.txt") == 0)
-        remove("/sdcard/.picco_state/opening_bad.txt.bak");
-    else {
-        rename("/sdcard/.picco_state/opening_bad.txt.bak",
-               "/sdcard/.picco_state/opening_bad.txt");
-        remove("/sdcard/.picco_state/opening_bad.txt.tmp");
-    }
 }
 /* Boot: apply the decision to last boot's suspect record.
  * Returns true when an entry was quarantined this boot. */
@@ -5648,15 +5612,11 @@ static void fontmap_save(const char *path)
     if (fclose(f) != 0) ok = false;
     free(keep);
     if (!ok) { remove("/sdcard/.picco_state/fontmap.txt.tmp"); return; }
-    remove("/sdcard/.picco_state/fontmap.txt.bak");
-    rename("/sdcard/.picco_state/fontmap.txt",
-           "/sdcard/.picco_state/fontmap.txt.bak");
-    if (rename("/sdcard/.picco_state/fontmap.txt.tmp",
-               "/sdcard/.picco_state/fontmap.txt") != 0)
-        rename("/sdcard/.picco_state/fontmap.txt.bak",
-               "/sdcard/.picco_state/fontmap.txt");
-    else
-        remove("/sdcard/.picco_state/fontmap.txt.bak");
+    /* Shared swap: never deletes a .bak-only copy before landing. */
+    if (!picco_store_swap_in("/sdcard/.picco_state/fontmap.txt.tmp",
+                             "/sdcard/.picco_state/fontmap.txt",
+                             "/sdcard/.picco_state/fontmap.txt.bak"))
+        remove("/sdcard/.picco_state/fontmap.txt.tmp");
 }
 static bool open_document_inner(const char *path, bool manga_dir, int manga_page, bool show_now)
 {
@@ -6871,17 +6831,11 @@ static void md_list_cache_save(int scope, const picco_md_series_t *list,
                   (size_t)n;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); return; }
-    /* .bak swap: FAT rename does not overwrite, so a plain
+    /* Shared swap: FAT rename does not overwrite, so a plain
      * rename(tmp, path) failed silently once the cache existed
-     * and the offline list froze at the first-ever save. */
-    remove(bak);
-    bool had_old = rename(path, bak) == 0;
-    if (rename(tmp, path) != 0) {
-        remove(tmp);
-        if (had_old) rename(bak, path);
-        return;
-    }
-    if (had_old) remove(bak);
+     * and the offline list froze at the first-ever save; a
+     * .bak-only copy also survives until the new list lands. */
+    if (!picco_store_swap_in(tmp, path, bak)) remove(tmp);
 }
 static int md_list_cache_load(int scope, picco_md_series_t *out)
 {
@@ -11384,14 +11338,11 @@ static bool save_app_state(void)
     bool ok = fprintf(f, "%llu %d\n", (unsigned long long)s_app_checks, s_app_idx) > 0;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); return false; }
-    remove(bak);
-    bool had = rename(s_app_state_path, bak) == 0;
-    if (rename(tmp, s_app_state_path) != 0) {
-        if (had) rename(bak, s_app_state_path);
+    /* Shared swap: never deletes a .bak-only copy before landing. */
+    if (!picco_store_swap_in(tmp, s_app_state_path, bak)) {
         remove(tmp);
         return false;
     }
-    if (had) remove(bak);
     return true;
 }
 
@@ -17624,14 +17575,12 @@ static bool story_write_file(const char *path, const char *data, size_t len)
     bool ok = fwrite(data, 1, len, f) == len;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); return false; }
-    remove(bak);
-    bool had_old = rename(path, bak) == 0;
-    if (rename(tmp, path) != 0) {
+    /* Shared swap: restores the good copy on failure and never
+     * deletes a .bak-only copy before the new one lands. */
+    if (!picco_store_swap_in(tmp, path, bak)) {
         remove(tmp);
-        if (had_old) rename(bak, path);   /* restore the good copy */
         return false;
     }
-    if (had_old) remove(bak);
     return true;
 }
 
@@ -21039,16 +20988,14 @@ static void highlights_delete(int row)
         highlights_load();
         return;
     }
-    remove(bak_path);
-    bool parked = rename(HIGHLIGHTS_FILE, bak_path) == 0;
-    if (rename(tmp_path, HIGHLIGHTS_FILE) != 0) {
+    /* Shared swap: never deletes a .bak holding the only
+     * highlights copy before the rewritten list lands. */
+    if (!picco_store_swap_in(tmp_path, HIGHLIGHTS_FILE, bak_path)) {
         remove(tmp_path);
-        if (parked) rename(bak_path, HIGHLIGHTS_FILE);
         toast("Couldn't delete highlight");
         highlights_load();
         return;
     }
-    if (parked) remove(bak_path);
     /* Refresh the USB-visible copy from the primary, via the same
      * swap; the old code truncated it even when the source was
      * missing, wiping the copy. */
@@ -21069,16 +21016,10 @@ static void highlights_delete(int row)
                 if (fclose(dst) != 0) cok = false;
             }
             fclose(src);
-            if (cok) {
-                remove(ubak);
-                bool uparked = rename("/sdcard/Highlights.txt", ubak) == 0;
-                if (rename(utmp, "/sdcard/Highlights.txt") == 0) {
-                    if (uparked) remove(ubak);
-                } else {
-                    remove(utmp);
-                    if (uparked) rename(ubak, "/sdcard/Highlights.txt");
-                }
-            } else remove(utmp);
+            if (!cok || !picco_store_swap_in(utmp,
+                                             "/sdcard/Highlights.txt",
+                                             ubak))
+                remove(utmp);
         }
     }
     toast("Highlight deleted");
@@ -22147,20 +22088,14 @@ static bool endcard_unfavorite(void)
         remove("/sdcard/.picco_state/favorites.txt.tmp");
         return false;
     }
-    remove("/sdcard/.picco_state/favorites.txt.bak");
-    if (rename("/sdcard/.picco_state/favorites.txt",
-               "/sdcard/.picco_state/favorites.txt.bak") != 0) {
+    /* Shared swap: never deletes a .bak holding the only
+     * favorites copy before the rewritten list lands. */
+    if (!picco_store_swap_in("/sdcard/.picco_state/favorites.txt.tmp",
+                             "/sdcard/.picco_state/favorites.txt",
+                             "/sdcard/.picco_state/favorites.txt.bak")) {
         remove("/sdcard/.picco_state/favorites.txt.tmp");
         return false;
     }
-    if (rename("/sdcard/.picco_state/favorites.txt.tmp",
-               "/sdcard/.picco_state/favorites.txt") != 0) {
-        rename("/sdcard/.picco_state/favorites.txt.bak",
-               "/sdcard/.picco_state/favorites.txt");
-        remove("/sdcard/.picco_state/favorites.txt.tmp");
-        return false;
-    }
-    remove("/sdcard/.picco_state/favorites.txt.bak");
     return true;
 }
 static void endcard_show(bool manga)
@@ -22860,17 +22795,12 @@ static bool news_write_file(const char *path, const char *data)
     bool ok = fwrite(data, 1, len, f) == len;
     if (fclose(f) != 0) ok = false;
     if (!ok) { remove(tmp); return false; }
-    /* .bak swap: FAT rename won't overwrite, and remove-first loses
-     * the only archive/position/prefs copy if the rename fails. */
+    /* Shared swap: FAT rename won't overwrite, and a .bak holding
+     * the only archive/position/prefs copy (crash mid-swap) is
+     * never deleted before the new copy lands. */
     char bak[128];
     snprintf(bak, sizeof(bak), "%s.bak", path);
-    remove(bak);
-    bool parked = rename(path, bak) == 0;
-    if (rename(tmp, path) == 0) {
-        if (parked) remove(bak);
-        return true;
-    }
-    if (parked) rename(bak, path);
+    if (picco_store_swap_in(tmp, path, bak)) return true;
     remove(tmp);
     return false;
 }
