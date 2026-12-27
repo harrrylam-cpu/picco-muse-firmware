@@ -1,15 +1,16 @@
 dash briefing - Sat Dec 26, 2026,
-5:08 p.m. MST
+5:53 p.m. MST
 
 Hey Harry - dash here, Boxing Day
-update: B.C. crews had restored power
-to about 7,000 windstorm customers by
-2 p.m., but afternoon ferries were
-cancelled and Richmond's coastal
-flooding warning runs to Monday.
-Israel struck near Beirut, Riyadh
-missile debris killed two women, and
-Gaza's toll rose to 11.
+update: Israel believes its strike
+near Beirut likely killed Hezbollah
+chief of staff Bilal Abu Issa, still
+unconfirmed. B.C. crews had restored
+power to about 7,000 windstorm
+customers by 2 p.m.; Richmond's
+coastal flooding warning runs to
+Monday. Zelensky warns more Russian
+strikes are coming.
 
 - RICHMOND WEATHER: Environment
   Canada's yellow coastal flooding
@@ -18,29 +19,27 @@ Gaza's toll rose to 11.
   moderate flooding is possible around
   high tide, king-tide peak Dec. 27
   (Environment Canada). Richmond
-  today: rain, high 8C, low 6C, gusty
-  east wind to 51 km/h (The Weather
-  Channel). YVR warns of heavy vehicle
-  traffic Dec. 26-27 for McArthurGlen
-  sales - Canada Line beats driving
-  (Vancouver International Airport).
+  today: rain, high 8C, low 6C, gusts
+  to 51 km/h (The Weather Channel).
+  YVR warns of heavy traffic Dec.
+  26-27 for McArthurGlen sales -
+  Canada Line beats driving (YVR).
 
 - RICHMOND/VANCOUVER: Vancouver police
   dog Kolt is recovering after
   emergency surgery for glass wounds
-  in a Christmas morning West End
-  break-in search; the suspect is
-  still outstanding (Vancouver Police
-  Department). Italy's De Nora agreed
-  Dec. 23 to buy Vancouver-based NESI
+  in a Christmas West End break-in
+  search; suspect still outstanding
+  (Vancouver Police). Italy's De
+  Nora agreed Dec. 23 to buy Vancouver-based NESI
   at a C$47-million enterprise value;
-  Richmond operations are expected to
-  stay, closing in early 2027 (De
-  Nora, Business in Vancouver).
+  Richmond operations expected to
+  stay; closing early 2027 (De Nora,
+  Business in Vancouver).
   Richmond's 24-hour No. 9 Restaurant
   at Lansdowne, open since 1997,
-  closes for good early Dec. 28 (The
-  Canadian Press).
+  closes early Dec. 28 (Canadian
+  Press).
 
 - B.C.: The windstorm cut power to
   about 15,000 BC Hydro customers on
@@ -54,32 +53,32 @@ Gaza's toll rose to 11.
   Horseshoe Bay delays expected; the
   Port Hardy-Prince Rupert sailing is
   delayed a day to Dec. 27 (BC
-  Ferries, The Canadian Press).
+  Ferries, Canadian Press).
   Squamish's king-tide emergency runs
-  through Dec. 29 (District of
-  Squamish).
+  to Dec. 29 (District of Squamish).
 
 - CANADA: Rogers says a third party
   accessed an internal system serving
-  internet and TV customers in
-  Ontario, New Brunswick and
-  Newfoundland and Labrador; names,
-  addresses, emails, phone numbers and
-  account numbers may have been
-  exposed, but not financial info,
-  birth dates or passwords. Found
-  Dec. 20; law enforcement engaged;
-  affected count undisclosed (Rogers,
-  The Canadian Press).
+  internet/TV customers in Ontario,
+  New Brunswick and Newfoundland and
+  Labrador; names, addresses, emails,
+  phone and account numbers may be
+  exposed, not financial info, birth
+  dates or passwords. Found Dec. 20;
+  law enforcement engaged; count
+  undisclosed (Rogers, Canadian
+  Press).
 
-- WORLD: Israel struck a senior
-  Hezbollah military figure, named by
-  its military as chief of staff Bilal
+- WORLD: Israel struck Hezbollah
+  chief of staff Bilal
   Abu Issa, southeast of Beirut
   Saturday - its closest attack to the
-  capital in months; Hezbollah
-  supporters blocked airport roads
-  (Associated Press, CNN).
+  capital in months; Israel believes
+  Abu Issa was likely killed, awaiting
+  confirmation, Hezbollah silent so
+  far (Times of Israel, Associated
+  Press). Supporters blocked airport
+  roads (AP, CNN).
   Debris from an intercepted Houthi
   cruise missile killed two women and
   injured 24 in Riyadh (Reuters,
@@ -97,8 +96,12 @@ Gaza's toll rose to 11.
   one dead, 14 injured after Russian
   missiles and 73 drones hit once the
   48-hour Christmas truce expired;
-  about 3,000 buildings lack heat
-  (Kyiv mayor, Reuters, BBC). Iraq
+  across Ukraine at least four dead,
+  22 injured, about 3,000 Kyiv
+  buildings without heat, and
+  Zelensky warns Russia is preparing
+  more strikes before the New Year
+  truce (CNN, Reuters). Iraq
   detained over 10 Kataib Hezbollah
   members, forces on highest alert,
   after it told people near the U.S.
@@ -106,38 +109,36 @@ Gaza's toll rose to 11.
   metres away (Reuters, AFP).
 
 - TECH: Canada's Cohere completed its
-  merger with Germany's Aleph Alpha on
-  Dec. 23, one company under the
-  Cohere name, dual Toronto-Berlin
-  headquarters and over 1,000 staff
-  (Cohere, The Canadian Press). The
-  U.S. bill tightening China's access
-  to advanced AI chips was still
-  unsigned Christmas evening; Beijing
-  warned of countermeasures (Reuters,
-  Associated Press). Apple iOS 27.3.1
-  fixes a possibly exploited zero-day
-  - update (Apple).
+  merger with Germany's Aleph Alpha
+  Dec. 23, one company, dual
+  Toronto-Berlin headquarters, over
+  1,000 staff (Cohere, Canadian
+  Press). The U.S. bill tightening China's access
+  to advanced AI chips was unsigned
+  Christmas evening; Beijing warned
+  of countermeasures (Reuters, AP).
+  Apple iOS 27.3.1 fixes a possibly
+  exploited zero-day - update
+  (Apple).
 
 - MANGA: Shueisha promoted Sanso, a
-  Jump Rookie title whose art is
-  disclosed as generative AI, to paid
-  serialization on Shonen Jump Plus
-  Indies after it topped the autumn
-  ranking - fans push back hard
-  (Shueisha, SoraNews24). Horror manga
+  Jump Rookie title with disclosed
+  generative-AI art, to paid Shonen
+  Jump Plus Indies serialization
+  after it topped the autumn ranking
+  - fans push back (Shueisha,
+  SoraNews24). Horror manga
   artist Hideshi Hino died
   Dec. 21 at 80; his family announced
   it Dec. 26 (family notice on X).
   Twin Engine and Bandai will invest
-  up to 4 billion yen co-creating
-  manga-first IPs (Twin Engine,
-  Bandai).
+  up to 4 billion yen in manga-first
+  IPs (Twin Engine, Bandai).
 
 Tap one. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Beirut, Riyadh, Gaza and Iraq
+3. Beirut, Kyiv, Gaza and Iraq
 4. B.C. outages, ferries, king tides
