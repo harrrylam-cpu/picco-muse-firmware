@@ -3730,8 +3730,15 @@ esp_err_t picco_cbz_render_page_sized(int idx, uint8_t *gray, int W, int H)
         return ESP_ERR_NOT_SUPPORTED;
     }
     size_t len = 0;
-    uint8_t *img = picco_zip_extract(&s_cbz, s_cbz_pages[idx], &len);
-    if (!img) return ESP_ERR_NO_MEM;
+    bool extract_oom = false;
+    uint8_t *img = picco_zip_extract_oom(&s_cbz, s_cbz_pages[idx], &len,
+                                         &extract_oom);
+    /* A corrupt/oversize/encrypted entry is a bad page, not OOM:
+     * NO_MEM made manga_decode_page drop its prefetch cache and
+     * cover thumbs and retry the same deterministic failure 4x,
+     * and render_unseen exempts NO_MEM so the chapter could
+     * finish over the unseen placeholder. */
+    if (!img) return extract_oom ? ESP_ERR_NO_MEM : ESP_FAIL;
     esp_err_t err = picco_fmt_image_sized(img, len, gray, W, H);
     free(img);
     return err;
@@ -3749,8 +3756,10 @@ esp_err_t picco_cbz_render_page(int idx, uint8_t *gray)
         return ESP_ERR_NOT_SUPPORTED;
     }
     size_t len = 0;
-    uint8_t *jpg = picco_zip_extract(&s_cbz, s_cbz_pages[idx], &len);
-    if (!jpg) return ESP_ERR_NO_MEM;
+    bool extract_oom = false;
+    uint8_t *jpg = picco_zip_extract_oom(&s_cbz, s_cbz_pages[idx], &len,
+                                         &extract_oom);
+    if (!jpg) return extract_oom ? ESP_ERR_NO_MEM : ESP_FAIL;
     int w = 0, h = 0;
     bool oom = false;
     uint8_t *tmp = image_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h, &oom);
