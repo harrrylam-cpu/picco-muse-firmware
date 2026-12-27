@@ -101,7 +101,10 @@ jobs:
       # It holds no private settings (those stay in devices/sdkconfig.picco-local on your PC
       # and in the Picco's NVS). A prerelease, so the on-device updater ignores it.
       - name: Publish the rolling "picco-latest" build
-        if: github.ref_type != 'tag'
+        # Rolling channel is main-fjunjr only: a manual dispatch from any
+        # other branch builds + keeps artifacts, but must never overwrite
+        # picco-latest (hourly OTA would install the wrong-branch build).
+        if: github.ref == 'refs/heads/main-fjunjr'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.ver.outputs.version }}
