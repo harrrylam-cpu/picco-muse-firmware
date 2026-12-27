@@ -10933,19 +10933,32 @@ static void nvs_coalesce_flush(void)
     if (!s_nvs_dirty.appuse && !s_nvs_dirty.recent) return;
     bool appuse = s_nvs_dirty.appuse && !s_app_uses_no_save;
     bool recent = s_nvs_dirty.recent && !s_recent_no_save;
-    s_nvs_dirty.appuse = s_nvs_dirty.recent = false;
-    if (!appuse && !recent) return;
-    nvs_handle_t h;
-    if (nvs_open("picco_ui", NVS_READWRITE, &h) != ESP_OK) return;
-    bool ok = true;
-    if (appuse)
-        ok = nvs_set_blob(h, "appuse", s_app_uses,
-                          (size_t)s_app_use_n * sizeof(AppUse)) == ESP_OK && ok;
-    if (recent)
-        ok = nvs_set_blob(h, "recent", s_recent, sizeof(s_recent)) == ESP_OK && ok;
-    if (!ok || nvs_commit(h) != ESP_OK)
-        ESP_LOGW("picco.hub", "coalesced NVS save failed");
-    nvs_close(h);
+    if (appuse || recent) {
+        nvs_handle_t h;
+        bool appuse_ok = false, recent_ok = false;
+        if (nvs_open("picco_ui", NVS_READWRITE, &h) == ESP_OK) {
+            if (appuse)
+                appuse_ok = nvs_set_blob(h, "appuse", s_app_uses,
+                    (size_t)s_app_use_n * sizeof(AppUse)) == ESP_OK;
+            if (recent)
+                recent_ok = nvs_set_blob(h, "recent", s_recent,
+                                         sizeof(s_recent)) == ESP_OK;
+            if ((!appuse || appuse_ok) && (!recent || recent_ok) &&
+                nvs_commit(h) != ESP_OK)
+                appuse_ok = recent_ok = false;
+            nvs_close(h);
+        }
+        /* Clear only what actually landed: a failed flush (the
+         * sleep path calls this last) used to drop the dirty
+         * flags with the RAM copy, losing the recent/app-use
+         * update with no retry. */
+        if (appuse && appuse_ok) s_nvs_dirty.appuse = false;
+        if (recent && recent_ok) s_nvs_dirty.recent = false;
+        if ((appuse && !appuse_ok) || (recent && !recent_ok))
+            ESP_LOGW("picco.hub", "coalesced NVS save failed; retrying");
+    }
+    if (s_nvs_dirty.appuse || s_nvs_dirty.recent)
+        s_nvs_dirty.since_us = esp_timer_get_time();  /* 30 s retry */
 }
 static void nvs_coalesce_tick(void)
 {
