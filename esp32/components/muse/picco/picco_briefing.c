@@ -35,6 +35,7 @@ static uint32_t s_seq;
 static char *s_text;          /* PSRAM cache of the file */
 static time_t s_text_mtime;
 static off_t s_text_size = -1;   /* FAT mtime ticks are 2 s: size too */
+static bool s_canonical_bad;      /* corrupt canonical remove() couldn't drop */
 
 static void fetch_task(void *arg)
 {
@@ -118,6 +119,7 @@ static void fetch_task(void *arg)
              err == ESP_OK ? "ok" : "failed, keeping cache", (unsigned)total);
     s_text_mtime = 0;   /* force reload on next read */
     s_text_size = -1;
+    s_canonical_bad = false;   /* re-judged on next read */
     s_seq++;
     picco_heavy_release(PICCO_HEAVY_BRIEFING);
     atomic_store(&s_busy, false);
@@ -147,19 +149,20 @@ uint32_t picco_briefing_seq(void) { return s_seq; }
 /* Crash mid-swap parks the only briefing in .bak (both the fetch
  * above and the live-turn cache save swap the same way): read it
  * instead of showing no briefing until the next fetch lands. */
-static const char *briefing_path(struct stat *st)
+static const char *briefing_path(struct stat *st, bool skip_canonical)
 {
-    if (stat(PICCO_BRIEFING_PATH, st) == 0) return PICCO_BRIEFING_PATH;
+    if (!skip_canonical && stat(PICCO_BRIEFING_PATH, st) == 0)
+        return PICCO_BRIEFING_PATH;
     static char bak[160];
     snprintf(bak, sizeof(bak), "%s.bak", PICCO_BRIEFING_PATH);
     if (stat(bak, st) == 0) return bak;
     return NULL;
 }
 
-const char *picco_briefing_text(void)
+static const char *briefing_text_inner(bool skip_canonical)
 {
     struct stat st;
-    const char *path = briefing_path(&st);
+    const char *path = briefing_path(&st, skip_canonical);
     if (!path) {
         /* Deleted on the card (USB): don't serve the stale cache
          * until reboot. SD out / transient error: keep it. */
@@ -197,12 +200,19 @@ const char *picco_briefing_text(void)
         got == (size_t)(st.st_size > BRIEFING_MAX ? BRIEFING_MAX
                                                   : st.st_size) &&
         picco_news_article_count(s_text) < 1) {
-        remove(PICCO_BRIEFING_PATH);
+        s_canonical_bad = remove(PICCO_BRIEFING_PATH) != 0;
         s_text[0] = '\0';   /* don't serve the corrupt copy from RAM */
         s_text_mtime = 0;
         s_text_size = -1;
-        return picco_briefing_text();   /* now resolves to the .bak */
+        /* Skip the canonical explicitly: if remove() failed (read-only
+         * attribute, SD error) it is still there and still corrupt, so
+         * resolving normally would recurse into it until the stack
+         * blows. Depth is now at most 2, and the .bak serves either way. */
+        return briefing_text_inner(true);
     }
+    if (strcmp(path, PICCO_BRIEFING_PATH) == 0 &&
+        picco_news_article_count(s_text) >= 1)
+        s_canonical_bad = false;
     /* Only cache under this mtime if the read was complete; a transient
      * short SD read must not pin a truncated briefing for the boot. */
     size_t want = st.st_size > BRIEFING_MAX ? BRIEFING_MAX : (size_t)st.st_size;
@@ -213,14 +223,23 @@ const char *picco_briefing_text(void)
     return s_text;
 }
 
+const char *picco_briefing_text(void)
+{
+    return briefing_text_inner(false);
+}
+
 bool picco_briefing_stale(uint32_t max_age_s)
 {
     struct stat st;
-    if (!briefing_path(&st)) return true;
+    if (!briefing_path(&st, false)) return true;
     /* Fresh mtime but no article: corrupt cache is stale now,
      * not in 6 hours (text() drops it and serves the .bak). */
     if (picco_news_article_count(picco_briefing_text()) < 1) return true;
-    if (!briefing_path(&st)) return true;   /* text() may have dropped it */
+    /* Corrupt canonical still on the card (remove() failed) serving
+     * the .bak: its fresh mtime must not pin stale=false for 6 hours
+     * or the fetch that could repair it never runs. */
+    if (s_canonical_bad) return true;
+    if (!briefing_path(&st, false)) return true;   /* text() may have dropped it */
     time_t now = time(NULL);
     if (now < 1700000000) return false;   /* clock unset: don't churn */
     if (st.st_mtime > now + 300) return true;   /* written under a fast clock: refresh */
