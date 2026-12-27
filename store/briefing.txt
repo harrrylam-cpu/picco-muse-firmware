@@ -1,21 +1,22 @@
 dash briefing - Sun Dec 27, 2026,
-10:23 a.m. MST
+11:38 a.m. MST
 
 Hey Harry - dash here, Sunday
-morning update: B.C. coastal
-flooding risk is minor today but
-higher Monday and Tuesday, and
-about 3,000 BC Hydro customers
-were still out this morning.
-Iran says two more tankers hit
-mines east of Hormuz, still
+late-morning update: B.C.
+coastal flooding risk is minor
+today but higher Monday and
+Tuesday, with about 3,000 BC
+Hydro customers still out this
+morning. Blackboard now calls
+its outage unauthorized access
+and plans to start restoring
+today, taking 24-36 hours for
+most. Canada's EI maximum
+rises to $749 a week for claims
+starting today. Iran's tanker-
+mine claims near Hormuz remain
 unconfirmed; Beirut airport
-flights have resumed; U.S.
-tankers are massing near Cuba.
-Claude Code had an early outage
-that may have damaged cloud
-files. Lotto Max hits $90
-million Tuesday.
+flights have resumed.
 
 - RICHMOND/B.C.: Environment
   Canada renewed its yellow
@@ -58,13 +59,15 @@ million Tuesday.
   cooling-pump module about
   three hours into Sunday's
   spacewalk, Kutryk's fourth;
-  installing the spare follows
-  if time allows (AFP, NASA).
-  Prime Minister Mark Carney
-  condemned Russia over the
-  likely Kh-101 cruise missile
-  Finland shot down Dec. 23
-  (Canadian Press). Rogers says
+  his 20h30m total breaks Dave
+  Williams's Canadian record
+  (AFP, NASA, CSA). For EI
+  claims beginning today or
+  later, the maximum rises to
+  $749 a week, extended parental
+  to $449; earlier claims keep
+  the old caps (ESDC via
+  Canada.ca). Rogers says
   a third party accessed an
   internal system for internet/
   TV customers in Ontario, New
@@ -114,25 +117,24 @@ million Tuesday.
   partly without power (Kyiv
   Independent).
 
-- TECH: Claude Code on the web
-  and Claude Cowork were
-  unresponsive early Sunday;
-  Anthropic marked it resolved
-  at 5:14 a.m. PT but warns
-  files in sessions used
+- TECH: Blackboard, offline
+  worldwide since Saturday,
+  said Sunday it had limited
+  unauthorized access affecting
+  an isolated subset; restoring
+  starts later today and should
+  take 24-36 hours for most,
+  some needing config changes
+  first (Blackboard). Claude
+  Code on the web and Claude
+  Cowork were unresponsive early
+  Sunday; Anthropic marked it
+  resolved at 5:14 a.m. PT but
+  warns files in sessions used
   2:40-3:30 a.m. PT may be
   missing or damaged - check
   before deleting old sessions
-  (Anthropic). Blackboard took
-  its LMS offline worldwide
-  Saturday over a security
-  incident, expecting 24+ more
-  hours offline (Blackboard).
-  North Korean hackers using
-  U.S. chatbots were also inside
-  computers of at least five
-  Binance staff (Wall Street
-  Journal).
+  (Anthropic).
 
 - MANGA: Blue Box anime Season 3
   was announced Dec. 27 right
@@ -157,4 +159,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Flood risk Mon/Tue, outages
-4. Hormuz, Cuba, Beirut, Claude
+4. Blackboard, EI, Hormuz, Cuba
