@@ -2770,19 +2770,22 @@ static int news_unread_badge(void);
  * pinned last. Apps/Search live on page 2+/the dock; games only
  * behind Play. Empty Books/Manga shelves keep their tile (badge
  * 0) instead of blanking the grid. */
-static const int HOME_GRID_TILES[16] = {
-    HI_MANGADEX, HI_BOOKS, HI_MANGA, HI_FAV_RECENT,
-    HI_DASH_NEWS, HI_ASK, HI_FACE, HI_COMICS,
-    HI_CATALOG, HI_REDDIT, HI_ASKREDDIT, HI_PLAY,
-    HI_WEATHER, HI_STOCKS, HI_DAILY, HI_TIMER,
+/* Harry 2026-12-27 removals: MangaDex, Fav/Recent, Ask, Catalog
+ * out; Daily moved into Play. 11 tiles + blank slots, no repeats
+ * or placeholders; Timer keeps the last slot. */
+#define HOME_GRID_N 11
+static const int HOME_GRID_TILES[HOME_GRID_N] = {
+    HI_BOOKS, HI_MANGA, HI_DASH_NEWS, HI_FACE,
+    HI_COMICS, HI_REDDIT, HI_ASKREDDIT, HI_PLAY,
+    HI_WEATHER, HI_STOCKS, HI_TIMER,
 };
 static void home_grid_order(int out[16])
 {
-    uint16_t counts[16];
-    for (int k = 0; k < 16; k++)
+    uint16_t counts[HOME_GRID_N];
+    for (int k = 0; k < HOME_GRID_N; k++)
         counts[k] = app_uses_get(home_tile_hash(HOME_GRID_TILES[k]));
-    int used[16];
-    picco_home_most_used_order(counts, 16, used);
+    int used[HOME_GRID_N];
+    picco_home_most_used_order(counts, HOME_GRID_N, used);
     time_t now = time(nullptr);
     struct tm lt = {};
     localtime_r(&now, &lt);
@@ -2795,19 +2798,23 @@ static void home_grid_order(int out[16])
     int n = 0;
     for (int i = 0; i < 4; i++) {
         int tile = HI_MANGADEX + picks[i];
-        for (int k = 0; k < 16; k++)
+        for (int k = 0; k < HOME_GRID_N; k++)
             if (HOME_GRID_TILES[k] == tile) out[n++] = k;
     }
-    for (int i = 0; i < 16 && n < 16; i++) {
+    for (int i = 0; i < HOME_GRID_N && n < HOME_GRID_N; i++) {
         bool picked = false;
         for (int j = 0; j < n; j++) picked = picked || used[i] == out[j];
         if (!picked) out[n++] = used[i];
     }
-    /* Timer always the last icon (Harry 2026-12-21). */
-    int timer_k = 15;
-    for (int k = 0; k < 16; k++)
+    /* Timer always the last icon slot (Harry 2026-12-21): blanks
+     * sit before it, never a repeat/placeholder tile. */
+    int timer_k = HOME_GRID_N - 1;
+    for (int k = 0; k < HOME_GRID_N; k++)
         if (HOME_GRID_TILES[k] == HI_TIMER) timer_k = k;
-    picco_home_grid_pin_last(out, 16, timer_k);
+    picco_home_grid_pin_last(out, HOME_GRID_N, timer_k);
+    int timer_idx = out[HOME_GRID_N - 1];
+    for (int k = HOME_GRID_N - 1; k < 15; k++) out[k] = -1;
+    out[15] = timer_idx;
 }
 static int s_home_order[16];
 static bool s_home_order_valid = false;
@@ -2827,7 +2834,7 @@ static bool home_focus_visible(int idx)
     if (idx == HI_CONTINUE) return true;
     if (idx == HI_CONNECT || idx == HI_SETTINGS || idx == HI_SYNC ||
         idx == HI_SEARCH || idx == HI_SLEEP) return true;
-    for (int k = 0; k < 16; k++)
+    for (int k = 0; k < HOME_GRID_N; k++)
         if (HOME_GRID_TILES[k] == idx) return true;
     return false;
 }
@@ -3561,6 +3568,10 @@ static void suspect_clear_id(const char *kind, const char *id)
 
 static void enter_page(HubPage p)
 {
+    /* Removed surfaces (Harry 2026-12-27: MangaDex, Ask, Catalog):
+     * no route -- tile, resume state, stale tap -- lands there. */
+    if (p == HUB_MANGADEX || p == HUB_ASSIST || p == HUB_OPDS)
+        p = HUB_HOME;
     /* Clean exit from the reader disarms the session guard;
      * opening/sleep transitions keep it (sleep clears it in
      * begin_sleep / the deep-sleep bless hook). */
@@ -9617,19 +9628,18 @@ static void render_home(Screen &screen)
      * rounded tiles, glyph over label, count badge top-right. */
     {
         /* One unique icon per tile, HOME_GRID_TILES order. */
-        static const uint8_t *const APP_ICONS[16] = {
-            PICCO_ICON_MANGADEX, PICCO_ICON_BOOK, PICCO_ICON_MANGA,
-            PICCO_ICON_RECENT, PICCO_ICON_NEWS, PICCO_ICON_MUSE,
-            PICCO_ICON_FACE, PICCO_ICON_COMICS, PICCO_ICON_CATALOG,
-            PICCO_ICON_REDDIT, PICCO_ICON_ASKREDDIT, PICCO_ICON_PLAY,
-            PICCO_ICON_WEATHER, PICCO_ICON_STOCKS, PICCO_ICON_G_DAILY,
-            PICCO_ICON_TIMER,
+        static const uint8_t *const APP_ICONS[HOME_GRID_N] = {
+            PICCO_ICON_BOOK, PICCO_ICON_MANGA, PICCO_ICON_NEWS,
+            PICCO_ICON_FACE, PICCO_ICON_COMICS, PICCO_ICON_REDDIT,
+            PICCO_ICON_ASKREDDIT, PICCO_ICON_PLAY, PICCO_ICON_WEATHER,
+            PICCO_ICON_STOCKS, PICCO_ICON_TIMER,
         };
         const int cols = 4, gap = 8, top = 164;
         const int tw = (g_w - 28 - (cols - 1) * gap) / cols;   /* 107 */
         const int th = 114;  /* chips row gone: grid fills to strip */
         const int *order = home_order_snapshot();   /* snapshot: no reshuffle while viewing */
         for (int k = 0; k < 16; ++k) {
+            if (order[k] < 0) continue;   /* blank slot (removals) */
             int i = HOME_GRID_TILES[order[k]];
             Rect r{(int16_t)(14 + (k % cols) * (tw + gap)), (int16_t)(top + (k / cols) * (th + gap)),
                    (int16_t)tw, (int16_t)th};
@@ -11189,16 +11199,6 @@ static void scan_apps_inner(void)
     lok.path[0] = '\0';
     strlcpy(lok.name, "Lock cards", sizeof(lok.name));
     strlcpy(lok.type, "lock", sizeof(lok.type));
-    AppEntry &stk = s_apps[s_app_count++];
-    stk.path[0] = '\0';
-    strlcpy(stk.name, "Stocks", sizeof(stk.name));
-    strlcpy(stk.type, "stocks", sizeof(stk.type));
-    /* Story/AI Manga/Translate are Ask modes now (Harry debloat):
-     * one Ask dash tile instead of three. */
-    AppEntry &sty = s_apps[s_app_count++];
-    sty.path[0] = '\0';
-    strlcpy(sty.name, "Ask dash", sizeof(sty.name));
-    strlcpy(sty.type, "askdash", sizeof(sty.type));
     /* BT Remote removed (Harry: memory/stability, pairing BLE only) */
     /* Timer hub replaces Dash World (Harry): Timer/Stopwatch/Focus tabs */
     AppEntry &dw = s_apps[s_app_count++];
@@ -11214,12 +11214,7 @@ static void scan_apps_inner(void)
     jou.path[0] = '\0';
     strlcpy(jou.name, "Journal", sizeof(jou.name));
     strlcpy(jou.type, "journal", sizeof(jou.type));
-    /* Stats lives in Settings > About now; Daily merges
-     * Quote/Fortune/Flashcards (Harry debloat). */
-    AppEntry &sta = s_apps[s_app_count++];
-    sta.path[0] = '\0';
-    strlcpy(sta.name, "Daily", sizeof(sta.name));
-    strlcpy(sta.type, "daily", sizeof(sta.type));
+    /* Stats lives in Settings > About now. */
     /* Maps/Glasses tiles removed (Harry: dead ends) */
     AppEntry &ask = s_apps[s_app_count++];
     ask.path[0] = '\0';
@@ -11300,6 +11295,7 @@ static void scan_apps_inner(void)
          * no longer list as tiles. */
         if (play_type_known(a.type) ||
             picco_app_hub_type(a.type) ||
+            strcmp(a.type, "weather") == 0 ||   /* Home Weather is the one entry (Harry: duplicate) */
             (picco_app_builtin_file(e->d_name) &&
              !picco_app_name_eq(e->d_name, "weather.json") &&
              app_uses_get(app_identity_hash(a)) == 0) ||
@@ -11552,9 +11548,6 @@ static bool open_app_inner(int i)
     if (builtin && strcmp(s_apps[i].type, "cantonese") == 0) { open_cantonese(); return true; }
     if (builtin && strcmp(s_apps[i].type, "lock") == 0) { open_lock(); return true; }
     if (builtin && strcmp(s_apps[i].type, "stocks") == 0) { open_stocks(); return true; }
-    if (builtin && strcmp(s_apps[i].type, "askdash") == 0) {
-        return open_assistant();
-    }
     if (builtin && strcmp(s_apps[i].type, "play") == 0) { open_play(); return true; }
     if (builtin && strcmp(s_apps[i].type, "photos") == 0) { open_photos(); return true; }
     if (builtin && strcmp(s_apps[i].type, "journal") == 0) { open_journal(); return true; }
@@ -11886,8 +11879,7 @@ static void render_apps(Screen &screen)
                            (freeink::ui::ActionId)(ACT_PICCO_APP_GRID_BASE + k));
     }
     if (s_app_count == 0)
-        draw_empty_state(screen, 220, "No apps yet. Ask dash to make one.",
-                         "Ask dash", ACT_PICCO_ASSIST);
+        draw_empty_state(screen, 220, "No apps yet.", nullptr, 0);
     draw_home_dock(screen, keys);
     int cur = 2, total = 2;
     picco_home_page_numbers(s_apps_page, pages, &cur, &total);
@@ -11976,7 +11968,7 @@ struct BuiltinApp { const char *file; const char *json; };
 static const BuiltinApp BUILTIN_APPS[] = {
     {"timer.json", "{\"type\":\"timer\",\"name\":\"Timer\",\"minutes\":[5,10,15,25,45,60]}"},
     {"stopwatch.json", "{\"type\":\"stopwatch\",\"name\":\"Stopwatch\"}"},
-    {"weather.json", "{\"type\":\"weather\",\"name\":\"Vancouver weather\",\"city\":\"Vancouver\",\"lat\":49.28,\"lon\":-123.12}"},
+    {"weather.json", "{\"type\":\"weather\",\"name\":\"Weather\",\"city\":\"Vancouver\",\"lat\":49.28,\"lon\":-123.12}"},
     {"focus-timer.json", "{\"type\":\"timer\",\"name\":\"Focus timer\",\"minutes\":[25,5,15,45]}"},
     {"morning-routine.json", "{\"type\":\"checklist\",\"name\":\"Morning routine\",\"items\":[\"Glass of water\",\"Stretch for 5 minutes\",\"Make the bed\",\"Plan the top 3 tasks\",\"Read 10 pages\"]}"},
     {"spanish-verbs.json", "{\"type\":\"flashcards\",\"name\":\"Spanish verbs\",\"cards\":[[\"ser\",\"to be (permanent)\"],[\"estar\",\"to be (state, place)\"],[\"tener\",\"to have\"],[\"hacer\",\"to do, to make\"],[\"ir\",\"to go\"],[\"poder\",\"to be able to\"],[\"decir\",\"to say\"],[\"querer\",\"to want\"],[\"saber\",\"to know (facts)\"],[\"ver\",\"to see\"],[\"dar\",\"to give\"],[\"venir\",\"to come\"]]}"},
@@ -14337,16 +14329,8 @@ static void open_dash_news(bool force);
 static void open_dash_prompt(const char *title, const char *choice);
 static void on_assist(const freeink::ui::ActionEvent &, void *)
 {
-    /* Double-tap dash = fresh news (Harry); single tap = Ask. */
-    static int64_t s_last_dash_tap_us = 0;
-    int64_t now = esp_timer_get_time();
-    if (now - s_last_dash_tap_us < 700000) {
-        s_last_dash_tap_us = 0;
-        open_dash_news(false);
-        return;
-    }
-    s_last_dash_tap_us = now;
-    open_assistant();
+    /* Tap dash = Dash News (Ask removed, Harry 2026-12-27). */
+    open_dash_news(false);
 }
 
 /* ─── Google sign-in ───────────────────────────────────────────────────── */
@@ -15217,7 +15201,7 @@ static void render_grid(Screen &screen, const char *title)
         } else {
             draw_empty_state(
                 screen, 170,
-                "Nothing here yet. Sync Drive, use the Catalog, or "
+                "Nothing here yet. Sync Drive or "
                 "copy files over USB.",
                 nullptr, 0);
         }
@@ -19217,7 +19201,7 @@ static void render_daily(Screen &screen)
                            Color::DarkGray);
     } else if (!s_daily_deck_n) {
         draw_empty_state(screen, 220, "No flashcard decks on the card.",
-                         "Ask dash", ACT_PICCO_ASSIST);
+                         nullptr, 0);
     } else {
         for (int i = 0; i < s_daily_deck_n; i++)
             row_box(screen, Rect{14, (int16_t)(140 + i * 64),
@@ -19336,7 +19320,7 @@ static const HubRow PLAY_ROWS[PLAY_ROW_COUNT] = {
     {"court", "Courtroom", "Defend 3 clients with dash"},
     {"packs", "Card Packs", "Rip packs, fill the album"},
     {"pet", "Dash", "Your ink-drop pet"},
-    {"stocks", "Stocks", "Paper trading, top 50"},
+    {"daily", "Daily", "Quote, fortune, cards"},
     {"calc", "Calculator", "Units, tip, split"},
     {"wifistats", "Wi-Fi", "Speed, scan, heatmap"},
     {"toddler", "Toddler", "30 tiny games"},
@@ -19381,7 +19365,7 @@ static void render_hub_rows(Screen &screen, const char *title,
 }
 static void render_play(Screen &screen)
 {
-    /* Small icon grid (Harry): all games + Dash + Stocks,
+    /* Small icon grid (Harry): all games + Dash + Daily,
      * most-used first, unique icon + short name, 4x4 big tiles. */
     draw_header(screen, "Play", true);
     int pages = (PLAY_ROW_COUNT + PLAY_PER_PAGE - 1) / PLAY_PER_PAGE;
@@ -19593,6 +19577,11 @@ static bool hub_open_child(const char *type, bool manual)
     if (strcmp(type, "packs") == 0) {
         hub_child_used(type, "Card Packs", HUB_PLAY, "play", "Play");
         open_packs(); return true;
+    }
+    if (strcmp(type, "daily") == 0) {
+        hub_child_used(type, "Daily", HUB_PLAY, "play", "Play");
+        s_app_return = HUB_PLAY;
+        open_daily(); return true;
     }
     if (strcmp(type, "calc") == 0) {
         hub_child_used(type, "Calculator", HUB_PLAY, "play", "Play");
@@ -22370,15 +22359,13 @@ static void draw_end_card(Screen &screen)
                            on ? Color::White : Color::Black);
         screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i));
     }
-    ebtn(2, s_endcard_fav ? "* In favorites" : "* Add to favorites", 6,
-         s_endcard_fav);
-    ebtn(3, "Home", 7);
+    ebtn(2, "Home", 7);
     /* Keep reading + Sleep after chapter, side by side */
-    draw_button(screen, Rect{28, (int16_t)(330 + 4 * (bh + 12)),
+    draw_button(screen, Rect{28, (int16_t)(330 + 3 * (bh + 12)),
                              (int16_t)((bw - 12) / 2), (int16_t)bh},
                 "Keep reading", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 8));
     draw_button(screen, Rect{(int16_t)(28 + (bw + 12) / 2),
-                             (int16_t)(330 + 4 * (bh + 12)),
+                             (int16_t)(330 + 3 * (bh + 12)),
                              (int16_t)((bw - 12) / 2), (int16_t)bh},
                 "Sleep now", (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + 9));
     if (s_endcard_until_us) {
@@ -22386,7 +22373,7 @@ static void draw_end_card(Screen &screen)
         if (left < 0) left = 0;
         char cd[64];
         snprintf(cd, sizeof(cd), "Next chapter in %ds - tap anything to stay", left);
-        draw_text_centered(g_w / 2, 330 + 5 * (bh + 12) + 4, FONT_M14, cd,
+        draw_text_centered(g_w / 2, 330 + 4 * (bh + 12) + 4, FONT_M14, cd,
                            Color::DarkGray);
     }
 }
@@ -52123,30 +52110,9 @@ static void activate_tile(int idx)
         }
         break;
     }
-    case HI_MANGADEX: s_md_return = HUB_HOME; enter_page(HUB_MANGADEX); break;
     case HI_BOOKS: open_library(PICCO_LIB_BOOKS, "/sdcard/books"); break;
     case HI_MANGA: open_library(PICCO_LIB_MANGA, "/sdcard/manga"); break;
-    case HI_FAV_RECENT: open_recent_favorites(); break;
     case HI_DASH_NEWS: open_dash_news(false); break;   /* dash live news, its own icon */
-    case HI_ASK:
-        open_assistant();   /* Gemini through your Apps Script; it says what to set up if it isn't */
-        break;
-    case HI_CATALOG:
-        /* Re-apply Sources catalogs too: plain init wiped them, so a
-         * catalog switched on in Sources vanished on opening Catalog.
-         * Not while a job runs: it reads the server list. */
-        if (!s_opds_busy) {
-            picco_sources_apply_catalogs();
-            if (s_opds_srv >= picco_opds_server_count()) s_opds_srv = 0;
-        }
-        enter_page(HUB_OPDS);
-        if (s_opds_count == 0 && picco_opds_get_server(s_opds_srv)) {
-            auto *job = new OpdsJob{};
-            job->srv_idx = s_opds_srv;
-            strlcpy(job->query, picco_opds_get_server(s_opds_srv)->url, sizeof(job->query));
-            start_opds_job(job, "Loading catalog...");
-        }
-        break;
     case HI_APPS_STORE: open_apps_store(); break;   /* installed first, Get more below */
     case HI_UPDATES:
         s_updates_return = s_quick ? s_quick_origin : HUB_HOME;
@@ -52178,30 +52144,34 @@ static void activate_tile(int idx)
     case HI_ASKREDDIT: open_reddit(PICCO_REDDIT_ASK); break;
     case HI_TIMER: open_pomo(); break; /* r/pics removed (Harry) */
     case HI_WEATHER: {
-        /* Vancouver weather app (built-in weather.json, GAS ->
-         * Open-Meteo, cached fallback in store text). */
+        /* The one Weather entry (Harry 2026-12-27: "Vancouver
+         * weather is same as weather"): weather.json no longer
+         * lists in Apps; synthesize its entry here. Vancouver
+         * hardcoded in the file, Carrot-style page unchanged. */
         scan_apps();
         int want = -1;
-        for (int i = 0; i < s_app_count; i++) {
-            const char *base = strrchr(s_apps[i].path, '/');
-            if (base && strcmp(base + 1, "weather.json") == 0) {
-                want = i;
-                break;
-            }
-            if (want < 0 && strcmp(s_apps[i].type, "weather") == 0)
-                want = i;
+        for (int i = 0; i < s_app_count; i++)
+            if (strcmp(s_apps[i].type, "weather") == 0) { want = i; break; }
+        if (want < 0 && s_app_count < PICCO_APP_MAX) {
+            AppEntry &a = s_apps[s_app_count];
+            memset(&a, 0, sizeof(a));
+            strlcpy(a.path, PICCO_APPS_DIR "/weather.json", sizeof(a.path));
+            strlcpy(a.name, "Weather", sizeof(a.name));
+            strlcpy(a.type, "weather", sizeof(a.type));
+            want = s_app_count++;
         }
         if (want < 0)
             toast("Weather app missing - open Apps once");
-        else
-            open_app(want);   /* damaged toasts for itself */
+        else {
+            s_app_return = HUB_HOME;
+            open_app(want);
+        }
         break;
     }
     case HI_CONNECT: s_connect_focus = 0; enter_page(HUB_CONNECT); break;
     case HI_SYNC: open_sync_page(); break;
     case HI_PLAY: open_play(); break;  /* pinned Home page 1, replaces Light (Harry) */
     case HI_STOCKS: s_app_return = HUB_HOME; open_stocks(); break;
-    case HI_DAILY: s_app_return = HUB_HOME; open_daily(); break;
     case HI_SETTINGS:
         s_settings_return = s_quick ? s_quick_origin : before_page;
         if (s_settings_return == HUB_SETTINGS)
@@ -52231,22 +52201,8 @@ static void tile_long_press(int idx)
         news_2min_enter();
         break;
     case HI_CONTINUE:
-    case HI_BOOKS:
-    case HI_MANGA:
-        toast("Favorites + Recent");
-        open_recent_favorites();
-        break;
-    case HI_FAV_RECENT:
         toast("Continue");
         activate_tile(HI_CONTINUE);
-        break;
-    case HI_CATALOG:
-        toast("MangaDex");
-        activate_tile(HI_MANGADEX);
-        break;
-    case HI_MANGADEX:
-        toast("Catalog");
-        activate_tile(HI_CATALOG);
         break;
     case HI_REDDIT:
         toast("AskReddit");
@@ -52260,10 +52216,6 @@ static void tile_long_press(int idx)
         s_timer_mode = 1;   /* Stopwatch tab */
         toast("Stopwatch");
         open_pomo();
-        break;
-    case HI_SEARCH:
-        toast("Favorites + Recent");
-        open_recent_favorites();
         break;
     case HI_SYNC:
         toast("Sync now");
@@ -53035,8 +52987,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         }
         break;
     case ACT_PICCO_MD_OPEN:
-        if (s_page == HUB_MANGADEX) go_back();   /* "< Results" */
-        else { s_md_return = HUB_OPDS; enter_page(HUB_MANGADEX); }
+        if (s_page == HUB_MANGADEX) go_back();   /* unreachable page */
         break;
     case ACT_PICCO_OPDS_SEARCH:
         if (s_page == HUB_LIST && (s_cur_lib == PICCO_LIB_MANGA || s_cur_lib == PICCO_LIB_BOOKS)) {
@@ -53750,7 +53701,7 @@ static void apply_key(int key)
         int seq[HI_COUNT], seq_n = 0;
         seq[seq_n++] = HI_CONTINUE;
         for (int k = 0; k < 16; k++)
-            seq[seq_n++] = HOME_GRID_TILES[order[k]];
+            if (order[k] >= 0) seq[seq_n++] = HOME_GRID_TILES[order[k]];
         static const int STRIP_SEQ[5] = {HI_CONNECT, HI_SETTINGS,
                                          HI_SYNC, HI_SEARCH, HI_SLEEP};
         for (int k = 0; k < 5; k++) seq[seq_n++] = STRIP_SEQ[k];
@@ -54511,7 +54462,6 @@ static void shortcut_now(int key)
 {
     if (md_cancel_if_downloading()) return;
     switch (key) {
-    case PICCO_KEY_PREV_CHAPTER: toast("Favorites + Recent"); open_recent_favorites(); break;
     case PICCO_KEY_NEXT_CHAPTER: toast("Continue"); activate_tile(HI_CONTINUE); break;
     default: break;
     }
