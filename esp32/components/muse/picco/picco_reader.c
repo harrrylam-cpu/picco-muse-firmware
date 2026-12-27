@@ -1340,10 +1340,10 @@ esp_err_t picco_reader_open_text(const char *file_path)
      * The truncated flag keeps a partial window from ever marking
      * the book finished. */
     s_doc_buf = NULL;
-    while (to_read >= 256 * 1024) {
+    while (to_read > 0) {
         s_doc_buf = (char *)heap_caps_malloc(to_read + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (s_doc_buf) break;
-        to_read /= 2;
+        to_read = picco_reader_load_retry_cap(to_read);
     }
     if (!s_doc_buf) {
         fclose(f);

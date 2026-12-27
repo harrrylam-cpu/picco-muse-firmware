@@ -74,6 +74,21 @@ int main(void)
         assert(hlen == 64 && hist[hlen - 1] == 99 * 650);
     }
 
+    /* Plain-text load retry caps: the caller always tries the
+     * exact size first, so a book under the 256 KB floor still
+     * gets its attempt (the old loop condition skipped allocation
+     * entirely and every txt/md under 256 KB failed NO_MEM).
+     * After a failed attempt: halve, never below the floor, and
+     * give up at the floor. */
+    assert(picco_reader_load_retry_cap(1000) == 0);
+    assert(picco_reader_load_retry_cap(256 * 1024 - 1) == 0);
+    assert(picco_reader_load_retry_cap(256 * 1024) == 0);
+    assert(picco_reader_load_retry_cap(256 * 1024 + 1) == 256 * 1024);
+    assert(picco_reader_load_retry_cap(300 * 1024) == 256 * 1024);
+    assert(picco_reader_load_retry_cap(1024 * 1024) == 512 * 1024);
+    assert(picco_reader_load_retry_cap(4 * 1024 * 1024) == 2 * 1024 * 1024);
+    assert(picco_reader_load_retry_cap(0) == 0);
+
     /* Prev-page snap: word boundary, start, long token, CJK. */
     const char *txt = "alpha beta gamma delta epsilon zeta eta theta";
     size_t off = strlen(txt);

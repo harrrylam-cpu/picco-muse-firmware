@@ -78,6 +78,20 @@ static inline void picco_reader_history_push(size_t *hist, int *len,
     hist[(*len)++] = offset;
 }
 
+/* Next plain-text load cap after a failed allocation, or 0 to
+ * give up. The caller always tries its initial cap first -- the
+ * exact file size for a small book -- so this only sizes retries:
+ * halve, but never below the 256 KB floor a large book's window
+ * needs to stay useful. (The old loop tested the floor before
+ * the first attempt, so a txt/md under 256 KB never allocated
+ * at all and failed NO_MEM however much PSRAM was free.) */
+static inline size_t picco_reader_load_retry_cap(size_t cap)
+{
+    if (cap <= 256 * 1024) return 0;
+    size_t half = cap / 2;
+    return half < 256 * 1024 ? 256 * 1024 : half;
+}
+
 /* Previous-page start when there is no page history (just resumed):
  * step back roughly one page, then snap to a word boundary so the
  * page does not start mid-word. CJK/long-token text with no nearby
