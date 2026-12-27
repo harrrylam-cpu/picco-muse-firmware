@@ -655,13 +655,16 @@ static inline int picco_chess_search(picco_chess_t *g, int depth,
     if (!n)
         return picco_chess_in_check(g, g->side) ? -100000 + ply : 0;
     if (depth == 0) return picco_chess_eval(g);
-    /* Captures first (MVV-LVA-ish) for alpha-beta pruning. */
-    int score[PICCO_CHESS_MAX_MOVES];
+    /* Captures first (MVV-LVA-ish) for alpha-beta pruning.
+     * int16 is exact here: victim <= 900 (queen) + 800 (promo),
+     * attacker term >= -56 (900/16), so score stays in [-56, 1700].
+     * Halves this array in every search frame (3 deep on hard). */
+    int16_t score[PICCO_CHESS_MAX_MOVES];
     for (int i = 0; i < n; i++) {
         int victim = picco_chess_piece_value(g->board[mv[i].to]);
         if (mv[i].promo) victim += 800;
-        score[i] = victim -
-                   picco_chess_piece_value(g->board[mv[i].from]) / 16;
+        score[i] = (int16_t)(victim -
+                   picco_chess_piece_value(g->board[mv[i].from]) / 16);
     }
     for (int i = 0; i < n; i++) {
         int best = i;
@@ -669,7 +672,8 @@ static inline int picco_chess_search(picco_chess_t *g, int depth,
             if (score[j] > score[best]) best = j;
         if (best != i) {
             picco_chess_move_t tm = mv[i]; mv[i] = mv[best]; mv[best] = tm;
-            int ts = score[i]; score[i] = score[best]; score[best] = ts;
+            int16_t ts = score[i]; score[i] = score[best];
+            score[best] = ts;
         }
         picco_chess_light_t light;
         picco_chess_t *copy = picco_chess_copy_light(&light, g);
