@@ -4611,7 +4611,7 @@ static void manga_cache_unlock(void)
     if (s_manga_cache_mu) xSemaphoreGive(s_manga_cache_mu);
 }
 
-static void manga_prefetch_maybe(int page);
+static void manga_prefetch_maybe(int page, bool ui_task);
 static void manga_prefetch_task(void *arg)
 {
     int page = (int)(intptr_t)arg;
@@ -4661,8 +4661,9 @@ static void manga_prefetch_task(void *arg)
      * that turn's spawn was skipped (busy), so the new next page
      * is cold. Chain a prefetch for the page he is on now. */
     if (picco_manga_prefetch_chain(page, picco_manga_current_page(),
-                                   gen == s_manga_gen, s_manga_zoom))
-        manga_prefetch_maybe(picco_manga_current_page());
+                                   gen == s_manga_gen, s_manga_zoom,
+                                   s_page == HUB_MANGA_READ))
+        manga_prefetch_maybe(picco_manga_current_page(), false);
     /* picco_task_spawn falls back to a PSRAM stack (12288+2048);
      * plain vTaskDelete leaks that 14 KB stack every page turn
      * (Harry 2026-12-20: PSRAM free fell exactly 14K/page until
@@ -4838,7 +4839,7 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
     return err;
 }
 
-static void manga_prefetch_maybe(int page)
+static void manga_prefetch_maybe(int page, bool ui_task)
 {
     if (s_manga_zoom || s_manga_prefetch_busy) return;
     /* Gate on the decode's real need, not 1.5 MB: the app XIPs
@@ -4848,7 +4849,10 @@ static void manga_prefetch_maybe(int page)
      * thumbs: drop them before giving up. */
     if (!picco_manga_prefetch_psram_ok(
             heap_caps_get_free_size(MALLOC_CAP_SPIRAM))) {
-        clear_thumbs();
+        /* clear_thumbs frees s_thumb[] with no lock: UI task only.
+         * The chain call runs on the prefetch task and skips it
+         * (a blocked chain just leaves the next turn to decode). */
+        if (ui_task) clear_thumbs();
         if (!picco_manga_prefetch_psram_ok(
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM))) {
             ESP_LOGI("picco.hub", "manga prefetch blocked psram %uK",
@@ -4877,7 +4881,7 @@ static esp_err_t show_manga_page(int page)
      * unpinned prefetch task decodes on the other core while the
      * panel refreshes. Partial refresh per turn; the
      * area-weighted clean budget handles ghosting. */
-    manga_prefetch_maybe(page);
+    manga_prefetch_maybe(page, true);
     request_draw();
     return err;
 }
@@ -55558,7 +55562,7 @@ static bool finish_async_open(void)
             toast(job->sibling_dir > 0 ? "No next chapter on the card"
                                        : "No previous chapter");
             request_draw();
-            manga_prefetch_maybe(job->result_page);
+            manga_prefetch_maybe(job->result_page, true);
             open_job_free(job);
             return true;
         }
@@ -55668,7 +55672,7 @@ static bool finish_async_open(void)
             navigation_changed();
             save_ui_state();
             request_draw();
-            manga_prefetch_maybe(job->result_page);
+            manga_prefetch_maybe(job->result_page, true);
         } else {
             fontmap_apply(s_doc_path);
             picco_news_mark_read(s_doc_path);

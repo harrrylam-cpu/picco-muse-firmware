@@ -288,8 +288,13 @@ static inline bool picco_manga_prefetch_psram_ok(size_t free_bytes)
  * same chapter generation and not zoomed (zoom renders differ). */
 static inline bool picco_manga_prefetch_chain(int spawned_page,
                                               int current_page,
-                                              bool same_gen, bool zoom)
+                                              bool same_gen, bool zoom,
+                                              bool in_reader)
 {
-    return same_gen && !zoom && current_page >= 0 &&
+    /* in_reader: leaving the chapter grid does not bump the
+     * generation, so a prefetch finishing after Harry backs out
+     * must not chain (its low-PSRAM branch would free cover
+     * thumbs cross-task while the UI draws the grid). */
+    return same_gen && !zoom && in_reader && current_page >= 0 &&
            current_page != spawned_page;
 }

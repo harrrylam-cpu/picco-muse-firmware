@@ -219,11 +219,13 @@ int main(void)
     /* A turn landing while prefetch still decodes the prev page
      * skipped the spawn (busy), leaving the new next page cold:
      * the finishing task chains a prefetch for the current page. */
-    assert(picco_manga_prefetch_chain(5, 6, true, false));
-    assert(!picco_manga_prefetch_chain(5, 5, true, false));
-    assert(!picco_manga_prefetch_chain(5, 6, false, false));
-    assert(!picco_manga_prefetch_chain(5, 6, true, true));
-    assert(!picco_manga_prefetch_chain(5, -1, true, false));
+    assert(picco_manga_prefetch_chain(5, 6, true, false, true));
+    assert(!picco_manga_prefetch_chain(5, 5, true, false, true));
+    assert(!picco_manga_prefetch_chain(5, 6, false, false, true));
+    assert(!picco_manga_prefetch_chain(5, 6, true, true, true));
+    assert(!picco_manga_prefetch_chain(5, -1, true, false, true));
+    /* Backed out of the reader: no chain (cross-task thumb free). */
+    assert(!picco_manga_prefetch_chain(5, 6, true, false, false));
     puts("manga_seek ok");
     return 0;
 }
