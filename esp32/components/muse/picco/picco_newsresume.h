@@ -149,6 +149,17 @@ static inline bool picco_news_topup_needed(int total, bool pending,
  * fresh batch on its own (sleep wake / open)? Unknown epoch is
  * stale; an unset clock cannot judge a stamped archive, so it
  * keeps what it has instead of churning fetches pre-NTP. */
+/* A readable fresh-news batch exists only while the archive is
+ * non-empty: recompute AFTER the read purge on open -- Harry
+ * reading every cached article then reopening inside the
+ * freshness window purged to zero, and the stale have_batch
+ * skipped the fetch/offline-toast path, leaving empty Dash News. */
+static inline bool picco_news_batch_ready(bool archive_nonempty,
+                                          bool was_themed)
+{
+    return archive_nonempty && !was_themed;
+}
+
 static inline bool picco_news_stale(int64_t now, int64_t epoch,
                                     int64_t max_age_s)
 {

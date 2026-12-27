@@ -49,6 +49,10 @@ int main(void)
     assert(!picco_news_topup_needed(200, false, false));
     assert(!picco_news_topup_needed(6, false, false));
     /* Preload staleness: unknown epoch stale, unset clock keeps */
+    /* Purge-to-zero on open: no batch, fetch/offline path runs. */
+    assert(picco_news_batch_ready(true, false));
+    assert(!picco_news_batch_ready(false, false));
+    assert(!picco_news_batch_ready(true, true));
     assert(picco_news_stale(1800000000LL, 0, 3600));
     assert(!picco_news_stale(0, 1800000000LL, 3600));
     assert(!picco_news_stale(1800000000LL, 1800000000LL - 1800, 3600));

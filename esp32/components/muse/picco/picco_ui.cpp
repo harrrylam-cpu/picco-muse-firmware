@@ -23658,7 +23658,9 @@ static bool news_merge_into_archive(const char *body, bool prepend,
     /* Epoch is the Fresh-news preload stamp: a themed top-up
      * must not make a Trivia archive look like fresh news. */
     time_t now = time(nullptr);
-    if (!news_themed() && now > 1700000000)
+    /* Never stamp fresh over a purge-to-zero merge: the empty
+     * archive must look stale so the next open fetches. */
+    if (!news_themed() && total > 0 && now > 1700000000)
         s_news_archive_epoch = (int64_t)now;
     s_news_total = total;
     if (prepend) {
@@ -24266,6 +24268,11 @@ static void open_dash_news(bool force)
                                             s_news_read_hashes,
                                             s_news_read_count);
         news_set_page(first >= 0 ? first : 0);
+        /* Purge may have emptied the archive (Harry read it all):
+         * recompute so the fetch / offline-toast path below runs
+         * instead of the not-stale top-up that returns on empty. */
+        have_batch = picco_news_batch_ready(
+            s_news_archive && s_news_archive[0], was_themed);
     }
     if (!st.busy && force) {
         /* New: fresh batch prepends as the new #1.., cached
