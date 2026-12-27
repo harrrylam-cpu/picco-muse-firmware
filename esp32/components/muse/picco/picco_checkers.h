@@ -376,47 +376,61 @@ static inline int picco_checkers_pack(const picco_checkers_t *g,
 static inline int picco_checkers_unpack(picco_checkers_t *g,
                                         const uint8_t *buf, int len)
 {
-    if (len < 4 + 64 + 12 + 4 || memcmp(buf, "CHK1", 4)) return 0;
+    /* Two passes, no full picco_checkers_t local: open_checkers
+     * already holds the 2200 B save buffer on the UI stack, and a
+     * 2640 B tmp under it risks the 10 KB reduced fallback.
+     * Validate from buf first so *g stays untouched on failure,
+     * then fill *g in place. */
+    if (!buf || len < 4 + 64 + 12 + 4 || memcmp(buf, "CHK1", 4))
+        return 0;
     uint32_t sum;
     memcpy(&sum, buf + len - 4, 4);
     if (sum != picco_checkers_fnv(buf, len - 4)) return 0;
     const uint8_t *p = buf + 4;
-    picco_checkers_t t;
-    memset(&t, 0, sizeof(t));
-    memcpy(t.board, p, 64); p += 64;
-    t.side = (int8_t)*p++;
-    t.human = (int8_t)*p++;
-    t.difficulty = (int8_t)*p++;
-    t.chain_from = (int8_t)*p++;
-    t.quiet = (int16_t)(p[0] | (p[1] << 8)); p += 2;
-    t.hist_n = p[0] | (p[1] << 8); p += 2;
-    memcpy(&t.rng, p, 4); p += 4;
-    if ((t.side != 1 && t.side != -1) ||
-        (t.human != 1 && t.human != -1) ||
-        t.difficulty < 0 || t.difficulty > 2 ||
-        t.chain_from < -1 || t.chain_from > 63 ||
-        t.hist_n > PICCO_CHECKERS_HIST_MAX ||
-        len != 4 + 64 + 12 + t.hist_n * 8 + 4)
+    int side = (int8_t)p[64], human = (int8_t)p[65];
+    int difficulty = (int8_t)p[66], chain_from = (int8_t)p[67];
+    int hist_n = p[70] | (p[71] << 8);
+    if ((side != 1 && side != -1) ||
+        (human != 1 && human != -1) ||
+        difficulty < 0 || difficulty > 2 ||
+        chain_from < -1 || chain_from > 63 ||
+        hist_n > PICCO_CHECKERS_HIST_MAX ||
+        len != 4 + 64 + 12 + hist_n * 8 + 4)
         return 0;
-    for (int i = 0; i < 64; i++)
-        if (t.board[i] < -2 || t.board[i] > 2) return 0;
-    if (picco_checkers_count(&t, 1) > 12 ||
-        picco_checkers_count(&t, -1) > 12)
-        return 0;
-    for (int i = 0; i < t.hist_n; i++) {
-        picco_checkers_hist_t *h = &t.hist[i];
-        h->from = (int8_t)*p++;
-        h->to = (int8_t)*p++;
-        h->captured_sq = (int8_t)*p++;
-        h->captured_piece = (int8_t)*p++;
-        h->moved_piece = (int8_t)*p++;
-        h->prev_chain = (int8_t)*p++;
-        h->prev_side = (int8_t)*p++;
-        h->prev_quiet = (int16_t)*p++;
-        if (h->from < 0 || h->from > 63 || h->to < 0 || h->to > 63)
-            return 0;
+    int count_w = 0, count_b = 0;
+    for (int i = 0; i < 64; i++) {
+        int pc = (int8_t)p[i];
+        if (pc < -2 || pc > 2) return 0;
+        if (pc > 0) count_w++;
+        else if (pc < 0) count_b++;
     }
-    *g = t;
+    if (count_w > 12 || count_b > 12) return 0;
+    const uint8_t *hist = p + 76;
+    for (int i = 0; i < hist_n; i++) {
+        int from = (int8_t)hist[i * 8], to = (int8_t)hist[i * 8 + 1];
+        if (from < 0 || from > 63 || to < 0 || to > 63) return 0;
+    }
+    memset(g, 0, sizeof(*g));
+    memcpy(g->board, p, 64);
+    g->side = (int8_t)side;
+    g->human = (int8_t)human;
+    g->difficulty = (int8_t)difficulty;
+    g->chain_from = (int8_t)chain_from;
+    g->quiet = (int16_t)(p[68] | (p[69] << 8));
+    g->hist_n = hist_n;
+    memcpy(&g->rng, p + 72, 4);
+    for (int i = 0; i < hist_n; i++) {
+        const uint8_t *e = hist + i * 8;
+        picco_checkers_hist_t *h = &g->hist[i];
+        h->from = (int8_t)e[0];
+        h->to = (int8_t)e[1];
+        h->captured_sq = (int8_t)e[2];
+        h->captured_piece = (int8_t)e[3];
+        h->moved_piece = (int8_t)e[4];
+        h->prev_chain = (int8_t)e[5];
+        h->prev_side = (int8_t)e[6];
+        h->prev_quiet = (int16_t)e[7];
+    }
     return 1;
 }
 

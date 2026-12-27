@@ -285,7 +285,9 @@ int main(void)
     CHECK(picco_chess_undo(&g2));
     CHECK(g2.board[SQ(6, 0)] == PICCO_CHESS_N);
     save[10] ^= 0xFF;
+    picco_chess_t g2_before = g2;
     CHECK(!picco_chess_unpack(&g2, save, len));
+    CHECK(memcmp(&g2, &g2_before, sizeof(g2)) == 0); /* untouched */
     save[10] ^= 0xFF;
     CHECK(!picco_chess_unpack(&g2, save, len - 1));
     CHECK(!picco_chess_unpack(&g2, save, 4));

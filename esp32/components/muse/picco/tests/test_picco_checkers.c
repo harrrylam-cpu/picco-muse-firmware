@@ -220,7 +220,9 @@ int main(void)
     CHECK(memcmp(h.board, g.board, 64) == 0);
     CHECK(picco_checkers_undo(&h));
     buf[len / 2] ^= 0xFF;
+    picco_checkers_t h_before = h;
     CHECK(!picco_checkers_unpack(&h, buf, len));
+    CHECK(memcmp(&h, &h_before, sizeof(h)) == 0); /* untouched */
     CHECK(!picco_checkers_unpack(&h, buf, len - 1));
 
     if (fails) { printf("%d FAILURES\n", fails); return 1; }

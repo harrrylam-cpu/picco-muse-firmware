@@ -771,6 +771,11 @@ static inline int picco_chess_pack(const picco_chess_t *g, uint8_t *buf,
 static inline int picco_chess_unpack(picco_chess_t *g, const uint8_t *buf,
                                      int len)
 {
+    /* Two passes, no full picco_chess_t local: open_chess already
+     * holds the 1824 B save buffer on the UI stack, and a 3.2 KB
+     * tmp under it risks the 10 KB reduced fallback. Validate into
+     * a light head copy first so *g stays untouched on failure,
+     * then fill *g in place. */
     if (!buf || len < 53 || len > PICCO_CHESS_SAVE_MAX) return 0;
     if (memcmp(buf, "CHS1", 4) != 0) return 0;
     uint8_t sum = 0;
@@ -781,56 +786,62 @@ static inline int picco_chess_unpack(picco_chess_t *g, const uint8_t *buf,
     if (hist > PICCO_CHESS_SAVE_HIST || len != 52 + hist * 11 + 1)
         return 0;
     if (buf[4] > 2 || buf[8] > 2 || buf[9] > 2) return 0;
-    picco_chess_t tmp;
-    memset(&tmp, 0, sizeof(tmp));
-    tmp.side = (int8_t)(buf[4] - 1);
-    if (tmp.side != 1 && tmp.side != -1) return 0;
-    tmp.castle = buf[5] & 15;
-    tmp.ep = (int8_t)(buf[6] - 1);
-    if (tmp.ep < -1 || tmp.ep > 63) return 0;
-    tmp.halfmove = buf[7];
-    tmp.human = (int8_t)(buf[8] - 1);
-    if (tmp.human != 1 && tmp.human != -1) return 0;
-    tmp.difficulty = (int8_t)buf[9];
-    tmp.fullmove = buf[10] | (buf[11] << 8);
-    if (tmp.fullmove < 1 || tmp.fullmove > 10000) return 0;
-    memcpy(&tmp.start_hash, buf + 12, 4);
+    picco_chess_light_t light;
+    memset(&light, 0, sizeof(light));
+    picco_chess_t *tmp = (picco_chess_t *)&light;
+    tmp->side = (int8_t)(buf[4] - 1);
+    if (tmp->side != 1 && tmp->side != -1) return 0;
+    tmp->castle = buf[5] & 15;
+    tmp->ep = (int8_t)(buf[6] - 1);
+    if (tmp->ep < -1 || tmp->ep > 63) return 0;
+    tmp->halfmove = buf[7];
+    tmp->human = (int8_t)(buf[8] - 1);
+    if (tmp->human != 1 && tmp->human != -1) return 0;
+    tmp->difficulty = (int8_t)buf[9];
+    tmp->fullmove = buf[10] | (buf[11] << 8);
+    if (tmp->fullmove < 1 || tmp->fullmove > 10000) return 0;
+    memcpy(&tmp->start_hash, buf + 12, 4);
     int kings_w = 0, kings_b = 0;
     for (int i = 0; i < 64; i++) {
         int nib = (i & 1) ? (buf[16 + i / 2] >> 4)
                           : (buf[16 + i / 2] & 15);
-        int p = nib - 8;
-        if (p < -6 || p > 6) return 0;
-        if (picco_chess_abs(p) == PICCO_CHESS_P &&
+        int pc = nib - 8;
+        if (pc < -6 || pc > 6) return 0;
+        if (picco_chess_abs(pc) == PICCO_CHESS_P &&
             (picco_chess_rank(i) == 0 || picco_chess_rank(i) == 7))
             return 0;
-        if (p == PICCO_CHESS_K) kings_w++;
-        if (p == -PICCO_CHESS_K) kings_b++;
-        tmp.board[i] = (int8_t)p;
+        if (pc == PICCO_CHESS_K) kings_w++;
+        if (pc == -PICCO_CHESS_K) kings_b++;
+        tmp->board[i] = (int8_t)pc;
     }
     if (kings_w != 1 || kings_b != 1) return 0;
     /* Side not to move must not be in check (illegal position). */
-    if (picco_chess_in_check(&tmp, -tmp.side)) return 0;
-    int at = 52;
+    if (picco_chess_in_check(tmp, -tmp->side)) return 0;
     for (int i = 0; i < hist; i++) {
-        picco_chess_hist_t *h = &tmp.hist[i];
-        h->from = (int8_t)buf[at++];
-        h->to = (int8_t)buf[at++];
-        h->promo = (int8_t)buf[at++];
-        h->captured = (int8_t)(buf[at++] - 8);
-        h->castle = buf[at++] & 15;
-        h->ep = (int8_t)(buf[at++] - 1);
-        h->halfmove = buf[at++];
-        memcpy(&h->hash, buf + at, 4);
-        at += 4;
-        if (h->from < 0 || h->from > 63 || h->to < 0 || h->to > 63 ||
-            h->promo < 0 || h->promo > 5 || h->promo == 1 ||
-            h->captured < -6 || h->captured > 6 ||
-            h->ep < -1 || h->ep > 63)
+        const uint8_t *e = buf + 52 + i * 11;
+        int from = (int8_t)e[0], to = (int8_t)e[1];
+        int promo = (int8_t)e[2], captured = (int8_t)(e[3] - 8);
+        int ep = (int8_t)(e[5] - 1);
+        if (from < 0 || from > 63 || to < 0 || to > 63 ||
+            promo < 0 || promo > 5 || promo == 1 ||
+            captured < -6 || captured > 6 || ep < -1 || ep > 63)
             return 0;
     }
-    tmp.hist_n = hist;
-    *g = tmp;
+    memset(g, 0, sizeof(*g));
+    memcpy(g, &light, sizeof(light));
+    for (int i = 0; i < hist; i++) {
+        const uint8_t *e = buf + 52 + i * 11;
+        picco_chess_hist_t *h = &g->hist[i];
+        h->from = (int8_t)e[0];
+        h->to = (int8_t)e[1];
+        h->promo = (int8_t)e[2];
+        h->captured = (int8_t)(e[3] - 8);
+        h->castle = e[4] & 15;
+        h->ep = (int8_t)(e[5] - 1);
+        h->halfmove = e[6];
+        memcpy(&h->hash, e + 7, 4);
+    }
+    g->hist_n = hist;
     return 1;
 }
 
