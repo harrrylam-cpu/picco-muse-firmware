@@ -16944,15 +16944,20 @@ static void stocks_load_prices(void)
     s_stk_cache_exists = true;
     FILE *f = fopen(path, "rb");
     if (!f) return;   /* mtime unrecorded: the tick retries */
-    char buf[4096];   /* 50 quote lines */
-    size_t got = fread(buf, 1, sizeof(buf) - 1, f);
+    /* 50 quote lines, in transient PSRAM: as a local this was a
+     * 4 KB frame on the UI task, whose reduced-stack fallback is
+     * 10 KB — 40% of it before fread/VFS frames. Alloc failure
+     * keeps starter prices and the tick retries (mtime unrecorded). */
+    char *buf = (char *)heap_caps_malloc(
+        4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) { fclose(f); return; }
+    size_t got = fread(buf, 1, 4095, f);
     bool read_ok = !ferror(f);
     /* More data than the buffer (oversize, or the file grew
      * between stat and read): the tail line is clipped. */
-    bool clipped = read_ok && got == sizeof(buf) - 1 &&
-                   fgetc(f) != EOF;
+    bool clipped = read_ok && got == 4095 && fgetc(f) != EOF;
     fclose(f);
-    if (!read_ok || (got == 0 && st.st_size > 0)) return;
+    if (!read_ok || (got == 0 && st.st_size > 0)) { free(buf); return; }
     s_stk_cache_read = true;
     /* Recorded only after a good read: recording first meant one
      * failed open (SD hiccup) pinned starter prices until the
@@ -16967,6 +16972,7 @@ static void stocks_load_prices(void)
     buf[got] = '\0';
     picco_stocks_apply_cache(&s_stk_prices, buf,
                              (int64_t)time(nullptr));
+    free(buf);
 }
 
 static bool stocks_save(void)

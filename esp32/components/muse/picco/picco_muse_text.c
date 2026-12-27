@@ -1535,10 +1535,15 @@ static void append_seen_exclusion(char *prompt, size_t cap)
     if (sz <= 0) { fclose(f); return; }
     long want = sz > 2500 ? 2500 : sz;
     if (fseek(f, sz - want, SEEK_SET) != 0) { fclose(f); return; }
-    char tail[2501];
+    /* Transient PSRAM, not a local: 2.5 KB on the UI task, whose
+     * reduced-stack fallback is 10 KB. Alloc failure just skips
+     * the exclusion this turn, never a stack fallback. */
+    char *tail = heap_caps_malloc(2501, MALLOC_CAP_SPIRAM |
+                                        MALLOC_CAP_8BIT);
+    if (!tail) { fclose(f); return; }
     size_t rd = fread(tail, 1, (size_t)want, f);
     fclose(f);
-    if (rd > sizeof(tail) - 1) rd = sizeof(tail) - 1;
+    if (rd > 2500) rd = 2500;
     tail[rd] = '\0';
     const char *start = tail;
     if (sz > want) {   /* drop the partial first line */
@@ -1566,7 +1571,7 @@ static void append_seen_exclusion(char *prompt, size_t cap)
             }
         }
     }
-    if (!start[0]) return;
+    if (!start[0]) { free(tail); return; }
     size_t used = strlen(prompt);
     const char *hdr = "\nDo NOT repeat any of these seen headlines or "
                       "their stories:\n";
@@ -1576,7 +1581,7 @@ static void append_seen_exclusion(char *prompt, size_t cap)
      * shrink it): truncating the end excluded the oldest and
      * let dash repeat the batch Harry just read. */
     start += picco_news_seen_tail_offset(start, room);
-    if (!start[0]) return;
+    if (!start[0]) { free(tail); return; }
     /* Whole headlines/UTF-8 only: a byte-truncated tail sent invalid
      * UTF-8 to dash and half a headline excludes nothing. */
     size_t fit = picco_news_utf8_fit(start, room);
@@ -1587,6 +1592,7 @@ static void append_seen_exclusion(char *prompt, size_t cap)
         while (fit && start[fit - 1] != '\n') fit--;
     if (fit) snprintf(prompt + used, cap - used, "%s%.*s", hdr,
                       (int)fit, start);
+    free(tail);
 }
 
 esp_err_t picco_muse_fresh_news(void)
