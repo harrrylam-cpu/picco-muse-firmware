@@ -5293,13 +5293,19 @@ static void open_job_run(OpenJob *job)
     /* Suspect recorded BEFORE the risky open/decode, kept while
      * the reader is up; graceful failure clears it below. */
     suspect_mark(job->manga ? "manga" : "book", job->path);
+    const char *marked_id = job->path;   /* last suspect recorded */
     if (job->sibling_dir != 0) {
         /* Next/prev chapter: probe candidates in order, skipping
          * empty/damaged chapters; if none opens, restore the
-         * chapter Harry was reading (page included). */
+         * chapter Harry was reading (page included). Each probe
+         * is its own risky decode: re-mark per candidate, or a
+         * crash on candidate 2+ quarantines candidate 1 (already
+         * gracefully failed) and leaves the crasher retryable. */
         job->err = ESP_ERR_NOT_FOUND;
         for (int i = 0; i < job->cand_n; i++) {
             if (open_superseded(job)) break;
+            suspect_mark("manga", job->cands[i].path);
+            marked_id = job->cands[i].path;
             esp_err_t err = manga_open_and_decode(
                 job, job->cands[i].path, job->cands[i].is_dir,
                 job->sibling_dir < 0 ? 1000000 : -1);
@@ -5307,6 +5313,7 @@ static void open_job_run(OpenJob *job)
                 strlcpy(job->path, job->cands[i].path,
                         sizeof(job->path));
                 suspect_mark("manga", job->path);
+                marked_id = job->path;
                 const char *slash = strrchr(job->path, '/');
                 strlcpy(job->title, slash ? slash + 1 : job->path,
                         sizeof(job->title));
@@ -5319,7 +5326,12 @@ static void open_job_run(OpenJob *job)
         if (job->err != ESP_OK && !open_superseded(job) &&
             job->restore_path[0]) {
             /* Failed opens cleared the reader state: put the
-             * current chapter back so the page stays turnable. */
+             * current chapter back so the page stays turnable.
+             * The restore decode is risky too, and a restored
+             * chapter stays up: its suspect must be the restore
+             * path, not the failed target. */
+            suspect_mark("manga", job->restore_path);
+            marked_id = job->restore_path;
             job->restored = manga_open_and_decode(
                 job, job->restore_path, !job->restore_cbz,
                 job->restore_page) == ESP_OK;
@@ -5341,7 +5353,7 @@ static void open_job_run(OpenJob *job)
         }
     }
     if (job->err != ESP_OK && !job->restored)
-        suspect_clear_id(job->manga ? "manga" : "book", job->path);
+        suspect_clear_id(job->manga ? "manga" : "book", marked_id);
     /* Success keeps the suspect while the reader is up: a crash
      * on a later page quarantines this chapter/book. Clean exit
      * or sleep clears it (enter_page / begin_sleep). */
