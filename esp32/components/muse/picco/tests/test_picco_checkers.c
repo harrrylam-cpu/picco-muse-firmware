@@ -173,6 +173,38 @@ int main(void)
         CHECK(m.from == SQ(5, 5) && m.to == SQ(3, 3));
     }
 
+    /* Light head copy: search/ai restore head + live history exactly
+     * (entries past hist_n are dead and may be overwritten). */
+    CHECK(sizeof(picco_checkers_head_t) < sizeof(picco_checkers_t) / 8);
+    picco_checkers_init(&g, 1, 2);
+    CHECK(picco_checkers_apply(&g, SQ(1, 2), SQ(2, 3)));
+    CHECK(picco_checkers_apply(&g, SQ(6, 5), SQ(5, 4)));
+    {
+        picco_checkers_t before = g;
+        picco_checkers_move_t m;
+        CHECK(picco_checkers_ai_move(&g, &m));
+        CHECK(memcmp(g.board, before.board, 64) == 0);
+        CHECK(g.side == before.side && g.chain_from == before.chain_from);
+        CHECK(g.quiet == before.quiet && g.hist_n == before.hist_n);
+        CHECK(memcmp(g.hist, before.hist,
+                     sizeof(g.hist[0]) * (size_t)g.hist_n) == 0);
+        /* Undo still works on the untouched live history. */
+        CHECK(picco_checkers_undo(&g));
+        CHECK(g.side == -1);
+    }
+    /* Hist-full: apply cannot append; ai still restores exactly. */
+    picco_checkers_init(&g, 1, 2);
+    g.hist_n = PICCO_CHECKERS_HIST_MAX;
+    memset(g.hist, 0x5A, sizeof(g.hist));
+    {
+        picco_checkers_t before = g;
+        picco_checkers_move_t m;
+        CHECK(picco_checkers_ai_move(&g, &m));
+        CHECK(memcmp(g.board, before.board, 64) == 0);
+        CHECK(g.hist_n == PICCO_CHECKERS_HIST_MAX);
+        CHECK(memcmp(g.hist, before.hist, sizeof(g.hist)) == 0);
+    }
+
     /* Pack/unpack round-trip incl. chain + history; corruption fails. */
     picco_checkers_init(&g, -1, 2);
     CHECK(picco_checkers_apply(&g, SQ(1, 2), SQ(2, 3)));

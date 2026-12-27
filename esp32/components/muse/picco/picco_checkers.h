@@ -227,6 +227,45 @@ static inline int picco_checkers_eval(const picco_checkers_t *g)
     return score;
 }
 
+/* Light head copy for search: everything before hist[] (80 B vs the
+ * full 2640 B state). apply() only appends hist[hist_n++] and head
+ * fields, and search/ai never read hist, so restoring the head
+ * (hist_n included) makes appended entries dead. Full copies per
+ * search level (~6 x 2640 B) overflowed the UI-task stack. */
+typedef struct {
+    int8_t board[64];
+    int8_t side, human, difficulty, chain_from;
+    int16_t quiet;
+    uint32_t rng;
+    int hist_n;
+} picco_checkers_head_t;
+
+static inline void picco_checkers_head_save(const picco_checkers_t *g,
+                                            picco_checkers_head_t *h)
+{
+    memcpy(h->board, g->board, 64);
+    h->side = g->side;
+    h->human = g->human;
+    h->difficulty = g->difficulty;
+    h->chain_from = g->chain_from;
+    h->quiet = g->quiet;
+    h->rng = g->rng;
+    h->hist_n = g->hist_n;
+}
+
+static inline void picco_checkers_head_restore(picco_checkers_t *g,
+                                               const picco_checkers_head_t *h)
+{
+    memcpy(g->board, h->board, 64);
+    g->side = h->side;
+    g->human = h->human;
+    g->difficulty = h->difficulty;
+    g->chain_from = h->chain_from;
+    g->quiet = h->quiet;
+    g->rng = h->rng;
+    g->hist_n = h->hist_n;
+}
+
 static inline int picco_checkers_search(picco_checkers_t *g, int depth,
                                         int alpha, int beta, int *nodes)
 {
@@ -238,7 +277,8 @@ static inline int picco_checkers_search(picco_checkers_t *g, int depth,
     if (!depth) return picco_checkers_eval(g) * g->side;
     int best = -200000;
     for (int i = 0; i < n; i++) {
-        picco_checkers_t save = *g;
+        picco_checkers_head_t save;
+        picco_checkers_head_save(g, &save);
         picco_checkers_apply(g, mv[i].from, mv[i].to);
         /* Negamax only flips when the turn actually passed; a chain
          * keeps the same side, so its score keeps its sign. */
@@ -247,7 +287,7 @@ static inline int picco_checkers_search(picco_checkers_t *g, int depth,
                                              nodes)
                      : -picco_checkers_search(g, depth - 1, -beta, -alpha,
                                               nodes);
-        *g = save;
+        picco_checkers_head_restore(g, &save);
         if (sc > best) best = sc;
         if (best > alpha) alpha = best;
         if (alpha >= beta) break;
@@ -275,14 +315,15 @@ static inline int picco_checkers_ai_move(picco_checkers_t *g,
     int d = g->difficulty < 0 ? 0 : g->difficulty > 2 ? 2 : g->difficulty;
     int best = -200000, best_i = 0, nodes = 0;
     for (int i = 0; i < n; i++) {
-        picco_checkers_t save = *g;
+        picco_checkers_head_t save;
+        picco_checkers_head_save(g, &save);
         picco_checkers_apply(g, mv[i].from, mv[i].to);
         int sc = g->side == save.side
                      ? picco_checkers_search(g, DEPTH[d] - 1, -200000,
                                              200000, &nodes)
                      : -picco_checkers_search(g, DEPTH[d] - 1, -200000,
                                               200000, &nodes);
-        *g = save;
+        picco_checkers_head_restore(g, &save);
         sc += (int)(picco_checkers_rand(g) %
                     (uint32_t)(2 * JITTER[d] + 1)) - JITTER[d];
         if (sc > best) { best = sc; best_i = i; }
