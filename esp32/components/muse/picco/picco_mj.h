@@ -1206,6 +1206,9 @@ static inline int picco_mj_pack(const picco_mj_t *g, uint8_t *buf, int cap)
     return o;
 }
 
+/* Two-pass: validate from buf offsets first (*g untouched on any
+ * failure), then fill *g in place. No full-size picco_mj_t tmp on
+ * the caller's stack (open_mj runs on the UI task). */
 static inline int picco_mj_unpack(picco_mj_t *g, const uint8_t *buf,
                                   int len)
 {
@@ -1216,95 +1219,101 @@ static inline int picco_mj_unpack(picco_mj_t *g, const uint8_t *buf,
     uint32_t stored;
     memcpy(&stored, buf + len - 4, 4);
     if (h != stored) return 0;
-    picco_mj_t t;
-    memset(&t, 0, sizeof(t));
-    int o = 1;
-    t.turn = buf[o++]; t.phase = buf[o++]; t.dealer = buf[o++];
-    t.round_wind = buf[o++]; t.round_no = buf[o++];
-    t.last_tile = (int)buf[o++] - 1;
-    t.last_from = (int)buf[o++] - 1;
-    t.waiting_human = buf[o++]; t.human_declined = buf[o++];
-    t.draw_from_back = buf[o++]; t.kong_repl = buf[o++];
-    t.last_drawn = (int)buf[o++] - 1;
-    t.winner = (int)buf[o++] - 1;
-    t.win_fan = buf[o++]; t.win_self = buf[o++];
-    t.win_tile = (int)buf[o++] - 1;
-    t.wall_lo = buf[o++]; t.wall_hi = buf[o++];
-    if (t.turn > 3 || t.phase > 3 || t.dealer > 3 || t.round_wind > 3 ||
-        t.round_no < 1 || t.last_tile < -1 || t.last_tile > 33 ||
-        t.last_from < -1 || t.last_from > 3 || t.winner < -1 ||
-        t.winner > 3 || t.win_fan > 13 || t.wall_lo > 144 ||
-        t.wall_hi > 143)
+    /* Header scalars at fixed offsets (see pack). */
+    int turn = buf[1], phase = buf[2], dealer = buf[3];
+    int round_wind = buf[4], round_no = buf[5];
+    int last_tile = (int)buf[6] - 1, last_from = (int)buf[7] - 1;
+    int winner = (int)buf[13] - 1, win_fan = buf[14];
+    int wall_lo = buf[17], wall_hi = buf[18];
+    if (turn > 3 || phase > 3 || dealer > 3 || round_wind > 3 ||
+        round_no < 1 || last_tile < -1 || last_tile > 33 ||
+        last_from < -1 || last_from > 3 || winner < -1 ||
+        winner > 3 || win_fan > 13 || wall_lo > 144 ||
+        wall_hi > 143)
         return 0;
+    /* Player block p at 19 + p*71: score, payment, rounds_won, n,
+     * meld_n, bonus_n, disc_n, hand[14], melds[4]x2, bonus[8],
+     * disc[32]. Wall at 303, rng at 447. */
     int cnt[42] = {0};
     for (int p = 0; p < 4; p++) {
-        int16_t sc, pay;
-        memcpy(&sc, buf + o, 2); o += 2;
-        memcpy(&pay, buf + o, 2); o += 2;
-        t.score[p] = sc;
-        t.last_payment[p] = pay;
-        t.rounds_won[p] = buf[o++];
-        t.n[p] = buf[o++];
-        t.meld_n[p] = buf[o++];
-        t.bonus_n[p] = buf[o++];
-        t.disc_n[p] = buf[o++];
-        if (t.n[p] > 14 || t.meld_n[p] > 4 || t.bonus_n[p] > 8 ||
-            t.disc_n[p] > 32)
+        int b = 19 + p * 71;
+        int n = buf[b + 5], meld_n = buf[b + 6];
+        int bonus_n = buf[b + 7], disc_n = buf[b + 8];
+        if (n > 14 || meld_n > 4 || bonus_n > 8 || disc_n > 32)
             return 0;
-        for (int i = 0; i < 14; i++) {
-            int c = buf[o++];
-            if (i < t.n[p]) {
-                if (c > 33) return 0;
-                t.hand[p][i] = c;
-                cnt[c]++;
+        for (int i = 0; i < n; i++) {
+            int c = buf[b + 9 + i];
+            if (c > 33) return 0;
+            cnt[c]++;
+        }
+        for (int m = 0; m < meld_n; m++) {
+            int type = buf[b + 23 + 2 * m];
+            int tile = buf[b + 24 + 2 * m];
+            if (type < 1 || type > 4 || tile > 33) return 0;
+            if (type == PICCO_MJ_MELD_CHOW) {
+                if (tile >= 27 || tile % 9 > 6) return 0;
+                cnt[tile]++; cnt[tile + 1]++; cnt[tile + 2]++;
+            } else if (type == PICCO_MJ_MELD_PONG) {
+                cnt[tile] += 3;
+            } else {
+                cnt[tile] += 4;
             }
         }
-        for (int m = 0; m < 4; m++) {
-            t.meld_type[p][m] = buf[o++];
-            t.meld_tile[p][m] = buf[o++];
-            if (m < t.meld_n[p]) {
-                int type = t.meld_type[p][m];
-                int tile = t.meld_tile[p][m];
-                if (type < 1 || type > 4 || tile > 33) return 0;
-                if (type == PICCO_MJ_MELD_CHOW) {
-                    if (tile >= 27 || tile % 9 > 6) return 0;
-                    cnt[tile]++; cnt[tile + 1]++; cnt[tile + 2]++;
-                } else if (type == PICCO_MJ_MELD_PONG) {
-                    cnt[tile] += 3;
-                } else {
-                    cnt[tile] += 4;
-                }
-            }
+        for (int i = 0; i < bonus_n; i++) {
+            int c = buf[b + 31 + i];
+            if (c < 34 || c > 41) return 0;
+            cnt[c]++;
         }
-        for (int i = 0; i < 8; i++) {
-            int c = buf[o++];
-            if (i < t.bonus_n[p]) {
-                if (c < 34 || c > 41) return 0;
-                t.bonus[p][i] = c;
-                cnt[c]++;
-            }
-        }
-        for (int i = 0; i < 32; i++) {
-            int c = buf[o++];
-            if (i < t.disc_n[p]) {
-                if (c > 33) return 0;
-                t.disc[p][i] = c;
-                cnt[c]++;
-            }
+        for (int i = 0; i < disc_n; i++) {
+            int c = buf[b + 39 + i];
+            if (c > 33) return 0;
+            cnt[c]++;
         }
     }
     for (int i = 0; i < 144; i++) {
-        int c = buf[o++];
+        int c = buf[303 + i];
         if (c > 41) return 0;
-        t.wall[i] = c;
-        if (i >= t.wall_lo && i <= t.wall_hi) cnt[c]++;
+        if (i >= wall_lo && i <= wall_hi) cnt[c]++;
     }
-    memcpy(&t.rng, buf + o, 4); o += 4;
     for (int k = 0; k < 34; k++) if (cnt[k] > 4) return 0;
     for (int k = 34; k < 42; k++) if (cnt[k] > 1) return 0;
-    if (t.phase == PICCO_MJ_PH_OVER && t.winner >= 0 && t.win_fan < 1)
+    if (phase == PICCO_MJ_PH_OVER && winner >= 0 && win_fan < 1)
         return 0;
-    *g = t;
+    /* Valid: fill *g in place (no failure paths past here). */
+    memset(g, 0, sizeof(*g));
+    g->turn = turn; g->phase = phase; g->dealer = dealer;
+    g->round_wind = round_wind; g->round_no = round_no;
+    g->last_tile = last_tile; g->last_from = last_from;
+    g->waiting_human = buf[8]; g->human_declined = buf[9];
+    g->draw_from_back = buf[10]; g->kong_repl = buf[11];
+    g->last_drawn = (int)buf[12] - 1;
+    g->winner = winner; g->win_fan = win_fan;
+    g->win_self = buf[15]; g->win_tile = (int)buf[16] - 1;
+    g->wall_lo = wall_lo; g->wall_hi = wall_hi;
+    for (int p = 0; p < 4; p++) {
+        int b = 19 + p * 71;
+        int16_t sc, pay;
+        memcpy(&sc, buf + b, 2);
+        memcpy(&pay, buf + b + 2, 2);
+        g->score[p] = sc;
+        g->last_payment[p] = pay;
+        g->rounds_won[p] = buf[b + 4];
+        g->n[p] = buf[b + 5];
+        g->meld_n[p] = buf[b + 6];
+        g->bonus_n[p] = buf[b + 7];
+        g->disc_n[p] = buf[b + 8];
+        for (int i = 0; i < g->n[p]; i++) g->hand[p][i] = buf[b + 9 + i];
+        for (int m = 0; m < 4; m++) {
+            g->meld_type[p][m] = buf[b + 23 + 2 * m];
+            g->meld_tile[p][m] = buf[b + 24 + 2 * m];
+        }
+        for (int i = 0; i < g->bonus_n[p]; i++)
+            g->bonus[p][i] = buf[b + 31 + i];
+        for (int i = 0; i < g->disc_n[p]; i++)
+            g->disc[p][i] = buf[b + 39 + i];
+    }
+    for (int i = 0; i < 144; i++) g->wall[i] = buf[303 + i];
+    memcpy(&g->rng, buf + 447, 4);
     return 1;
 }
 

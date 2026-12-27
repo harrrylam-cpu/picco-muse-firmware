@@ -319,10 +319,24 @@ int main(void)
                        (size_t)g.n[p] * sizeof(int)) != 0)
                 hands_same = 0;
         CHECK(hands_same, "roundtrip hands");
+        picco_mj_t keep = back;
         buf[len / 2] ^= 0xFF;
         CHECK(picco_mj_unpack(&back, buf, len) == 0, "corrupt rejected");
+        CHECK(memcmp(&back, &keep, sizeof(back)) == 0,
+              "corrupt unpack leaves game untouched");
         CHECK(picco_mj_unpack(&back, buf, len - 3) == 0,
               "truncated rejected");
+        /* Checksum-valid but out-of-range field: still rejected,
+         * destination still untouched (validate-then-fill). */
+        buf[len / 2] ^= 0xFF;
+        buf[1] = 9;                       /* turn > 3 */
+        uint32_t h = 2166136261u;
+        for (int i = 0; i < len - 4; i++) { h ^= buf[i]; h *= 16777619u; }
+        memcpy(buf + len - 4, &h, 4);
+        CHECK(picco_mj_unpack(&back, buf, len) == 0,
+              "out-of-range rejected");
+        CHECK(memcmp(&back, &keep, sizeof(back)) == 0,
+              "out-of-range unpack leaves game untouched");
     }
 
     if (fails == 0) printf("all mahjong tests passed\n");

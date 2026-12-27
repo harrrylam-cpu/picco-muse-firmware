@@ -37638,10 +37638,12 @@ static void open_mj(void)
             nvs_close(h);
             if (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) {
                 s_mj_no_save = false;
-                picco_mj_t saved;
+                /* Unpack straight into s_mj (only when not started;
+                 * a corrupt save leaves it untouched and the
+                 * new_match below re-inits anyway) — no full-size
+                 * game tmp nested on the UI stack. */
                 if (e == ESP_OK && !s_mj_started &&
-                    picco_mj_unpack(&saved, buf, (int)len)) {
-                    s_mj = saved;
+                    picco_mj_unpack(&s_mj, buf, (int)len)) {
                     s_mj_started = true;
                 }
             } else {
