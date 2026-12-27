@@ -769,23 +769,21 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
         remove(part_path);
         return false;
     }
-    /* Swap via .bak: removing the old copy before rename would lose a
-     * complete file if the rename then failed on an SD error. */
+    /* Shared swap: never deletes a .bak that is the only copy
+     * left (crash mid-swap parked the synced book/manga there,
+     * canonical missing) before the new copy lands — the old
+     * sequence removed that .bak first, so a failed rename
+     * after it lost the file whole. */
     char bak_path[264];
-    snprintf(bak_path, sizeof(bak_path), "%s.bak", local_path);
-    remove(bak_path);
-    struct stat lst;
-    bool had_old = rename(local_path, bak_path) == 0;
-    if (!had_old && stat(local_path, &lst) == 0) {
-        remove(part_path);   /* old copy exists but could not be set aside */
-        return false;
-    }
-    if (rename(part_path, local_path) != 0) {
-        if (had_old) rename(bak_path, local_path);
+    if (snprintf(bak_path, sizeof(bak_path), "%s.bak", local_path) >=
+        (int)sizeof(bak_path)) {
         remove(part_path);
         return false;
     }
-    if (had_old) remove(bak_path);
+    if (!picco_store_swap_in(part_path, local_path, bak_path)) {
+        remove(part_path);
+        return false;
+    }
     return true;
 }
 
