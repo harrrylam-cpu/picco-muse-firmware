@@ -65,6 +65,7 @@ typedef struct {
     esp_ota_handle_t h;
     const void *data;
     size_t len;
+    size_t image_size;   /* op 0: exact manifest size to bulk-erase for */
     esp_app_desc_t desc;   /* op 6 result */
     int op;   /* 0 begin, 1 write, 2 end, 3 abort, 4 set boot, 5 bless running,
                * 6 describe part */
@@ -74,7 +75,19 @@ static void ota_call_cb(void *arg)
 {
     ota_call_t *c = (ota_call_t *)arg;
     switch (c->op) {
-    case 0: c->err = esp_ota_begin(c->part, OTA_WITH_SEQUENTIAL_WRITES, &c->h); break;
+    case 0:
+        /* Sized begin: IDF bulk-erases (64 KB blocks) only the range
+         * the validated image needs, instead of 4 KB sector erases
+         * interleaved with the download. Fail closed on a zero or
+         * oversize image_size: 0 would erase the whole partition.
+         * c->part is the next-update slot, already checked != the
+         * running partition by the caller, and IDF itself refuses
+         * the running partition (ESP_ERR_OTA_PARTITION_CONFLICT). */
+        c->err = (!c->part || c->image_size == 0 ||
+                  c->image_size > c->part->size)
+                     ? ESP_ERR_INVALID_SIZE
+                     : esp_ota_begin(c->part, c->image_size, &c->h);
+        break;
     case 1: c->err = esp_ota_write(c->h, c->data, c->len); break;
     case 2: c->err = esp_ota_end(c->h); break;
     case 3: c->err = esp_ota_abort(c->h); break;
@@ -823,6 +836,15 @@ static esp_err_t do_install_target(bool quiet)
      * brand-new image, while pinning to the old prev version. */
     s_st.prev_available = false;
     s_st.prev_version[0] = '\0';
+    /* Erase after the HTTP open + hash setup, as before: a failed
+     * open leaves the previous slot (and Revert) intact. The bulk
+     * erase idles the connection for its duration; if the server
+     * drops it meanwhile, the read loop ends short, the install
+     * aborts below, and the running slot + otadata stay untouched
+     * (the switch is op 4, only after SHA + descriptor checks) —
+     * a safe retry on the next check, never a brick. */
+    oc.image_size = s_size;   /* validated: nonzero, <= slot size */
+    int64_t t_erase_us = esp_timer_get_time();
     if (ota_op(&oc, 0) != ESP_OK) {
         psa_hash_abort(&sha);
         esp_http_client_cleanup(c);
@@ -830,7 +852,10 @@ static esp_err_t do_install_target(bool quiet)
         set_status("Couldn't prepare the spare slot");
         return ESP_FAIL;
     }
-    int64_t dl_deadline_us = esp_timer_get_time() + 480000000LL;   /* 8 min */
+    int64_t t_dl_us = esp_timer_get_time();
+    ESP_LOGI(TAG, "ota erase %u B in %lld ms",
+             (unsigned)s_size, (t_dl_us - t_erase_us) / 1000);
+    int64_t dl_deadline_us = t_dl_us + 480000000LL;   /* 8 min */
     size_t total = 0;
     esp_err_t err = ESP_OK;
     int n;
@@ -863,6 +888,9 @@ static esp_err_t do_install_target(bool quiet)
     }
     esp_http_client_cleanup(c);
     free(buf);
+    ESP_LOGI(TAG, "ota download+write %u B in %lld ms (err %d)",
+             (unsigned)total, (esp_timer_get_time() - t_dl_us) / 1000,
+             (int)err);
     if (err == ESP_OK && total != s_size) err = ESP_ERR_INVALID_SIZE;
 
     uint8_t digest[32] = {0};
