@@ -325,6 +325,23 @@ int main(void)
         assert(n == 3 && added == 2 && dropped == 2);
         assert(strstr(out, "Oldest cached headline") == out);
         assert(strstr(out, "Newest story headline") != NULL);
+        /* Scratch variant (device PSRAM path): identical result,
+         * NULL scratch fails closed with zeroed counters. */
+        {
+            static picco_news_roll_scratch_t scratch;
+            static char out2[sizeof(out)];
+            int d2 = -1, a2 = -1;
+            int n2 = picco_news_merge_roll_append_scratch(
+                out2, sizeof(out2), cached, fresh, 3, &d2, &a2,
+                &scratch);
+            assert(n2 == n && d2 == dropped && a2 == added);
+            assert(strcmp(out2, out) == 0);
+            d2 = a2 = -1;
+            assert(picco_news_merge_roll_append_scratch(
+                       out2, sizeof(out2), cached, fresh, 3, &d2, &a2,
+                       NULL) == 0);
+            assert(d2 == 0 && a2 == 0);
+        }
         /* Repeat of a front article at cap refreshes, not vanishes. */
         n = picco_news_merge_roll_append(out, sizeof(out),
             "Alpha story headline\n- old\n\n"

@@ -23487,10 +23487,21 @@ static bool news_merge_into_archive(const char *body, bool prepend,
         total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, src,
                                  s_news_archive,
                                  PICCO_NEWS_MAX_ARTICLES, &first_included);
-    else if (news_archive_count() >= PICCO_NEWS_MAX_ARTICLES)
-        total = picco_news_merge_roll_append(
-            tmp, NEWS_ARCHIVE_MAX, s_news_archive, src,
-            PICCO_NEWS_MAX_ARTICLES, &dropped, &added);
+    else if (news_archive_count() >= PICCO_NEWS_MAX_ARTICLES) {
+        /* Roll bookkeeping is ~6.2 KB: PSRAM scratch, never UI
+         * stack. Alloc failure leaves total 0, caller keeps the
+         * cached archive untouched. */
+        picco_news_roll_scratch_t *scratch =
+            (picco_news_roll_scratch_t *)heap_caps_malloc(
+                sizeof(picco_news_roll_scratch_t),
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (scratch) {
+            total = picco_news_merge_roll_append_scratch(
+                tmp, NEWS_ARCHIVE_MAX, s_news_archive, src,
+                PICCO_NEWS_MAX_ARTICLES, &dropped, &added, scratch);
+            free(scratch);
+        }
+    }
     else
         total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, s_news_archive,
                                  src, PICCO_NEWS_MAX_ARTICLES, NULL);

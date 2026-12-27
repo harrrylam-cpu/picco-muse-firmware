@@ -1291,13 +1291,31 @@ static inline int picco_news_merge(char *out, size_t cap,
  * front articles to stay at max_articles / cap bytes.
  * *dropped_front lets the UI shift the page back by the same
  * count so the article on screen does not change. */
-static inline int picco_news_merge_roll_append(
+/* Transient bookkeeping for roll-append (~6.2 KB). Caller
+ * allocates it off the UI task stack (PSRAM on device); keeping
+ * these [200] arrays as locals made a 6336 B frame under hub
+ * frames on a 16 KB (10 KB reduced fallback) UI stack. */
+typedef struct {
+    uint32_t old_hash[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t old_len[PICCO_NEWS_MAX_ARTICLES];
+    uint8_t old_join[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t old_pos[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t cand_hash[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t cand_len[PICCO_NEWS_MAX_ARTICLES];
+    uint8_t cand_join[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t new_len[PICCO_NEWS_MAX_ARTICLES];
+    uint8_t new_join[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t done[PICCO_NEWS_MAX_ARTICLES];
+} picco_news_roll_scratch_t;
+
+static inline int picco_news_merge_roll_append_scratch(
     char *out, size_t cap, const char *old_text, const char *new_text,
-    int max_articles, int *dropped_front, int *new_included)
+    int max_articles, int *dropped_front, int *new_included,
+    picco_news_roll_scratch_t *scratch)
 {
     if (dropped_front) *dropped_front = 0;
     if (new_included) *new_included = 0;
-    if (!out || cap < 2 || max_articles <= 0) return 0;
+    if (!out || cap < 2 || max_articles <= 0 || !scratch) return 0;
     out[0] = '\0';
     if (max_articles > PICCO_NEWS_MAX_ARTICLES)
         max_articles = PICCO_NEWS_MAX_ARTICLES;
@@ -1308,10 +1326,10 @@ static inline int picco_news_merge_roll_append(
      * copy wins; old_pos records its raw index so the write phase
      * emits that copy, not an earlier repeat of a kept headline
      * whose first copy already fell out of the window. */
-    uint32_t old_hash[PICCO_NEWS_MAX_ARTICLES];
-    uint32_t old_len[PICCO_NEWS_MAX_ARTICLES];
-    uint8_t old_join[PICCO_NEWS_MAX_ARTICLES]; /* joiner len 2 or 6 */
-    uint32_t old_pos[PICCO_NEWS_MAX_ARTICLES];
+    uint32_t *old_hash = scratch->old_hash;
+    uint32_t *old_len = scratch->old_len;
+    uint8_t *old_join = scratch->old_join; /* joiner len 2 or 6 */
+    uint32_t *old_pos = scratch->old_pos;
     int no = 0, old_total = 0;
     if (old_text) {
         const char *cur = old_text;
@@ -1349,9 +1367,9 @@ static inline int picco_news_merge_roll_append(
      * repeat of a front article about to drop was deduped away
      * and the old copy dropped -- article lost entirely. Iterate
      * keep_old/nk (incl. byte cap) to a fixed point. */
-    uint32_t cand_hash[PICCO_NEWS_MAX_ARTICLES];
-    uint32_t cand_len[PICCO_NEWS_MAX_ARTICLES];
-    uint8_t cand_join[PICCO_NEWS_MAX_ARTICLES]; /* joiner len 2 or 6 */
+    uint32_t *cand_hash = scratch->cand_hash;
+    uint32_t *cand_len = scratch->cand_len;
+    uint8_t *cand_join = scratch->cand_join; /* joiner len 2 or 6 */
     int nc = 0;
     if (new_text) {
         const char *cur = new_text;
@@ -1368,8 +1386,8 @@ static inline int picco_news_merge_roll_append(
             nc++;
         }
     }
-    uint32_t new_len[PICCO_NEWS_MAX_ARTICLES];
-    uint8_t new_join[PICCO_NEWS_MAX_ARTICLES]; /* joiner len 2 or 6 */
+    uint32_t *new_len = scratch->new_len;
+    uint8_t *new_join = scratch->new_join; /* joiner len 2 or 6 */
     int nk = 0;
     int keep_old = no < max_articles ? no : max_articles;
     for (;;) {
@@ -1435,7 +1453,7 @@ static inline int picco_news_merge_roll_append(
     }
     int wrote_new = 0;
     if (new_text) {
-        uint32_t done[PICCO_NEWS_MAX_ARTICLES];
+        uint32_t *done = scratch->done;
         int ndone = 0;
         const char *cur = new_text;
         picco_news_span_t span;
@@ -1459,6 +1477,19 @@ static inline int picco_news_merge_roll_append(
                              ? old_total - wrote_old : 0;
     if (new_included) *new_included = wrote_new;
     return wrote_old + wrote_new;
+}
+
+/* Host-test convenience wrapper. Device code must call the
+ * _scratch variant with PSRAM scratch, never this: the scratch
+ * struct here is ~6.2 KB of caller stack. */
+static inline int picco_news_merge_roll_append(
+    char *out, size_t cap, const char *old_text, const char *new_text,
+    int max_articles, int *dropped_front, int *new_included)
+{
+    picco_news_roll_scratch_t scratch;
+    return picco_news_merge_roll_append_scratch(
+        out, cap, old_text, new_text, max_articles, dropped_front,
+        new_included, &scratch);
 }
 
 
