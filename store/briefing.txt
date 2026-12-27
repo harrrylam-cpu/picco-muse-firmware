@@ -1,5 +1,5 @@
 dash briefing - Sat Dec 26, 2026,
-7:08 p.m. MST
+7:23 p.m. MST
 
 Hey Harry - dash here, Boxing Day
 update: Israel believes its strike
@@ -11,10 +11,12 @@ B.C. crews had restored power to
 about 7,000 windstorm customers by
 2 p.m.; Richmond's coastal flooding
 warning runs to Monday.
-Locally: a Surrey Christmas Day
-homicide suspect is in custody, and
-Vancouver dealmaker Nelson
-Skalbania has died at 88.
+Locally: parcel carrier UniUni has
+apparently stopped Canada deliveries,
+a Surrey Christmas Day homicide
+suspect is in custody, and Vancouver
+dealmaker Nelson Skalbania died
+at 88.
 
 - RICHMOND WEATHER: Environment
   Canada's yellow coastal flooding
@@ -41,15 +43,17 @@ Skalbania has died at 88.
   first pro contract, died at home
   Dec. 24 at 88, his family said
   Saturday (CBC, Global News).
-  Vancouver police dog Kolt is
-  recovering after emergency surgery
-  for glass wounds in a Christmas
-  West End break-in search; suspect
-  still outstanding (Vancouver
-  Police). Richmond's 24-hour No. 9
-  Restaurant at Lansdowne, open since
-  1997, closes early Dec. 28
-  (Canadian Press).
+  Police dog Kolt is recovering after
+  surgery for glass wounds in a
+  Christmas West End break-in search
+  (Vancouver Police).
+  Vancouver-based UniUni apparently
+  ended Canada last-mile deliveries
+  Dec. 23, a week after exiting the
+  U.S.; it is in receivership over an
+  unpaid RBC loan, with no closure
+  announcement yet - parcels may be
+  stranded (FreightWaves).
 
 - B.C.: The windstorm cut power to
   about 15,000 BC Hydro customers on
@@ -64,8 +68,6 @@ Skalbania has died at 88.
   Port Hardy-Prince Rupert sailing is
   delayed a day to Dec. 27 (BC
   Ferries, Canadian Press).
-  Squamish's king-tide emergency runs
-  to Dec. 29 (District of Squamish).
 
 - CANADA: Rogers says a third party
   accessed an internal system serving
@@ -114,11 +116,10 @@ Skalbania has died at 88.
   al-Awiwi, whose death Hamas
   confirmed (AFP, AP).
 
-- TECH: Canada's Cohere completed its
-  merger with Germany's Aleph Alpha
-  Dec. 23, one company, dual Toronto-
-  Berlin headquarters, over 1,000
-  staff (Cohere, Canadian Press). Apple
+- TECH: Canada's Cohere merged with
+  Germany's Aleph Alpha Dec. 23, dual
+  Toronto-Berlin HQs, 1,000+ staff
+  (Cohere, Canadian Press). Apple
   iOS 27.3.1 fixes a possibly
   exploited zero-day - update (Apple).
 
