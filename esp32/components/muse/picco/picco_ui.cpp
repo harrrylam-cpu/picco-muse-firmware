@@ -4585,6 +4585,9 @@ static int s_manga_cache_page[2] = {-1, -1};
 static volatile int s_manga_gen = 0;
 static int s_manga_cache_gen[2] = {-1, -1};
 static volatile bool s_manga_prefetch_busy = false;
+/* Worker tasks (prefetch chain, async open) must not free cover
+ * thumbs cross-task: they set this, hub_tick clears on UI task. */
+static volatile bool s_clear_thumbs_pending = false;
 /* Slot ownership: the prefetch task decodes INTO a slot while the UI
  * may memcpy the other one out. The old all-or-nothing busy flag
  * meant a quick turn never used the cache at all -- it waited for
@@ -4735,7 +4738,8 @@ static void zoom_apply_series(const char *chapter_path)
  * moment the loading screen lands in the reader. *zoom_dropped
  * reports a fit-retry that proved zoom unusable; the caller on
  * the UI task forgets the per-series zoom and says so. */
-static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
+static esp_err_t manga_decode_page(int page, bool *zoom_dropped,
+                                   bool ui_task)
 {
     int64_t t0 = esp_timer_get_time();
     const char *src = s_manga_zoom ? "zoom" : "miss";
@@ -4818,8 +4822,11 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped)
          * reader (~2.6K each; 89 chapters ~= 237K) and starve
          * page decode (Harry 2026-12-23: ~135K PSRAM free, every
          * page NO_MEM). Pages outrank covers: drop them, the
-         * grid re-decodes on return. */
-        clear_thumbs();
+         * grid re-decodes on return. Async open worker defers the
+         * free to hub_tick (UI task): cover_adopt_ready/grid draw
+         * race it otherwise. Retry backoff gives the tick time. */
+        if (ui_task) clear_thumbs();
+        else s_clear_thumbs_pending = true;
         for (int attempt = 0; attempt < 4 && err == ESP_ERR_NO_MEM;
              ++attempt) {
             if (attempt) vTaskDelay(pdMS_TO_TICKS(400));
@@ -4850,9 +4857,10 @@ static void manga_prefetch_maybe(int page, bool ui_task)
     if (!picco_manga_prefetch_psram_ok(
             heap_caps_get_free_size(MALLOC_CAP_SPIRAM))) {
         /* clear_thumbs frees s_thumb[] with no lock: UI task only.
-         * The chain call runs on the prefetch task and skips it
-         * (a blocked chain just leaves the next turn to decode). */
+         * The chain call runs on the prefetch task and defers to
+         * hub_tick instead (next turn's spawn then succeeds). */
         if (ui_task) clear_thumbs();
+        else s_clear_thumbs_pending = true;
         if (!picco_manga_prefetch_psram_ok(
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM))) {
             ESP_LOGI("picco.hub", "manga prefetch blocked psram %uK",
@@ -4870,7 +4878,7 @@ static esp_err_t show_manga_page(int page)
 {
     bool zoom_dropped = false;
     s_open_guard = OPEN_GUARD_MAGIC;
-    esp_err_t err = manga_decode_page(page, &zoom_dropped);
+    esp_err_t err = manga_decode_page(page, &zoom_dropped, true);
     s_open_guard = 0;
     if (zoom_dropped) {
         zoom_remember_series();
@@ -5306,7 +5314,7 @@ static esp_err_t manga_open_and_decode(OpenJob *job, const char *path,
     job->result_page = pg;
     job->result_count = count;
     if (!open_superseded(job))
-        manga_decode_page(pg, &job->zoom_dropped);
+        manga_decode_page(pg, &job->zoom_dropped, false);
     return ESP_OK;
 }
 
@@ -55704,6 +55712,10 @@ static bool hub_tick_inner(void)
      * below (Sync/Connect watching progress) starved it, deadlocking a
      * dash turn against the sync parked waiting for it. */
     picco_muse_tick();
+    if (s_clear_thumbs_pending) {
+        s_clear_thumbs_pending = false;
+        clear_thumbs();   /* UI task: the only safe thumb free */
+    }
     news_stream_tick();
     news_save_flush_if_due();
     if (scan_tick()) return true;   /* feedback-first scan screens */
