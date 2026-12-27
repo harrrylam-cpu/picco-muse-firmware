@@ -5157,8 +5157,22 @@ static bool quarantine_boot_apply(bool guard_armed)
         return false;
     }
     if (!quarantined_id(kind, id)) {
-        FILE *b = fopen("/sdcard/.picco_state/opening_bad.txt", "a");
-        if (b) { fprintf(b, "%s\n", line); fclose(b); }
+        FILE *b = fopen("/sdcard/.picco_state/opening_bad.txt", "ab+");
+        if (b) {
+            /* Torn tail (crash/power loss mid-append in a crash
+             * loop): start a fresh line or this record glues onto
+             * the partial one, the merged id matches neither item,
+             * and the crasher auto-resumes. Checked fclose: a full
+             * card must not silently drop the quarantine. */
+            bool ok = true;
+            if (fseek(b, 0, SEEK_END) == 0 && ftell(b) > 0 &&
+                fseek(b, -1, SEEK_END) == 0 && fgetc(b) != '\n')
+                ok = fputc('\n', b) != EOF;
+            if (ok) ok = fprintf(b, "%s\n", line) >= 0;
+            if (fclose(b) != 0) ok = false;
+            if (!ok)
+                ESP_LOGW("picco.hub", "quarantine append failed: %s", id);
+        }
     }
     ESP_LOGW("picco.hub", "quarantined %s after crash: %s", kind, id);
     return true;
