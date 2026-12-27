@@ -1076,30 +1076,32 @@ static bool sugg_is_adult_sub(const char *sub)
  * subscribers (Local: local first). Paging past the cycle rotates
  * it (offset per cycle) so More never ends and never repeats
  * within a cycle (Harry: endless, top first, local prominent). */
-static int sugg_cycle(RedditSugg *out, int max_out)
+/* Fills out_idx (room for 256) with REDDIT_SUGG indices in cycle
+ * order. Indices, not RedditSugg copies: a RedditSugg[256] local
+ * is 6,144 B on the UI task, which can run on a 10,240 B fallback
+ * stack. */
+static int sugg_cycle(int16_t *out_idx, int max_out)
 {
-    int idx[256]; int n = 0;
+    int n = 0;
     for (int i = 0; i < (int)(sizeof(REDDIT_SUGG)/sizeof(REDDIT_SUGG[0])) && n < 256; i++) {
         const RedditSugg &e = REDDIT_SUGG[i];
         if (s_sugg_cat == 0) {
             if (e.cat >= 6 || sugg_is_recent(e.sub)) continue;
         } else if (e.cat != s_sugg_cat) continue;
-        idx[n++] = i;
+        out_idx[n++] = (int16_t)i;
     }
     for (int i = 1; i < n; i++) {   /* insertion sort: local, pop desc */
-        int v = idx[i], j = i - 1;
+        int v = out_idx[i], j = i - 1;
         auto before = [](const RedditSugg &a, const RedditSugg &b) {
             if (a.local != b.local) return a.local;
             return a.pop_k > b.pop_k;
         };
-        while (j >= 0 && before(REDDIT_SUGG[v], REDDIT_SUGG[idx[j]])) {
-            idx[j+1] = idx[j]; j--;
+        while (j >= 0 && before(REDDIT_SUGG[v], REDDIT_SUGG[out_idx[j]])) {
+            out_idx[j+1] = out_idx[j]; j--;
         }
-        idx[j+1] = v;
+        out_idx[j+1] = (int16_t)v;
     }
-    int m = n < max_out ? n : max_out;
-    for (int i = 0; i < m; i++) out[i] = REDDIT_SUGG[idx[i]];
-    return m;
+    return n < max_out ? n : max_out;
 }
 /* Recents shown in All: adult subs stay under their labelled
  * chip only, never in All — including via Recents. */
@@ -1112,7 +1114,7 @@ static int sugg_recent_shown(void)
 }
 static int sugg_count(void)   /* one cycle; paging is endless */
 {
-    RedditSugg tmp[256];
+    int16_t tmp[256];
     return (s_sugg_cat == 0 ? sugg_recent_shown() : 0) +
            sugg_cycle(tmp, 256);
 }
@@ -1133,13 +1135,13 @@ static bool sugg_at(int pos, RedditSugg *out)
         return true;
     }
     if (s_sugg_cat == 0) pos -= sugg_recent_shown();
-    RedditSugg cyc[256];
+    int16_t cyc[256];
     int n = sugg_cycle(cyc, 256);
     /* Never repeat-fill a grid (Harry: 3 NSFW manga subs tiled
      * to 16): past the unique list = blank slot / end. More
      * wraps whole pages in reddit_turn. */
     if (n <= 0 || pos >= n) return false;
-    *out = cyc[pos];
+    *out = REDDIT_SUGG[cyc[pos]];
     return true;
 }
 static const char *reddit_sub_name(void)
@@ -14960,11 +14962,13 @@ static void render_manga_lanes(Screen &screen, const char *title)
     if (s_cur_lib == PICCO_LIB_BOOKS) draw_books_menu(screen);
     else draw_manga_menu(screen);
     auto &t = screen.frame().target();
-    int left_idx[PICCO_LIST_MAX], right_idx[PICCO_LIST_MAX];
+    /* int16_t: PICCO_LIST_MAX is 384, and int[384]x2 was a 3,072 B
+     * frame on the UI task (10,240 B fallback stack). */
+    int16_t left_idx[PICCO_LIST_MAX], right_idx[PICCO_LIST_MAX];
     int nl = 0, nr = 0;
     for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++) {
-        if (s_item_read[i] == 2) right_idx[nr++] = i;
-        else left_idx[nl++] = i;
+        if (s_item_read[i] == 2) right_idx[nr++] = (int16_t)i;
+        else left_idx[nl++] = (int16_t)i;
     }
     const int per = 9;
     int lane_count = lane_page_count();
@@ -14983,7 +14987,7 @@ static void render_manga_lanes(Screen &screen, const char *title)
         t.fill(Rect{239, 108, 2, 570}, Paint::solid(Color::DarkGray));
     }
     const int top = 138, row_h = 56, gap = 4;
-    auto draw_lane = [&](const int *idxs, int n, int x, int w, int base) {
+    auto draw_lane = [&](const int16_t *idxs, int n, int x, int w, int base) {
         for (int r = 0; r < per; r++) {
             int at = s_lane_offset + r;
             if (at >= n) break;
@@ -24419,12 +24423,15 @@ static void render_news_lanes(Screen &screen)
                  ? picco_news_article_hashes(s_news_archive, hashes,
                                              PICCO_NEWS_MAX_ARTICLES)
                  : 0;
-    int left_idx[PICCO_NEWS_MAX_ARTICLES], right_idx[PICCO_NEWS_MAX_ARTICLES];
+    /* int16_t: 200 articles max; int lanes + hashes were 2,400 B
+     * of frame on the UI task (10,240 B fallback stack). */
+    int16_t left_idx[PICCO_NEWS_MAX_ARTICLES],
+        right_idx[PICCO_NEWS_MAX_ARTICLES];
     int nl = 0, nr = 0, unread_total = 0;
     for (int i = 0; i < nh; i++) {
         if (picco_news_hash_is_read(s_news_read_hashes, s_news_read_count,
                                hashes[i]))
-            right_idx[nr++] = i;
+            right_idx[nr++] = (int16_t)i;
         else {
             unread_total++;
             /* Topic chips filter the unread lane only; the read
@@ -24432,7 +24439,7 @@ static void render_news_lanes(Screen &screen)
             if (s_news_topic_filter == PICCO_NEWS_TOPIC_ALL ||
                 picco_news_topic_at(s_news_archive, i) ==
                     s_news_topic_filter)
-                left_idx[nl++] = i;
+                left_idx[nl++] = (int16_t)i;
         }
     }
     const int per = 9;
@@ -24464,7 +24471,7 @@ static void render_news_lanes(Screen &screen)
     draw_text(250, 116, FONT_M14, hdr, Color::DarkGray);
     t.fill(Rect{239, 112, 2, 566}, Paint::solid(Color::DarkGray));
     const int top = 142, row_h = 56, gap = 4;
-    auto draw_lane = [&](const int *idxs, int n, int x, int base,
+    auto draw_lane = [&](const int16_t *idxs, int n, int x, int base,
                          bool read) {
         for (int r = 0; r < per; r++) {
             int at = s_news_lane_offset + r;
