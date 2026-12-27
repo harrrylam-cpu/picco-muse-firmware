@@ -5,10 +5,35 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* A news article path: under /sdcard/news/ with a real basename.
+ * The folder itself ("/sdcard/news/", "/sdcard/news/.", a trailing
+ * slash) is not an article -- a corrupt or hand-edited state line
+ * naming it must never reach the delete paths, whose rename would
+ * move the whole news folder to trash. Empty, "." and ".."
+ * segments are rejected too: they escape the folder or split the
+ * gone-record identity sync matches on. Pure, host-tested. */
+static inline bool picco_news_path_ok(const char *path)
+{
+    if (!path || strncmp(path, "/sdcard/news/", 13) != 0) return false;
+    const char *seg = path + 13;
+    if (!*seg) return false;
+    for (;;) {
+        const char *slash = strchr(seg, '/');
+        size_t len = slash ? (size_t)(slash - seg) : strlen(seg);
+        if (len == 0) return false;                    /* "//" or trailing "/" */
+        if (len == 1 && seg[0] == '.') return false;
+        if (len == 2 && seg[0] == '.' && seg[1] == '.') return false;
+        if (!slash) return true;
+        seg = slash + 1;
+    }
+}
 
 #define PICCO_NEWS_DELETE_AFTER_S (12 * 3600)   /* read column keeps them half a day, then clears */
 

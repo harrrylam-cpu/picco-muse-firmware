@@ -53,10 +53,10 @@ static void unlock(void) { if (s_lock) xSemaphoreGive(s_lock); }
 
 static bool is_news(const char *path)
 {
-    /* Reject ".." escapes: a corrupt/hand-edited state line must
-     * never let purge/trash remove a book. */
-    return path && strncmp(path, "/sdcard/news/", 13) == 0 &&
-           !strstr(path, "/../") && strcmp(path + strlen(path) - 3, "/..") != 0;
+    /* Reject ".." escapes and the folder itself: a corrupt or
+     * hand-edited state line must never let purge/trash remove a
+     * book or rename the whole news folder into trash. */
+    return picco_news_path_ok(path);
 }
 
 /* rename(tmp, dest) keeping the old file if the swap fails. FAT
@@ -123,6 +123,13 @@ static void load(void)
         /* Over-long paths were truncated into a name that matches
          * nothing (never read, purge removes the wrong file). */
         if (!is_news(p) || strlen(p) >= sizeof(s_read[0].path)) continue;
+        /* A directory named in the list (corrupt line, article
+         * replaced by a folder) must not reach purge/clear, whose
+         * remove() would take an empty folder and note it gone.
+         * Stat failure keeps the entry: an SD hiccup must not drop
+         * a real read mark. */
+        struct stat pst;
+        if (stat(p, &pst) == 0 && S_ISDIR(pst.st_mode)) continue;
         bool dup = false;
         for (int i = 0; i < s_n && !dup; i++)
             dup = strcmp(s_read[i].path, p) == 0;
@@ -385,6 +392,10 @@ static void trash_prune(void)
 bool picco_news_delete_now(const char *path)
 {
     if (!is_news(path)) return false;
+    /* Never rename a directory into trash: that moves every
+     * article inside it, not one article. */
+    struct stat dst;
+    if (stat(path, &dst) == 0 && S_ISDIR(dst.st_mode)) return false;
     lock();
     load();
     /* Undo delete: move to /sdcard/trash/news-<name> (Stats restores).
