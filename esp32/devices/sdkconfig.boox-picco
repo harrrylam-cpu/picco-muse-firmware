@@ -114,3 +114,6 @@ CONFIG_MUSE_CJK_FONT=y
 # Kconfig symbol exists; the central role gates the GATT client.
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+
+# stdio buffer: 4KB (default 128B) = 32x fewer VFS fills on fgets/fread
+CONFIG_FATFS_VFS_FSTAT_BLKSIZE=4096
