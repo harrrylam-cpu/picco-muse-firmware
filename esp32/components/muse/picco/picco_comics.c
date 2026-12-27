@@ -2504,6 +2504,7 @@ static void prune_cache(int keep_num, bool latest_fetch)
         DIR *pd = opendir(PICCO_COMICS_DIR);
         if (!pd) break;
         char stale[128] = {0};
+        char canon[128] = {0};
         struct dirent *pe;
         while ((pe = readdir(pd)) != NULL) {
             size_t ln = strlen(pe->d_name);
@@ -2523,10 +2524,25 @@ static void prune_cache(int keep_num, bool latest_fetch)
             if (!picco_comics_cache_name(stem, &n2, &im2)) continue;
             snprintf(stale, sizeof(stale), PICCO_COMICS_DIR "/%.100s",
                      pe->d_name);
+            /* A .bak whose canonical name is missing is the only
+             * copy left (crash mid-swap), not stale: restore it
+             * like restore_bak does on read, or this sweep deletes
+             * a cached comic/sidecar before its next read can. */
+            if (suffix[1] == 'b')
+                snprintf(canon, sizeof(canon),
+                         PICCO_COMICS_DIR "/%.100s", stem);
             break;
         }
         closedir(pd);
-        if (!stale[0] || remove(stale) != 0) break;
+        if (!stale[0]) break;
+        if (canon[0]) {
+            struct stat cst;
+            if (stat(canon, &cst) != 0) {
+                if (rename(stale, canon) != 0) break;
+                continue;
+            }
+        }
+        if (remove(stale) != 0) break;
     }
     DIR *d = opendir(PICCO_COMICS_DIR);
     if (!d) return;
