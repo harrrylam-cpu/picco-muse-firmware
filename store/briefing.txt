@@ -1,22 +1,22 @@
 dash briefing - Sun Dec 27, 2026,
-11:38 a.m. MST
+12:38 p.m. MST
 
 Hey Harry - dash here, Sunday
-late-morning update: B.C.
-coastal flooding risk is minor
-today but higher Monday and
-Tuesday, with about 3,000 BC
-Hydro customers still out this
-morning. Blackboard now calls
-its outage unauthorized access
-and plans to start restoring
-today, taking 24-36 hours for
-most. Canada's EI maximum
-rises to $749 a week for claims
-starting today. Iran's tanker-
-mine claims near Hormuz remain
-unconfirmed; Beirut airport
-flights have resumed.
+midday: Canadian astronaut
+Joshua Kutryk and
+NASA's Anil Menon finished
+today's spacewalk and installed
+the spare ISS cooling pump.
+B.C. coastal flooding risk is
+minor today but higher Monday
+and Tuesday, with about 3,000
+BC Hydro customers still out
+this morning. Blackboard plans
+to start restoring today after
+unauthorized access, taking
+24-36 hours for most. Vancouver
+businessman Nelson Skalbania
+died at 88.
 
 - RICHMOND/B.C.: Environment
   Canada renewed its yellow
@@ -45,23 +45,31 @@ flights have resumed.
   Boxing Day sale; take the
   Canada Line or leave extra
   time (Daily Hive Vancouver).
-  Richmond-based UniUni was
-  placed in receivership by a
-  B.C. court at RBC's request,
-  FTI Consulting named receiver;
-  it apparently ended Canada
-  deliveries Dec. 23, so parcels
-  may be stranded (FreightWaves).
+  Vancouver businessman Nelson
+  Skalbania, who signed Wayne
+  Gretzky to his first pro hockey
+  contract, died at home on
+  Christmas Eve at 88 (Canadian
+  Press). Richmond-based UniUni
+  is in receivership at RBC's
+  request and apparently ended
+  Canada deliveries Dec. 23, so
+  parcels may be stranded
+  (FreightWaves).
 
-- CANADA: Canadian astronaut
-  Joshua Kutryk and NASA's Anil
-  Menon freed the stuck ISS
-  cooling-pump module about
-  three hours into Sunday's
-  spacewalk, Kutryk's fourth;
-  his 20h30m total breaks Dave
+- CANADA: Kutryk and Menon
+  ended Sunday's spacewalk after
+  6h09m, having removed the
+  failed ISS cooling pump,
+  installed the spare and passed
+  a motor spin-up test; a third
+  spacewalk is set no earlier
+  than Tuesday to connect the
+  fluid lines (NASA). It was
+  Kutryk's fourth; his earlier
+  20h30m total broke Dave
   Williams's Canadian record
-  (AFP, NASA, CSA). For EI
+  (CSA). For EI
   claims beginning today or
   later, the maximum rises to
   $749 a week, extended parental
@@ -76,9 +84,7 @@ flights have resumed.
   account details may be
   exposed, not financial info
   or passwords (Rogers,
-  Canadian Press). Tuesday's
-  Lotto Max is an estimated
-  $90 million (OLG, Loto-Quebec).
+  Canadian Press).
 
 - WORLD: Israel struck Hezbollah
   chief of staff Abu Issa south
@@ -132,9 +138,7 @@ flights have resumed.
   resolved at 5:14 a.m. PT but
   warns files in sessions used
   2:40-3:30 a.m. PT may be
-  missing or damaged - check
-  before deleting old sessions
-  (Anthropic).
+  missing or damaged (Anthropic).
 
 - MANGA: Blue Box anime Season 3
   was announced Dec. 27 right
@@ -159,4 +163,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Flood risk Mon/Tue, outages
-4. Blackboard, EI, Hormuz, Cuba
+4. Spacewalk, Blackboard, EI
