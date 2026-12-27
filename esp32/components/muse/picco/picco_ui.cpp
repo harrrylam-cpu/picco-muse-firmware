@@ -2954,6 +2954,15 @@ static void recent_load(void)
         if (!dup) s_recent[w++] = s_recent[i];
     }
     for (; w < 4; w++) s_recent[w] = RecentDest{};
+    if (retrying) {
+        /* Pushes made while saving was blocked never marked the
+         * coalescer dirty; recovery via a read path (double-press
+         * last-app, Home render) merged them into RAM only, and
+         * the sleep/Home flush then skipped them, losing the
+         * strip entries on the next boot. Mark for the flush. */
+        for (int i = 0; i < 4; i++)
+            if (ram[i].kind) { nvs_coalesce_mark(false); break; }
+    }
 }
 static void recent_push(const RecentDest &d)
 {
@@ -11044,6 +11053,17 @@ static void app_uses_load(void)
         }
     }
     s_app_use_n = w;
+    if (retrying) {
+        /* Same hole as recent: bumps while blocked never marked
+         * dirty, so a recovery through app_uses_get (Apps scan,
+         * Home most-used) merged counts into RAM that the
+         * sleep/Home flush skipped and the next boot lost. */
+        for (int i = 0; i < ram_n; i++)
+            if (ram[i].hash && ram[i].count) {
+                nvs_coalesce_mark(true);
+                break;
+            }
+    }
 }
 static uint16_t app_uses_get(uint32_t hash)
 {
