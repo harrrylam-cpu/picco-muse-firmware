@@ -1,152 +1,158 @@
 dash briefing - Sun Dec 27, 2026,
-6:38 a.m. MST
+8:23 a.m. MST
 
 Hey Harry - dash here, Sunday
-morning update: Iran says two more
-tankers hit mines east of the
-Strait of Hormuz early Sunday,
-still unconfirmed. Beirut airport
-flights resumed after Hezbollah
-paused its road sit-in, and at
-least 22 U.S. refuelling tankers
-are in Florida near Cuba with no
-strike ordered publicly. Locally,
-king-tide flooding risk runs to
-Monday, YVR traffic will be heavy
-today, UniUni is in receivership,
-and Lotto Max hits $90 million
-Tuesday.
+morning update: B.C. coastal
+flooding risk is minor today but
+higher Monday and Tuesday, and
+about 3,000 BC Hydro customers
+were still out this morning.
+Iran says two more tankers hit
+mines east of Hormuz, still
+unconfirmed; Beirut airport
+flights have resumed; U.S.
+tankers are massing near Cuba.
+Claude Code had an early outage
+that may have damaged cloud
+files. Lotto Max hits $90
+million Tuesday.
 
 - RICHMOND/B.C.: Environment
-  Canada's yellow coastal flooding
-  warning runs to Monday 1 p.m.;
-  moderate flooding is possible
-  around high tide, king-tide peak
-  Dec. 27 (Environment Canada).
-  Saturday's windstorm cut power
-  to about 16,600 BC Hydro
-  customers; about 4,000 were
-  still out Saturday evening (CBC
-  News, BC Hydro). Wind warnings
-  return Sunday for Haida Gwaii
-  and northern Vancouver Island,
-  gusts to 120 km/h; BC Ferries
-  cancelled some northern sailings
-  Sunday and Monday (Environment
+  Canada renewed its yellow
+  coastal flooding warning for
+  the inner South Coast, incl.
+  Metro Vancouver; risk is minor
+  today, higher Monday and
+  Tuesday around the 7-11 a.m.
+  high tides (Environment
+  Canada). About 3,000 BC Hydro
+  customers were still without
+  power Sunday morning, mostly
+  northern coast and southern
+  Vancouver Island (Canadian
+  Press). Wind warnings cover
+  Haida Gwaii and northern
+  Vancouver Island, gusts to
+  120 km/h; BC Ferries cancelled
+  some northern sailings Sunday
+  and Monday (Environment
   Canada, BC Ferries).
 
-- RICHMOND/VANCOUVER: YVR warns of
-  heavy Sea Island traffic today
-  from the McArthurGlen Boxing Day
-  sale; take the Canada Line or
-  leave extra time (Daily Hive
-  Vancouver). Richmond-based
-  UniUni was placed in
-  receivership by a B.C. court at
-  RBC's request, FTI Consulting
-  named receiver; it apparently
-  ended Canada deliveries Dec. 23,
-  so parcels may be stranded
-  (FreightWaves).
+- RICHMOND/VANCOUVER: YVR warns
+  of heavy Sea Island traffic
+  today from the McArthurGlen
+  Boxing Day sale; take the
+  Canada Line or leave extra
+  time (Daily Hive Vancouver).
+  Richmond-based UniUni was
+  placed in receivership by a
+  B.C. court at RBC's request,
+  FTI Consulting named receiver;
+  it apparently ended Canada
+  deliveries Dec. 23, so parcels
+  may be stranded (FreightWaves).
 
-- CANADA: Rogers says a third
-  party accessed an internal
-  system serving internet/TV
-  customers in Ontario, New
-  Brunswick and Newfoundland and
-  Labrador; names, addresses,
-  emails, phone and account
-  numbers may be exposed, not
-  financial info or passwords
-  (Rogers, Canadian Press). Power
-  is back for most Atlantic
-  Canadians after the Christmas
-  Day storm; fewer than 4,000 NB
-  Power customers were still
-  waiting Sunday (Canadian Press).
-  Tuesday's Lotto Max jackpot is
-  an estimated $90 million (OLG,
-  Loto-Quebec).
+- CANADA: Canadian astronaut
+  Joshua Kutryk is on his fourth
+  spacewalk this morning with
+  NASA's Anil Menon, retrying
+  the stuck ISS cooling-pump
+  repair (NASA, Canadian Press).
+  Prime Minister Mark Carney
+  condemned Russia over the
+  likely Kh-101 cruise missile
+  Finland shot down Dec. 23
+  (Canadian Press). Rogers says
+  a third party accessed an
+  internal system for internet/
+  TV customers in Ontario, New
+  Brunswick and Newfoundland
+  and Labrador; contact and
+  account details may be
+  exposed, not financial info
+  or passwords (Rogers,
+  Canadian Press). Tuesday's
+  Lotto Max is an estimated
+  $90 million (OLG, Loto-Quebec).
 
 - WORLD: Israel struck Hezbollah
-  chief of staff Abu Issa south of
-  Beirut Saturday; Hezbollah
-  confirmed he was killed, funeral
-  Sunday (Reuters, Hezbollah).
-  Sunday, Israel hit a building in
-  Nabi Chit in the Bekaa Valley
-  after its first Lebanon
-  evacuation warning since early
-  September, plus 17+ strikes on
-  the Shaara Heights; two civil
-  defence workers were wounded
+  chief of staff Abu Issa south
+  of Beirut Saturday; Hezbollah
+  confirmed he was killed
+  (Reuters, Hezbollah). Sunday,
+  Israel hit a building in Nabi
+  Chit in the Bekaa Valley after
+  an evacuation warning, plus
+  17+ strikes on the Shaara
+  Heights; two civil defence
+  workers were wounded
   (Reuters). Beirut airport
   flights resumed before noon
-  local after the sit-in paused;
-  at least 53 flights were
-  cancelled, including 36 by
-  Middle East Airlines (The
+  local after Hezbollah paused
+  its road sit-in; at least 53
+  flights were cancelled (The
   National, L'Orient Today, AFP).
 
 - WORLD 2: Iran's navy says two
   more tankers hit mines and
   caught fire east of the Strait
-  of Hormuz early Sunday; none of
-  this week's mine claims is
-  independently confirmed, and the
-  U.S. dismissed earlier ones as
-  lies (Iran's navy, U.S. Treasury
-  Secretary Scott Bessent). At
-  least 22 U.S. refuelling tankers
-  moved to Florida in about a day
-  as President Trump weighs
-  military action against Cuba;
-  officials told CNN no decision
-  yet (AFP, CNN). Russian attacks
-  killed at least 10 and injured
-  36 across Ukraine over a day,
+  of Hormuz early Sunday; none
+  of this week's mine claims is
+  independently confirmed (Iran's
+  navy). At least 22 U.S.
+  refuelling tankers moved to
+  Florida in about a day as
+  President Trump weighs action
+  against Cuba; officials told
+  CNN no decision yet (AFP,
+  CNN). Russian attacks killed
+  at least 10 and injured 36
+  across Ukraine over a day,
   leaving Kyiv and five regions
-  partly without power; 192 of 229
-  drones were downed or suppressed
-  (Kyiv Independent, Ukraine's Air
-  Force).
+  partly without power (Kyiv
+  Independent).
 
-- TECH: Blackboard took its LMS
-  learning platform offline
-  worldwide Saturday over a
-  security incident; it believes
-  an isolated subset is affected,
-  expects 24+ more hours offline,
-  no word on data access
-  (Blackboard). North Korean
-  hackers who used U.S. chatbots
-  were also inside computers of at
-  least five Binance staff, two of
-  them executives (Wall Street
-  Journal). Apple iOS 27.3.1 fixes
-  a possibly exploited zero-day -
-  update (Apple).
+- TECH: Claude Code on the web
+  and Claude Cowork were
+  unresponsive early Sunday;
+  Anthropic marked it resolved
+  at 5:14 a.m. PT but warns
+  files in sessions used
+  2:40-3:30 a.m. PT may be
+  missing or damaged - check
+  before deleting old sessions
+  (Anthropic). Blackboard took
+  its LMS offline worldwide
+  Saturday over a security
+  incident, expecting 24+ more
+  hours offline (Blackboard).
+  North Korean hackers using
+  U.S. chatbots were also inside
+  computers of at least five
+  Binance staff (Wall Street
+  Journal).
 
 - MANGA: Blue Box anime Season 3
   was announced Dec. 27 right
   after the Season 2 finale; no
-  broadcast date yet (Anime News
-  Network). Kuzushiro's Egao no
-  Taenai Shokuba desu. and Amayo
-  no Tsuki go on hiatus for the
-  author's poor health, aiming to
-  resume around February 2027
-  (official X, MyAnimeList News).
-  Horror manga creator Hideshi
-  Hino, of Panorama of Hell and
-  Hell Baby, died Dec. 21 at 80;
-  his daughter announced it Dec.
-  26 (Anime News Network).
+  date yet (Anime News Network).
+  Black Clover's Final Season
+  was confirmed Dec. 26 after
+  its Season 2 finale, also with
+  no date (official site, Anime
+  News Network). Kuzushiro's two
+  manga go on hiatus for the
+  author's poor health, aiming
+  to resume around February
+  2027 (official X). Horror
+  creator Hideshi Hino died
+  Dec. 21 at 80 (Anime News
+  Network).
 
 Tap one. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Hormuz tankers, Cuba, Beirut
-4. YVR traffic, king tides, UniUni
+3. Flood risk Mon/Tue, outages
+4. Hormuz, Cuba, Beirut, Claude
