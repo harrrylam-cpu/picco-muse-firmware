@@ -53,9 +53,22 @@ typedef struct {
     int8_t human;               /* +1 human is White, -1 Black */
     int8_t difficulty;          /* 0 easy 1 medium 2 hard */
     uint32_t start_hash;        /* hash of the position hist began at */
-    picco_chess_hist_t hist[PICCO_CHESS_HIST];
     int hist_n;
+    picco_chess_hist_t hist[PICCO_CHESS_HIST];
 } picco_chess_t;
+
+/* Board-only copy buffer: head fields only, no hist array. A full
+ * picco_chess_t local is ~3.2 KB; search recurses three deep under
+ * hub_tick_inner's own frame on the UI task (16 KB, 10 KB reduced
+ * fallback), so full-size copies overflowed that stack. Light
+ * copies must only reach functions that never touch hist[]
+ * (do/legal_moves/in_check/search/eval/notation all qualify;
+ * apply/undo/status/pack/unpack need the real game). */
+typedef struct {
+    _Alignas(picco_chess_t) uint8_t head[offsetof(picco_chess_t, hist)];
+} picco_chess_light_t;
+_Static_assert(sizeof(picco_chess_light_t) <= 128,
+               "chess light copy must stay a small stack local");
 
 static inline int picco_chess_file(int sq) { return sq & 7; }
 static inline int picco_chess_rank(int sq) { return sq >> 3; }
@@ -100,13 +113,15 @@ static inline void picco_chess_init(picco_chess_t *g, int human,
 }
 
 
-/* Board-only copy for search/legal filtering: the history array
- * is ~4 KB and copying it per node would hang the UI task. */
-static inline void picco_chess_copy_light(picco_chess_t *dst,
-                                          const picco_chess_t *src)
+/* Board-only copy for search/legal filtering: fills a light
+ * buffer and returns it viewed as a game (hist[] absent). */
+static inline picco_chess_t *picco_chess_copy_light(
+    picco_chess_light_t *dst, const picco_chess_t *src)
 {
-    memcpy(dst, src, offsetof(picco_chess_t, hist));
-    dst->hist_n = 0;
+    picco_chess_t *g = (picco_chess_t *)dst;
+    memcpy(g, src, offsetof(picco_chess_t, hist));
+    g->hist_n = 0;
+    return g;
 }
 
 /* Is sq attacked by colour `by` (+1/-1)? */
@@ -322,10 +337,10 @@ static inline int picco_chess_legal_moves(const picco_chess_t *g,
     int np = picco_chess_pseudo(g, pseudo, PICCO_CHESS_MAX_MOVES);
     int n = 0;
     for (int i = 0; i < np; i++) {
-        picco_chess_t copy;
-        picco_chess_copy_light(&copy, g);
-        picco_chess_do(&copy, pseudo[i]);
-        if (!picco_chess_in_check(&copy, g->side) && n < cap)
+        picco_chess_light_t light;
+        picco_chess_t *copy = picco_chess_copy_light(&light, g);
+        picco_chess_do(copy, pseudo[i]);
+        if (!picco_chess_in_check(copy, g->side) && n < cap)
             mv[n++] = pseudo[i];
     }
     return n;
@@ -533,12 +548,12 @@ static inline void picco_chess_notation(const picco_chess_t *g,
             tmp[at++] = letters[m.promo];
         }
     }
-    picco_chess_t copy;
-    picco_chess_copy_light(&copy, g);
-    picco_chess_do(&copy, m);
-    if (picco_chess_in_check(&copy, copy.side)) {
+    picco_chess_light_t light;
+    picco_chess_t *copy = picco_chess_copy_light(&light, g);
+    picco_chess_do(copy, m);
+    if (picco_chess_in_check(copy, copy->side)) {
         picco_chess_move_t mv[PICCO_CHESS_MAX_MOVES];
-        int n = picco_chess_legal_moves(&copy, mv,
+        int n = picco_chess_legal_moves(copy, mv,
                                         PICCO_CHESS_MAX_MOVES);
         tmp[at++] = n ? '+' : '#';
     }
@@ -656,10 +671,10 @@ static inline int picco_chess_search(picco_chess_t *g, int depth,
             picco_chess_move_t tm = mv[i]; mv[i] = mv[best]; mv[best] = tm;
             int ts = score[i]; score[i] = score[best]; score[best] = ts;
         }
-        picco_chess_t copy;
-        picco_chess_copy_light(&copy, g);
-        picco_chess_do(&copy, mv[i]);
-        int v = -picco_chess_search(&copy, depth - 1, -beta, -alpha,
+        picco_chess_light_t light;
+        picco_chess_t *copy = picco_chess_copy_light(&light, g);
+        picco_chess_do(copy, mv[i]);
+        int v = -picco_chess_search(copy, depth - 1, -beta, -alpha,
                                     ply + 1);
         if (v > alpha) alpha = v;
         if (alpha >= beta) break;
@@ -680,17 +695,17 @@ static inline int picco_chess_ai_move(const picco_chess_t *g,
      * seeded from the position (no RNG state to persist). */
     uint32_t seed = picco_chess_hash(g) ^ (uint32_t)g->hist_n * 2654435761u;
     for (int i = 0; i < n; i++) {
-        picco_chess_t copy;
-        picco_chess_copy_light(&copy, g);
-        picco_chess_do(&copy, mv[i]);
+        picco_chess_light_t light;
+        picco_chess_t *copy = picco_chess_copy_light(&light, g);
+        picco_chess_do(copy, mv[i]);
         int v;
         picco_chess_move_t reply[PICCO_CHESS_MAX_MOVES];
-        if (!picco_chess_legal_moves(&copy, reply,
+        if (!picco_chess_legal_moves(copy, reply,
                                      PICCO_CHESS_MAX_MOVES) &&
-            picco_chess_in_check(&copy, copy.side))
+            picco_chess_in_check(copy, copy->side))
             v = 100000;                          /* mate in one */
         else
-            v = -picco_chess_search(&copy, depth - 1, -2000000,
+            v = -picco_chess_search(copy, depth - 1, -2000000,
                                     2000000, 1);
         if (g->difficulty == 0) {
             seed = seed * 1664525u + 1013904223u;
