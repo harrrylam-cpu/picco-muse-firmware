@@ -254,3 +254,54 @@ static inline void picco_home_page_numbers(int apps_page, int apps_pages,
     if (cur) *cur = apps_page + 2;
     if (total) *total = apps_pages + 1;
 }
+
+/* Stale Recent destinations after Harry's 2026-12-27 removals
+ * (MangaDex/Ask/Fav-Recent/Catalog out, Daily into Play, one
+ * Stocks on Home). Tile numbers mirror enum HomeItem in
+ * picco_ui.cpp (persisted Recent bytes keep their meaning):
+ * 1 MangaDex, 4 Fav/Recent, 6 Ask, 9 Catalog, 10 Apps,
+ * 22 Stocks, 23 Daily. A stored chip for a removed tile used to
+ * render on Home and dead-tap (re-pushing itself to the front,
+ * arming the app guard for a non-app); drop it at load. Stocks
+ * app chips map to the surviving Home tile, Daily tile chips to
+ * its Play app, so neither toasts "gone" for a live app. */
+enum {
+    PICCO_RECENT_KEEP = 0,
+    PICCO_RECENT_DROP = 1,
+    PICCO_RECENT_TO_STOCKS = 2,
+    PICCO_RECENT_TO_DAILY = 3,
+};
+static inline bool picco_home_tile_removed(int tile)
+{
+    return tile == 1 || tile == 4 || tile == 6 || tile == 9 ||
+           tile == 10;
+}
+static inline bool picco_recent_id_is(const char *id, const char *want)
+{
+    if (!id) return false;
+    while (*id && *want) {
+        char a = *id++, b = *want++;
+        if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
+        if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+        if (a != b) return false;
+    }
+    return *id == '\0' && *want == '\0';
+}
+static inline int picco_recent_sanitize(int kind, int tile,
+                                        const char *app_id)
+{
+    if (kind == 1) {
+        if (picco_home_tile_removed(tile)) return PICCO_RECENT_DROP;
+        if (tile == 23) return PICCO_RECENT_TO_DAILY;
+        return PICCO_RECENT_KEEP;
+    }
+    if (kind == 2) {
+        if (!app_id || !app_id[0]) return PICCO_RECENT_DROP;
+        if (picco_recent_id_is(app_id, "askdash"))
+            return PICCO_RECENT_DROP;
+        if (picco_recent_id_is(app_id, "stocks"))
+            return PICCO_RECENT_TO_STOCKS;
+        return PICCO_RECENT_KEEP;
+    }
+    return PICCO_RECENT_DROP;
+}

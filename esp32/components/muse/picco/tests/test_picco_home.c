@@ -180,6 +180,33 @@ int main(void)
         assert(cur == 3 && total == 3);
     }
 
+    {   /* Stale Recent chips after Harry's 2026-12-27 removals:
+         * persisted MangaDex(1)/Fav-Recent(4)/Ask(6)/Catalog(9)/
+         * Apps(10) tiles and askdash app drop; stocks app maps to
+         * the Home Stocks tile(22); Daily tile(23) maps to its
+         * Play app; live entries keep. */
+        assert(picco_recent_sanitize(1, 1, "") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(1, 4, "") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(1, 6, "") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(1, 9, "") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(1, 10, "") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(2, 0, "askdash") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(2, 0, "AskDash") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(2, 0, "stocks") == PICCO_RECENT_TO_STOCKS);
+        assert(picco_recent_sanitize(1, 23, "") == PICCO_RECENT_TO_DAILY);
+        assert(picco_recent_sanitize(1, 2, "") == PICCO_RECENT_KEEP);
+        assert(picco_recent_sanitize(1, 22, "") == PICCO_RECENT_KEEP);
+        assert(picco_recent_sanitize(2, 0, "daily") == PICCO_RECENT_KEEP);
+        assert(picco_recent_sanitize(2, 0, "weather.json") == PICCO_RECENT_KEEP);
+        assert(picco_recent_sanitize(0, 0, "") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(3, 2, "x") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(2, 0, "") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(2, 0, NULL) == PICCO_RECENT_DROP);
+        assert(picco_home_tile_removed(1) && picco_home_tile_removed(6));
+        assert(!picco_home_tile_removed(2) && !picco_home_tile_removed(22));
+        assert(!picco_home_tile_removed(23));
+    }
+
     printf("all home tests passed\n");
     return 0;
 }

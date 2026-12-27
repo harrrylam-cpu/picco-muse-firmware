@@ -2941,9 +2941,33 @@ static void recent_load(void)
         r.app_id[sizeof(r.app_id) - 1] = '\0';
         r.label[sizeof(r.label) - 1] = '\0';
         if (r.kind > 2 || (r.kind == 1 && r.tile >= HI_COUNT) ||
-            (r.kind == 2 && !r.app_id[0]) ||
-            (r.kind == 1 && r.tile == HI_APPS_STORE))
-            r.kind = 0;   /* Apps tile is gone: page 2, not a Recent */
+            (r.kind == 2 && !r.app_id[0])) {
+            r.kind = 0;
+            continue;
+        }
+        /* Harry's 2026-12-27 removals: a persisted chip for a
+         * removed tile/app must not render as a dead tap that
+         * re-pushes itself forever; Stocks/Daily chips remap to
+         * where those apps live now. */
+        switch (picco_recent_sanitize(r.kind, r.tile, r.app_id)) {
+        case PICCO_RECENT_DROP:
+            r.kind = 0;
+            break;
+        case PICCO_RECENT_TO_STOCKS:
+            r.kind = 1;
+            r.tile = HI_STOCKS;
+            r.app_id[0] = '\0';
+            strlcpy(r.label, "Stocks", sizeof(r.label));
+            break;
+        case PICCO_RECENT_TO_DAILY:
+            r.kind = 2;
+            r.tile = 0;
+            strlcpy(r.app_id, "daily", sizeof(r.app_id));
+            strlcpy(r.label, "Daily", sizeof(r.label));
+            break;
+        default:
+            break;
+        }
     }
     /* Compact holes and canonical duplicates (tile vs app twin):
      * a hole stopped the strip, twins made double-press a no-op. */
@@ -2971,10 +2995,31 @@ static void recent_load(void)
             if (ram[i].kind) { nvs_coalesce_mark(false); break; }
     }
 }
-static void recent_push(const RecentDest &d)
+static void recent_push(const RecentDest &in)
 {
-    if (!d.kind) return;
-    if (d.kind == 1 && d.tile == HI_APPS_STORE) return;   /* page 2 */
+    if (!in.kind) return;
+    /* Never (re)admit a removed destination: it would render as
+     * a dead Recent chip. Stocks/Daily remap to where they live
+     * now (same conversion as recent_load). */
+    RecentDest d = in;
+    switch (picco_recent_sanitize(d.kind, d.tile, d.app_id)) {
+    case PICCO_RECENT_DROP:
+        return;
+    case PICCO_RECENT_TO_STOCKS:
+        d.kind = 1;
+        d.tile = HI_STOCKS;
+        d.app_id[0] = '\0';
+        strlcpy(d.label, "Stocks", sizeof(d.label));
+        break;
+    case PICCO_RECENT_TO_DAILY:
+        d.kind = 2;
+        d.tile = 0;
+        strlcpy(d.app_id, "daily", sizeof(d.app_id));
+        strlcpy(d.label, "Daily", sizeof(d.label));
+        break;
+    default:
+        break;
+    }
     recent_load();
     int at = 4;
     char key[64];
@@ -52018,6 +52063,14 @@ static void on_home(const freeink::ui::ActionEvent &, void *) { go_home(); }
 static void activate_tile(int idx)
 {
     if (idx < 0 || idx >= HI_COUNT) return;
+    /* Removed tiles (Harry 2026-12-27) have no switch case: a
+     * stale chip/focus must toast and stop here, before it
+     * re-pushes itself to Recent, sets invisible focus, or arms
+     * the app guard/suspect mark for a non-app. */
+    if (picco_home_tile_removed(idx)) {
+        toast("That app is gone");
+        return;
+    }
     s_home_focus = idx;
     HubPage before_page = s_page;
     bool from_home = s_page == HUB_HOME && !s_quick;
@@ -52172,6 +52225,7 @@ static void activate_tile(int idx)
     case HI_SYNC: open_sync_page(); break;
     case HI_PLAY: open_play(); break;  /* pinned Home page 1, replaces Light (Harry) */
     case HI_STOCKS: s_app_return = HUB_HOME; open_stocks(); break;
+    case HI_DAILY: hub_open_child("daily"); break;   /* lives in Play now */
     case HI_SETTINGS:
         s_settings_return = s_quick ? s_quick_origin : before_page;
         if (s_settings_return == HUB_SETTINGS)
