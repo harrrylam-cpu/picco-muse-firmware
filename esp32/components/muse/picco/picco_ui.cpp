@@ -40184,16 +40184,23 @@ static int flow_cell_px(void) { return 400 / s_flow.n; }
 static void flow_save(void)
 {
     if (s_flow_no_save || !s_flow_started) return;
+    /* Transient PSRAM, never a 900 B UI-task stack local. */
+    uint8_t *buf = (uint8_t *)heap_caps_malloc(PICCO_FLOW_SAVE_MAX,
+                                               MALLOC_CAP_SPIRAM);
+    if (!buf) {
+        ESP_LOGW("picco.hub", "flow save: no PSRAM");
+        return;                     /* next change retries */
+    }
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        uint8_t buf[PICCO_FLOW_SAVE_MAX];
-        int len = picco_flow_pack(&s_flow, buf, sizeof(buf));
+        int len = picco_flow_pack(&s_flow, buf, PICCO_FLOW_SAVE_MAX);
         if (len > 0)
             err = nvs_set_blob(h, "flow_bd", buf, (size_t)len);
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
+    heap_caps_free(buf);
     if (err != ESP_OK)
         ESP_LOGW("picco.hub", "flow save failed: %s",
                  esp_err_to_name(err));
@@ -40216,11 +40223,16 @@ static void open_flow(void)
 {
     /* Load retried on entry, like Pipe: a load hiccup must not
      * let RAM defaults overwrite a stored game. */
+    /* Transient PSRAM, never a 900 B UI-task stack local;
+     * alloc failure is a load hiccup (no-save latch), never a
+     * stack fallback and never RAM defaults over a stored game. */
+    uint8_t *buf = (uint8_t *)heap_caps_malloc(PICCO_FLOW_SAVE_MAX,
+                                               MALLOC_CAP_SPIRAM);
     nvs_handle_t h;
-    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    esp_err_t err = buf ? nvs_open("picco_cfg", NVS_READONLY, &h)
+                        : ESP_ERR_NO_MEM;
     if (err == ESP_OK) {
-        uint8_t buf[PICCO_FLOW_SAVE_MAX];
-        size_t len = sizeof(buf);
+        size_t len = PICCO_FLOW_SAVE_MAX;
         esp_err_t e2 = nvs_get_blob(h, "flow_bd", buf, &len);
         nvs_close(h);
         if (e2 == ESP_OK || e2 == ESP_ERR_NVS_NOT_FOUND) {
@@ -40238,6 +40250,7 @@ static void open_flow(void)
     } else {
         s_flow_no_save = true;
     }
+    heap_caps_free(buf);
     if (!s_flow_started) {
         picco_flow_init(&s_flow);
         s_flow_started = true;

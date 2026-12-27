@@ -215,6 +215,27 @@ int main(void)
     assert(!picco_flow_unpack(&h, buf, slen - 3));
     assert(!picco_flow_unpack(&h, buf, 4));
 
+    /* Failure leaves *g unchanged (two-phase unpack: validate
+     * over the buffer, commit only on success — no stack
+     * picco_flow_t tmp on the UI task). Checksum-valid but
+     * semantically bad saves must also not clobber. */
+    picco_flow_t before = h;
+    slen = picco_flow_pack(&g, buf, sizeof(buf));
+    assert(slen > 0);
+    buf[8 + PICCO_FLOW_LEVELS + 2] = 99;      /* active > pairs */
+    uint32_t fnv = picco_flow_fnv(buf, slen - 4);
+    memcpy(buf + slen - 4, &fnv, 4);
+    assert(!picco_flow_unpack(&h, buf, slen));
+    assert(memcmp(&h, &before, sizeof(h)) == 0);
+    slen = picco_flow_pack(&g, buf, sizeof(buf));
+    int plen_off = 8 + PICCO_FLOW_LEVELS + 4;
+    buf[plen_off + PICCO_FLOW_MAX_PAIRS] = 200;  /* path cell OOB */
+    if (!buf[plen_off]) buf[plen_off] = 1;
+    fnv = picco_flow_fnv(buf, slen - 4);
+    memcpy(buf + slen - 4, &fnv, 4);
+    assert(!picco_flow_unpack(&h, buf, slen));
+    assert(memcmp(&h, &before, sizeof(h)) == 0);
+
     printf("all flow tests passed\n");
     return 0;
 }

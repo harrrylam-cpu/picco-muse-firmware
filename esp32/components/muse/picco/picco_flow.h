@@ -465,57 +465,86 @@ static int picco_flow_unpack(picco_flow_t *g, const uint8_t *buf, int len)
     if (picco_flow_fnv(buf, len - 4) != want) return 0;
     if (buf[3] >= PICCO_FLOW_LEVELS) return 0;
 
-    picco_flow_t t;
-    picco_flow_init(&t);
-    memcpy(&t.solved_mask, buf + 4, 4);
-    if (t.solved_mask >> PICCO_FLOW_LEVELS) return 0;
-    memcpy(t.best, buf + 8, PICCO_FLOW_LEVELS);
-    picco_flow_load_level(&t, buf[3]);
+    /* Two-phase validate-then-commit: no stack picco_flow_t
+     * (~7.7 KB with undo snapshots) — open_flow runs on the UI
+     * task (16 KB, 10 KB reduced fallback) under hub frames, so
+     * the old tmp local was a stack-overflow crash class.
+     * Validation reads only buf plus the level table; *g is
+     * touched only after every check passes, preserving the
+     * failure-leaves-*g-unchanged contract. */
+    const picco_flow_level_t *lv = &PICCO_FLOW_LEVEL_TABLE[buf[3]];
+    int n = lv->n, pairs = lv->pairs;
+    uint32_t solved_mask;
+    memcpy(&solved_mask, buf + 4, 4);
+    if (solved_mask >> PICCO_FLOW_LEVELS) return 0;
     const uint8_t *p = buf + 8 + PICCO_FLOW_LEVELS;
-    memcpy(&t.moves, p, 2); p += 2;
-    t.active = *p++;
-    t.won = *p++;
-    if (t.active > t.pairs || t.won > 1) return 0;
-    memcpy(t.path_len, p, PICCO_FLOW_MAX_PAIRS);
-    p += PICCO_FLOW_MAX_PAIRS;
-    memcpy(t.path, p, sizeof(t.path));
+    int active = p[2], won = p[3];
+    if (active > pairs || won > 1) return 0;
+    const uint8_t *path_len = p + 4;
+    const uint8_t *path = path_len + PICCO_FLOW_MAX_PAIRS;
+
+    uint8_t endpoint[PICCO_FLOW_MAX_CELLS];
+    memset(endpoint, 0, sizeof(endpoint));
+    for (int i = 0; i < n * n; i++)
+        if (lv->ends[i] == 'x')
+            endpoint[i] =
+                (uint8_t)picco_flow_sol_colour(lv->solution[i]);
 
     /* Validate paths: contiguous, unique, start at an endpoint,
-     * no foreign endpoint inside, lengths in range. */
+     * no foreign endpoint inside, lengths in range. Range-check
+     * the first cell before the endpoint lookup (the old code
+     * indexed endpoint[] with an unchecked save byte). */
     uint8_t seen[PICCO_FLOW_MAX_CELLS];
     memset(seen, 0, sizeof(seen));
+    int filled = 0, connected = 0;
     for (int c = 0; c < PICCO_FLOW_MAX_PAIRS; c++) {
-        if (c >= t.pairs) {
-            if (t.path_len[c]) return 0;
+        if (c >= pairs) {
+            if (path_len[c]) return 0;
             continue;
         }
-        int l = t.path_len[c];
-        if (l > t.n * t.n) return 0;
+        int l = path_len[c];
+        if (l > n * n) return 0;
         if (!l) continue;
-        if (t.endpoint[t.path[c][0]] != c + 1) return 0;
+        const uint8_t *pc = path + c * PICCO_FLOW_MAX_CELLS;
+        if (pc[0] >= n * n || endpoint[pc[0]] != c + 1) return 0;
         for (int i = 0; i < l; i++) {
-            int cell = t.path[c][i];
-            if (cell >= t.n * t.n || seen[cell]) return 0;
+            int cell = pc[i];
+            if (cell >= n * n || seen[cell]) return 0;
             seen[cell] = 1;
-            if (t.endpoint[cell] && t.endpoint[cell] != c + 1)
+            if (endpoint[cell] && endpoint[cell] != c + 1)
                 return 0;
             if (i) {
-                int prev = t.path[c][i - 1];
-                int dist = (cell / t.n > prev / t.n
-                                ? cell / t.n - prev / t.n
-                                : prev / t.n - cell / t.n) +
-                           (cell % t.n > prev % t.n
-                                ? cell % t.n - prev % t.n
-                                : prev % t.n - cell % t.n);
+                int prev = pc[i - 1];
+                int dist = (cell / n > prev / n
+                                ? cell / n - prev / n
+                                : prev / n - cell / n) +
+                           (cell % n > prev % n
+                                ? cell % n - prev % n
+                                : prev % n - cell % n);
                 if (dist != 1) return 0;
             }
         }
+        filled += l;
+        /* Colour connected: both path ends on its endpoints.
+         * Cells are proven unique above, so filled == n*n is
+         * exactly coverage 100. */
+        if (l >= 2 && endpoint[pc[l - 1]] == c + 1 &&
+            pc[0] != pc[l - 1])
+            connected++;
     }
-    picco_flow_rebuild_grid(&t);
-    int should_win = picco_flow_coverage(&t) == 100 &&
-                     picco_flow_connected(&t) == t.pairs;
-    if (t.won != should_win) return 0;
-    *g = t;
+    int should_win = filled == n * n && connected == pairs;
+    if (won != should_win) return 0;
+
+    picco_flow_init(g);
+    g->solved_mask = solved_mask;
+    memcpy(g->best, buf + 8, PICCO_FLOW_LEVELS);
+    picco_flow_load_level(g, buf[3]);
+    memcpy(&g->moves, p, 2);
+    g->active = (uint8_t)active;
+    g->won = (uint8_t)won;
+    memcpy(g->path_len, path_len, PICCO_FLOW_MAX_PAIRS);
+    memcpy(g->path, path, sizeof(g->path));
+    picco_flow_rebuild_grid(g);
     return 1;
 }
 
