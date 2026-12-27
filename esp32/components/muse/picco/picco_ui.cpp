@@ -54080,8 +54080,10 @@ static void apply_key(int key)
         pomo_action(3);
         break;
     case HUB_HIGHLIGHTS:
-        if (key == PICCO_KEY_DOWN) highlights_action(8);
-        else if (key == PICCO_KEY_UP) highlights_action(9);
+        /* Pager rows are 10/11; 8/9 are the 9th/10th highlights and
+         * would arm (then confirm) delete instead of paging. */
+        if (key == PICCO_KEY_DOWN) highlights_action(10);
+        else if (key == PICCO_KEY_UP) highlights_action(11);
         else { go_back(); return; }
         break;
     case HUB_COMICS:
