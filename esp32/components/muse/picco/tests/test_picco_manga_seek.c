@@ -207,6 +207,13 @@ int main(void)
     assert(picco_manga_jpeg_load_err(2L * 1024 * 1024, true) == 0);
     assert(picco_manga_jpeg_load_err(3L * 1024 * 1024, false) == 0x106);
     assert(picco_manga_jpeg_load_err(1024, true) == 0);
+    /* GIF decode width tiers keep file+scratch feasible. */
+    assert(picco_manga_gif_dw(512u * 1024u, 480) == 320);
+    assert(picco_manga_gif_dw(1024u * 1024u, 480) == 240);
+    assert(picco_manga_gif_dw(1408u * 1024u, 960) == 160);
+    assert(picco_manga_gif_dw(PICCO_MANGA_GIF_MAX_BYTES, 480) == 120);
+    assert(picco_manga_gif_dw(PICCO_MANGA_GIF_MAX_BYTES + 1u, 480) == 0);
+    assert(picco_manga_gif_dw(0, 480) == 0);
     /* Finished gate: landing on the last page (open/seek save
      * before render) must not mark .mread until that page's
      * render actually succeeded -- a lone progressive/corrupt

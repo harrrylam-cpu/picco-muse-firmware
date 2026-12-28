@@ -882,7 +882,7 @@ static inline bool picco_cover_file_feasible(uint32_t size)
 }
 
 /* A kept CBZ page can actually show: JPEG/PNG/GIF/BMP (GIF via the
- * Comics LZW decoder, capped at 4 MiB whole-entry; BMP decoded from
+ * Comics LZW decoder, capped at 1792 KiB whole-entry; BMP decoded from
  * the extracted entry like a folder BMP, 54-byte header minimum;
  * WebP entries are listed but refused at render)
  * in an entry picco_zip_extract will serve (stored/deflate, not
@@ -908,7 +908,7 @@ static inline bool picco_cbz_page_renderable(const char *name, uint16_t method,
     if (usize == 0 || csize == 0) return false;
     if (usize > 8u * 1024u * 1024u || csize > 8u * 1024u * 1024u) return false;
     if (!picco_zip_extract_feasible(method, csize, usize)) return false;
-    if (gif && usize > 4u * 1024u * 1024u) return false;   /* whole-entry GIF cap */
+    if (gif && usize > 1792u * 1024u) return false;   /* feasible GIF cap */
     if (method == 0 && csize != usize) return false;
     return true;
 }
@@ -932,7 +932,7 @@ static inline bool picco_folder_page_renderable(const char *name,
     if (!strcmp(ext, ".png")) return size >= 33;
     if (!strcmp(ext, ".bmp")) return size >= 54;
     if (!strcmp(ext, ".gif"))
-        return size >= 14 && size <= 4u * 1024u * 1024u;   /* header+LSD, whole-file cap */
+        return size >= 14 && size <= 1792u * 1024u;   /* header+LSD, feasible cap */
     if (!strcmp(ext, ".raw")) return size >= 480;
     return false;
 }

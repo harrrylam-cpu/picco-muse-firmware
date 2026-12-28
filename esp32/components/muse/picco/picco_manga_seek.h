@@ -327,6 +327,22 @@ static inline int picco_manga_jpeg_load_err(long sz, bool alloc_ok)
     return 0;
 }
 
+/* Manga GIF decode width: box-average scratch is 7 B/px
+ * (sums+counts+tmp) + 16 KiB LZW, held beside the whole GIF file.
+ * At 480x800 scratch alone is ~2.3 MB, past the ~1.8 MB free
+ * beside retained caches+gray, so every GIF page failed NO_MEM
+ * and retried 4x. Decode narrower as the file grows so
+ * file+scratch stays feasible; past the cap is deterministic. */
+#define PICCO_MANGA_GIF_MAX_BYTES (1792u * 1024u)
+static inline int picco_manga_gif_dw(size_t len, int W)
+{
+    if (len == 0 || len > PICCO_MANGA_GIF_MAX_BYTES || W <= 0) return 0;
+    int dw = len <= 512u * 1024u ? 320
+             : len <= 1024u * 1024u ? 240
+             : len <= 1408u * 1024u ? 160 : 120;
+    return dw < W ? dw : W;
+}
+
 /* Chapter jump that lands where Harry already is is no jump. */
 static inline int picco_manga_jump_or_none(int cur, int target)
 {

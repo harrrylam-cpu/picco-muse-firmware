@@ -2016,8 +2016,10 @@ static esp_err_t manga_page_gray(int page_idx, uint8_t *gray) { return manga_pag
 static esp_err_t manga_gif_gray(const uint8_t *img, size_t len,
                                 uint8_t *gray, int W, int H)
 {
-    int dw = W < 480 ? W : 480;
-    int dh = H * dw / W;
+    int dw = picco_manga_gif_dw(len, W);
+    if (dw <= 0) return ESP_ERR_NOT_SUPPORTED;
+    int dh = dw * 800 / 480;
+    if (dh > H) dh = H;
     if (dh < 1) dh = 1;
     uint8_t *tmp = gray;
     if (dw != W || dh != H) {
@@ -2074,7 +2076,7 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         if (cerr == ESP_ERR_NOT_SUPPORTED &&
             picco_fmt_image_decodable(gimg, glen))
             gerr = picco_fmt_image_sized(gimg, glen, gray, W, H);
-        else if (glen >= 13 && glen <= 4u * 1024u * 1024u &&
+        else if (glen >= 13 && glen <= PICCO_MANGA_GIF_MAX_BYTES &&
             !memcmp(gimg, "GIF8", 4))
             gerr = manga_gif_gray(gimg, glen, gray, W, H);
         else if (glen >= 54 && !memcmp(gimg, "BM", 2) &&
@@ -2117,9 +2119,9 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         if (err != ESP_OK)
             ESP_LOGW(TAG, "page %s: picture didn't decode (%s)", s_manga_pages[page_idx].name, esp_err_to_name(err));
     } else if (got >= 6 && !memcmp(hdr, "GIF8", 4)) {
-        /* GIF page: whole file (4 MiB cap) into the Comics decoder. */
+        /* GIF page: whole file (feasible cap) into the Comics decoder. */
         long sz = (fseek(f, 0, SEEK_END) == 0) ? ftell(f) : -1;
-        if (sz <= 0 || sz > 4 * 1024 * 1024) {
+        if (sz <= 0 || sz > (long)PICCO_MANGA_GIF_MAX_BYTES) {
             err = ESP_ERR_NOT_SUPPORTED;
         } else {
             uint8_t *img = (uint8_t *)heap_caps_malloc((size_t)sz,
