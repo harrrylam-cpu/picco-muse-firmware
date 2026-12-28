@@ -434,21 +434,22 @@ void picco_reader_forget(const char *path)
  * power loss mid-write can't truncate the saved place away. The path line
  * makes a 32-bit hash collision detectable instead of silently sharing a
  * position between two books/chapters. */
-static void state_write(const char *sp, unsigned pos, const char *owner)
+static bool state_write(const char *sp, unsigned pos, const char *owner)
 {
     mkdir("/sdcard/.picco_state", 0775);
     char tmp[140];
     snprintf(tmp, sizeof(tmp), "%s.tmp", sp);
     FILE *f = fopen(tmp, "wb");
-    if (!f) return;
+    if (!f) return false;
     bool ok = fprintf(f, "%u\n%s\n", pos, owner) >= 0;
     if (fclose(f) != 0) ok = false;
-    if (!ok) { remove(tmp); return; }
+    if (!ok) { remove(tmp); return false; }
     /* Shared swap: FAT rename won't overwrite, and a .bak holding
      * the only saved position survives until the new one lands. */
     char bak[140];
     snprintf(bak, sizeof(bak), "%s.bak", sp);
-    if (!picco_store_swap_in(tmp, sp, bak)) remove(tmp);
+    if (!picco_store_swap_in(tmp, sp, bak)) { remove(tmp); return false; }
+    return true;
 }
 
 
@@ -578,11 +579,12 @@ static void manga_save_pos(void)
                                  s_manga_preserved_idx,
                                  s_manga_preserve_moved))
         return;
-    if (s_manga_idx != s_manga_preserved_idx)
-        s_manga_preserve_moved = true;
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
-    state_write(sp, (unsigned)s_manga_idx, s_manga_src);
+    bool mpos_ok = state_write(sp, (unsigned)s_manga_idx, s_manga_src);
+    s_manga_preserve_moved = picco_manga_preserve_moved_after(
+        s_manga_preserve_moved, s_manga_idx, s_manga_preserved_idx,
+        mpos_ok);
     /* Total pages beside the position: a .cbz cannot be counted
      * from the shelf without opening it (disturbing the chapter
      * being read), so its label read "p. 12" with no denominator.
@@ -590,7 +592,8 @@ static void manga_save_pos(void)
     if (strcmp(s_mpag_src, s_manga_src) != 0 ||
         s_mpag_count != s_manga_count) {
         state_path_ext(s_manga_src, "mpag", sp, sizeof(sp));
-        state_write(sp, (unsigned)s_manga_count, s_manga_src);
+        bool mpag_ok = state_write(sp, (unsigned)s_manga_count,
+                                   s_manga_src);
         /* Chapter grew past its finished count: drop the stale
          * .mread so it leaves the Read lane until the new last
          * page. Checked only on chapter/total change, not per turn. */
@@ -610,7 +613,7 @@ static void manga_save_pos(void)
                 remove(bak);
             }
         }
-        if (!clear_failed) {
+        if (picco_manga_mpag_record_after(mpag_ok, clear_failed)) {
             strlcpy(s_mpag_src, s_manga_src, sizeof(s_mpag_src));
             s_mpag_count = s_manga_count;
         }

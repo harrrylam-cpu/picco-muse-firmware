@@ -63,6 +63,24 @@ static inline bool picco_manga_pos_save_ok(bool preserve, int idx,
     return !preserve || moved || idx != preserved_idx;
 }
 
+/* Latches after a position/total save attempt: preserve_moved
+ * sets only when the .mpos write actually landed (a failed write
+ * latching it let returning to the clamp overwrite the real
+ * saved place past the present count); the .mpag total records
+ * as handled only when its write landed and the stale-.mread
+ * clear did not fail. */
+static inline bool picco_manga_preserve_moved_after(bool moved, int idx,
+                                                    int preserved_idx,
+                                                    bool write_ok)
+{
+    return moved || (write_ok && idx != preserved_idx);
+}
+static inline bool picco_manga_mpag_record_after(bool write_ok,
+                                                 bool clear_failed)
+{
+    return write_ok && !clear_failed;
+}
+
 /* May the chapter mark itself finished (.mread, Read lane)?
  * Landing on the last page is not seeing it: open/seek save the
  * position BEFORE the render, and a lone progressive/corrupt last

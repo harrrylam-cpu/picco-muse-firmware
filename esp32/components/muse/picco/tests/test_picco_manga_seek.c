@@ -234,6 +234,17 @@ int main(void)
     assert(picco_manga_cap_grow_target(1024, 1024) == 1024);
     assert(picco_manga_cap_grow_target(0, 1024) == 1024);
     assert(picco_manga_cap_grow_target(700, 1024) == 1024);
+    /* Save latches only on a landed write: a failed .mpos write
+     * must not set preserve_moved (returning to the clamp would
+     * overwrite the real saved place), and a failed .mpag write
+     * or failed .mread clear must not record the total handled. */
+    assert(picco_manga_preserve_moved_after(false, 3, 5, true));
+    assert(!picco_manga_preserve_moved_after(false, 3, 5, false));
+    assert(!picco_manga_preserve_moved_after(false, 5, 5, true));
+    assert(picco_manga_preserve_moved_after(true, 5, 5, false));
+    assert(picco_manga_mpag_record_after(true, false));
+    assert(!picco_manga_mpag_record_after(false, false));
+    assert(!picco_manga_mpag_record_after(true, true));
     puts("manga_seek ok");
     return 0;
 }
