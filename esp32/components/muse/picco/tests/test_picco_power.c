@@ -85,6 +85,64 @@ int main(void)
     assert(picco_power_release_wait_done(false, 60000));
     assert(PICCO_POWER_RELEASE_WAIT_MS == 10000);
 
+    /* Boot/wake Power swallow: only the press already down at the
+     * first poll is swallowed, never re-armed. Wake press released
+     * at 1.2 s, double-Power second press at 1.5 s must pass (the
+     * old <3 s arming swallowed it, killing double-Power=Home). */
+    {
+        picco_boot_swallow_t s = {0};
+        assert(picco_boot_swallow_step(&s, true, true, false, true, 800000)
+               == PICCO_BOOT_SWALLOW);
+        assert(picco_boot_swallow_step(&s, false, false, true, false, 1200000)
+               == PICCO_BOOT_SWALLOW);
+        assert(picco_boot_swallow_step(&s, true, true, false, true, 1500000)
+               == PICCO_BOOT_PASS);
+        assert(picco_boot_swallow_step(&s, false, false, true, false, 1700000)
+               == PICCO_BOOT_PASS);
+    }
+    /* First poll up (timer wake): a press inside 3 s is Harry's. */
+    {
+        picco_boot_swallow_t s = {0};
+        assert(picco_boot_swallow_step(&s, false, false, false, false, 500000)
+               == PICCO_BOOT_PASS);
+        assert(picco_boot_swallow_step(&s, true, true, false, true, 1000000)
+               == PICCO_BOOT_PASS);
+    }
+    /* Held wake press hands over at 3.5 s for hold-to-off. */
+    {
+        picco_boot_swallow_t s = {0};
+        assert(picco_boot_swallow_step(&s, true, true, false, true, 800000)
+               == PICCO_BOOT_SWALLOW);
+        assert(picco_boot_swallow_step(&s, true, false, false, true, 3400000)
+               == PICCO_BOOT_SWALLOW);
+        assert(picco_boot_swallow_step(&s, true, false, false, true, 3500000)
+               == PICCO_BOOT_HANDOVER);
+        assert(picco_boot_swallow_step(&s, false, false, true, false, 4400000)
+               == PICCO_BOOT_PASS);
+    }
+    /* Late first poll (>3 s) with wake press still held: release
+     * is swallowed, not handed back as Select/sleep. */
+    {
+        picco_boot_swallow_t s = {0};
+        assert(picco_boot_swallow_step(&s, true, true, false, true, 4000000)
+               == PICCO_BOOT_SWALLOW);
+        assert(picco_boot_swallow_step(&s, false, false, true, false, 4200000)
+               == PICCO_BOOT_SWALLOW);
+        assert(picco_boot_swallow_step(&s, true, true, false, true, 4500000)
+               == PICCO_BOOT_PASS);
+    }
+    /* Wake press too short to debounce: raw up, never pressed, no
+     * release event -- disarm instead of eating the next press. */
+    {
+        picco_boot_swallow_t s = {0};
+        assert(picco_boot_swallow_step(&s, true, false, false, false, 800000)
+               == PICCO_BOOT_SWALLOW);
+        assert(picco_boot_swallow_step(&s, false, false, false, false, 900000)
+               == PICCO_BOOT_PASS);
+        assert(picco_boot_swallow_step(&s, true, true, false, true, 1500000)
+               == PICCO_BOOT_PASS);
+    }
+
     puts("power ok");
     return 0;
 }

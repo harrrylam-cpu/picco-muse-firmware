@@ -125,3 +125,55 @@ static inline bool picco_power_release_wait_done(bool released,
 {
     return released || waited_ms >= PICCO_POWER_RELEASE_WAIT_MS;
 }
+
+/* Boot/wake Power swallow: the press that powered the device on
+ * must not sleep the screen when let go. Arm ONLY if Power is
+ * already down at the first poll (that is the wake press); never
+ * re-arm. The old rule armed on any press starting before 3 s, so
+ * a double-Power for Home at 1.0/1.5 s was swallowed whole, and a
+ * wake press still held at a first poll after 3 s was not
+ * swallowed at all, so its release acted as Select/sleep. A wake
+ * press held on purpose hands over at 3.5 s (and at least 900 ms
+ * after arming, so a late first poll cannot hand back a press
+ * Harry is about to release) for hold-to-off. */
+typedef struct {
+    bool decided;
+    bool armed;
+    int64_t armed_us;
+} picco_boot_swallow_t;
+
+typedef enum {
+    PICCO_BOOT_PASS = 0,   /* deliver this poll's Power events */
+    PICCO_BOOT_SWALLOW,    /* drop them */
+    PICCO_BOOT_HANDOVER,   /* synthesize a fresh PRESS now */
+} picco_boot_swallow_action_t;
+
+static inline picco_boot_swallow_action_t
+picco_boot_swallow_step(picco_boot_swallow_t *s, bool raw_down,
+                        bool press_event, bool release_event,
+                        bool pressed, int64_t now_us)
+{
+    if (!s->decided) {
+        s->decided = true;
+        s->armed = raw_down;
+        s->armed_us = now_us;
+        return s->armed ? PICCO_BOOT_SWALLOW : PICCO_BOOT_PASS;
+    }
+    if (!s->armed) return PICCO_BOOT_PASS;
+    if (release_event) {
+        s->armed = false;
+        return PICCO_BOOT_SWALLOW;
+    }
+    if (!raw_down && !pressed && !press_event) {
+        /* Wake press too short to debounce: no release event is
+         * coming, so disarm rather than eat the next press. */
+        s->armed = false;
+        return PICCO_BOOT_PASS;
+    }
+    if (pressed && now_us >= 3500000 &&
+        now_us - s->armed_us >= 900000) {
+        s->armed = false;
+        return PICCO_BOOT_HANDOVER;
+    }
+    return PICCO_BOOT_SWALLOW;
+}

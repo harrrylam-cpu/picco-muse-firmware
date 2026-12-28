@@ -1270,20 +1270,19 @@ static unsigned poll_buttons(void)
         ESP_LOGD(TAG, "buttons: pwr=0x%x up=0x%x down=0x%x aux=0x%x", pwr, up, dn, aux);
     }
     /* The press that powered the device on (a finger still on the button, or the
-     * emulator holding Power at boot) must not sleep the screen when it's let go. */
-    static bool s_boot_power_swallow;
-    if ((pwr & MUSE_BTN_TALK_PRESS) && esp_timer_get_time() < 3000000) s_boot_power_swallow = true;
-    if (s_boot_power_swallow) {
-        if (pwr & MUSE_BTN_TALK_RELEASE) s_boot_power_swallow = false;
-        pwr = 0;
-        /* Still holding Power well past boot (Harry: can't power
-         * off): hand the press over now, so hold-to-off can fire
-         * instead of the boot swallow eating the whole hold. */
-        if (s_boot_power_swallow && s_btn_power.pressed &&
-            esp_timer_get_time() >= 3500000) {
-            s_boot_power_swallow = false;
-            pwr = MUSE_BTN_TALK_PRESS;
-        }
+     * emulator holding Power at boot) must not sleep the screen when it's let go.
+     * Only the press down at the first poll is swallowed (picco_power.h);
+     * later presses -- double-Power for Home included -- always pass. */
+    static EXT_RAM_BSS_ATTR picco_boot_swallow_t s_boot_swallow;
+    switch (picco_boot_swallow_step(
+                &s_boot_swallow,
+                gpio_get_level(PICCO_GPIO_BTN_POWER) == 0,
+                (pwr & MUSE_BTN_TALK_PRESS) != 0,
+                (pwr & MUSE_BTN_TALK_RELEASE) != 0,
+                s_btn_power.pressed, esp_timer_get_time())) {
+    case PICCO_BOOT_SWALLOW: pwr = 0; break;
+    case PICCO_BOOT_HANDOVER: pwr = MUSE_BTN_TALK_PRESS; break;
+    case PICCO_BOOT_PASS: break;
     }
     unsigned mask = 0;
     if (pwr & MUSE_BTN_TALK_PRESS) mask |= MUSE_BTN_POWER_PRESS;
