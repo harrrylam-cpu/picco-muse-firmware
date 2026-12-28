@@ -580,6 +580,12 @@ static int64_t s_seen_stamp = -1;
 static const char *seen_text(void)
 {
     struct stat st;
+    /* Crash mid-compaction parks the stamps in .bak: promote it
+     * before reading, or the shelf loses every stamp and the next
+     * append shadows the .bak for good. */
+    if (stat("/sdcard/.picco_state/seen.txt", &st) != 0 ||
+        st.st_size == 0)
+        picco_bak_restore("/sdcard/.picco_state/seen.txt");
     if (stat("/sdcard/.picco_state/seen.txt", &st) != 0 ||
         st.st_size < 0 || st.st_size > 262144) {
         free(s_seen_buf);
@@ -628,6 +634,8 @@ static int64_t series_seen_ts(const char *path)
 static void series_mark_seen(const char *path)
 {
     mkdir("/sdcard/.picco_state", 0777);
+    /* Never append a fresh canonical over a .bak-only history. */
+    if (!picco_bak_restore("/sdcard/.picco_state/seen.txt")) return;
     /* seen.txt grows one line per series open and is scanned per
      * series on the shelf: compact to the newest 200 lines once it
      * passes 64 KB so the shelf scan stays bounded. Best-effort:
@@ -1334,6 +1342,19 @@ static void reddit_read_load(void)
     if (s_reddit_read_no_save &&
         esp_timer_get_time() < s_reddit_read_retry_us)
         return;   /* failed load: retry at most every 30 s */
+    /* Crash mid-rewrite parks the lane in .bak: promote it to
+     * canonical now. Reading the .bak without promoting left the
+     * canonical missing, so the next mark's append created a
+     * one-entry canonical that shadowed the whole stored lane on
+     * the next boot. Unprobed state blocks like a failed load. */
+    if (!picco_bak_restore("/sdcard/.picco_state/reddit-read.txt")) {
+        if (!s_reddit_read_no_save)
+            ESP_LOGW("picco.hub", "reddit read restore blocked: "
+                                  "not saving over the stored lane");
+        s_reddit_read_no_save = true;
+        s_reddit_read_retry_us = esp_timer_get_time() + 30000000LL;
+        return;
+    }
     bool retrying = s_reddit_read_no_save;
     /* Marks made while blocked live in RAM (and appended to the
      * file); snapshot them so the stored lane can load underneath
@@ -1521,7 +1542,11 @@ static void reddit_mark_read(const picco_reddit_post_t &post)
     for (char *c = r.title; *c; c++)
         if (*c == '\t' || *c == '\n' || *c == '\r') *c = ' ';
     if (evicted) { reddit_read_rewrite(); return; }
-    if (picco_sd_mounted()) {
+    /* Append only over a proven canonical: a .bak-only lane must
+     * be promoted first, never shadowed by a fresh one-entry file.
+     * Blocked appends live in RAM and merge on the retry load. */
+    if (picco_sd_mounted() &&
+        picco_bak_restore("/sdcard/.picco_state/reddit-read.txt")) {
         mkdir("/sdcard/.picco_state", 0777);
         FILE *f = fopen("/sdcard/.picco_state/reddit-read.txt", "ab+");
         if (f) {
