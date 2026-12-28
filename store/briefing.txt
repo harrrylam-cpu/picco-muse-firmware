@@ -1,12 +1,13 @@
 dash briefing - Sun Dec 27, 2026,
-4:54 p.m. MST
+6:08 p.m. MST
 
-Hey Harry - dash here, Sunday late
-afternoon: Canada is calling for
-diplomacy as U.S.-Cuba tensions rise,
-Ukraine says it hit a Russian missile
-plant using only its own missiles for
-the first time, and Serbia's official
+Hey Harry - dash here, Sunday
+evening: Caribbean nations are
+offering to mediate between the U.S.
+and Cuba while Canada urges
+diplomacy, Ukraine says it hit a
+Russian missile plant with only its
+own missiles, and Serbia's official
 count confirms Radomir Saicic's
 landslide. At home, Richmond's No. 9
 Restaurant is in its final hours and
@@ -30,17 +31,24 @@ and Tuesday.
   Dec. 23 near Denman and Comox; call
   911 if seen (VPD).
 
-- CANADA: Foreign Affairs Minister
-  Anita Anand urged a diplomatic
-  resolution respecting international
-  law as U.S.-Cuba tensions rise, and
-  warned Canadians to avoid non-
-  essential travel to Cuba (Global
-  Affairs Canada). Dominican
+- CANADA/CUBA: Foreign Affairs
+  Minister Anita Anand urged a
+  diplomatic resolution respecting
+  international law and warned
+  Canadians to avoid non-essential
+  travel to Cuba (Global Affairs
+  Canada). CARICOM offered Sunday to
+  mediate between Washington and
+  Havana, though Trinidad and Tobago
+  disassociated itself and Guyana
+  reserved its position (AP). Trump
+  told Fox News the U.S. has "a chance
+  to free Cuba" (Fox News). Dominican
   authorities seized 70,000 gallons of
-  diesel from the Cuba-bound MV GRACE,
-  with U.S. agencies helping inspect
-  it (Global News). Canadian astronaut
+  diesel from the Cuba-bound MV GRACE
+  (Global News).
+
+- CANADA/SPACE: Canadian astronaut
   Joshua Kutryk and NASA's Anil Menon
   finished today's 6h09m spacewalk
   after installing the spare ISS
@@ -58,18 +66,20 @@ and Tuesday.
   (CRTA, AP). Certification is still
   pending.
 
-- WORLD 2: Ukraine struck the
-  Elektrodetal plant in Karachev,
-  Russia, which makes components for
-  Iskander and Kinzhal missiles, using
-  only Ukrainian FP-5, Neptune, Sapsan
-  and FP-7 missiles - a first,
+- WORLD 2: Russian attacks killed at
+  least 12 people across Ukraine on
+  Sunday, four each in Donetsk and
+  Kharkiv regions (AP, Al Jazeera).
+  Ukraine struck the Elektrodetal
+  plant in Karachev, Russia, which
+  makes components for Iskander and
+  Kinzhal missiles, using only
+  Ukrainian missiles - a first,
   President Zelenskyy said (Reuters).
   Bryansk's governor said missiles hit
   Karachev, wounding three and
-  damaging 160+ homes, but did not
-  mention the plant; factory damage is
-  unconfirmed (Reuters, AFP).
+  damaging 160+ homes; factory damage
+  is unconfirmed (Reuters, AFP).
 
 - WORLD 3: At Sunday's Beirut funeral
   for Hezbollah military chief Abu
@@ -85,32 +95,21 @@ and Tuesday.
   stadium late Saturday; the toll is
   provisional (Reuters).
 
-- U.S. WEATHER: A nor'easter
-  strengthening off the East Coast
-  tonight could affect about 60
-  million people across 14 states and
-  Washington, D.C., peaking Monday
-  with flood watches, coastal flooding
-  and gusts to 70 mph near
-  Massachusetts (AP, National Weather
-  Service). Heavy snow is forecast for
-  higher elevations inland (CNN).
-
-- TECH: Blackboard, offline worldwide
-  since Saturday after unauthorized
-  access affecting an isolated subset,
-  plans to start restoring later
-  today, taking 24-36 hours for most
-  (Blackboard). OpenAI manuscripts
-  made public today claim a proof of
-  the full Birch and Swinnerton-Dyer
-  conjecture, a million-dollar math
-  problem; no independent check yet
-  (OpenAI). Rogers says a third party
-  accessed an internal system; some
-  contact/account details may be
-  exposed, not financial info or
-  passwords (Rogers).
+- TECH: Trump said Sunday he will not
+  sign the Export Controls
+  Modernization Act tightening AI-chip
+  exports to China, but will let it
+  become law without his signature,
+  reversing a pledge three days
+  earlier (Reuters). Blackboard,
+  offline worldwide since Saturday
+  after unauthorized access, plans to
+  start restoring later today, taking
+  24-36 hours for most (Blackboard).
+  Rogers says a third party accessed
+  an internal system; some contact and
+  account details may be exposed, not
+  financial info or passwords (Rogers).
 
 - MANGA: Blue Box anime Season 3 was
   announced Dec. 27 right after the
@@ -119,15 +118,16 @@ and Tuesday.
   Season was confirmed Dec. 26 after
   its Season 2 finale, also with no
   date (official site, Anime News
-  Network). Even the Student Council
-  Has Its Holes! is getting a console
-  game from Entergram; no platforms or
-  date yet (Anime News Network).
+  Network). Horror manga creator
+  Hideshi Hino, of Panorama of Hell,
+  died Dec. 21 at 80, his daughter
+  announced Dec. 26 (Anime News
+  Network).
 
 Tap one. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Cuba, Ukraine strike, Serbia
+3. Cuba mediation, Ukraine, Serbia
 4. No. 9 closing, flood, manga
