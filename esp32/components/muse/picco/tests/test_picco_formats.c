@@ -89,6 +89,32 @@ int main(void)
     assert(picco_pdf_hex_decode("", 0, out, sizeof(out)) == 0);
     assert(picco_pdf_hex_decode("48zz", 4, out, sizeof(out)) == -1);
     assert(picco_pdf_hex_decode("48656C6C6F", 10, out, 4) == -1);
+    /* Segmented decode of a long hex string must split on an even
+     * digit count: one leading space made the first fixed 1024-char
+     * piece hold an odd digit count, padding a nibble and garbling
+     * every following byte pair. */
+    assert(picco_pdf_hex_segment_len("4865", 4, 1024) == 4);
+    assert(picco_pdf_hex_segment_len("486", 3, 1024) == 3);
+    {
+        static char hex[4096];
+        size_t hn = 0;
+        hex[hn++] = ' ';
+        for (int k = 0; k < 600; k++) { hex[hn++] = '4'; hex[hn++] = '1'; }
+        uint8_t seg_out[512];
+        size_t off = 0;
+        int total = 0;
+        while (off < hn) {
+            size_t seg = picco_pdf_hex_segment_len(hex + off, hn - off, 1024);
+            assert(seg > 0 && seg <= hn - off);
+            int nb = picco_pdf_hex_decode(hex + off, seg, seg_out,
+                                          sizeof(seg_out));
+            assert(nb >= 0);
+            for (int b = 0; b < nb; b++) assert(seg_out[b] == 'A');
+            total += nb;
+            off += seg;
+        }
+        assert(total == 600);
+    }
 
     /* Entity bodies: plain "& Jerry;" must not eat the word. */
     assert(picco_fmt_entity_body_ok("amp", 3));

@@ -188,6 +188,33 @@ static inline int picco_pdf_hex_decode(const char *s, size_t len, uint8_t *out, 
     return (int)o;
 }
 
+/* Length of the next segment when decoding a long hex string in
+ * pieces: the largest prefix of at most `max` chars (extended past
+ * `max` only through whitespace) holding an even number of hex
+ * digits, so no segment ends mid-byte. Splitting at a fixed char
+ * count instead padded a trailing nibble whenever whitespace made
+ * the digit count odd, shifting every following byte pair and
+ * garbling the rest of the string. A remainder with no even split
+ * (the final odd digit) is returned whole for spec padding. */
+static inline size_t picco_pdf_hex_segment_len(const char *s, size_t len,
+                                               size_t max)
+{
+    if (!s || len <= max) return len;
+    size_t digits = 0, best = 0;
+    for (size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                   (c >= 'A' && c <= 'F');
+        if (hex) {
+            if (digits >= 2 * max) break;   /* byte cap for the piece */
+            digits++;
+        }
+        if (digits > 0 && digits % 2 == 0) best = i + 1;
+        if (i + 1 >= max && best) break;
+    }
+    return best ? best : len;
+}
+
 /* A well-formed entity body (between '&' and ';'): a name, or '#' plus
  * digits/hex. Plain text like "Tom & Jerry; ..." contains a ';' soon
  * after the '&', and treating "& Jerry;" as an entity ate the word. */

@@ -2207,10 +2207,15 @@ static void pdf_stream_text(const char *s, size_t len, txt_t *t)
             if (j < len) {
                 uint8_t bytes[512];
                 bool first = true, utf16 = false;
-                for (size_t off = i + 1; off < j; off += 1024) {
-                    size_t seg = j - off > 1024 ? 1024 : j - off;
+                uint32_t pending_high = 0;   /* surrogate split by a segment */
+                for (size_t off = i + 1; off < j;) {
+                    /* Split on an even digit count, never mid-byte:
+                     * whitespace in a long hex string otherwise pads
+                     * a nibble and garbles every following pair. */
+                    size_t seg = picco_pdf_hex_segment_len(s + off, j - off, 1024);
                     int nb = picco_pdf_hex_decode(s + off, seg, bytes, sizeof(bytes));
                     if (nb < 0) break;
+                    off += seg;
                     size_t b = 0;
                     /* UTF-16BE (BOM) stays UTF-16 across segments;
                      * segment byte counts are even, pairs never split. */
@@ -2221,6 +2226,21 @@ static void pdf_stream_text(const char *s, size_t len, txt_t *t)
                     if (utf16) {
                         for (; b + 1 < (size_t)nb; b += 2) {
                             uint32_t cp = ((uint32_t)bytes[b] << 8) | bytes[b + 1];
+                            if (pending_high) {
+                                uint32_t hi = pending_high;
+                                pending_high = 0;
+                                if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                                    txt_char(t, 0x10000 + ((hi - 0xD800) << 10) +
+                                                    (cp - 0xDC00));
+                                    continue;
+                                }
+                                txt_char(t, hi);   /* lone, as before */
+                            }
+                            if (cp >= 0xD800 && cp <= 0xDBFF && b + 3 >= (size_t)nb &&
+                                off < j) {
+                                pending_high = cp;   /* low half next segment */
+                                continue;
+                            }
                             if (cp >= 0xD800 && cp <= 0xDBFF && b + 3 < (size_t)nb) {
                                 uint32_t lo = ((uint32_t)bytes[b + 2] << 8) | bytes[b + 3];
                                 if (lo >= 0xDC00 && lo <= 0xDFFF) {
