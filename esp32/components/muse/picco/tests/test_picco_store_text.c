@@ -305,6 +305,13 @@ int main(void)
         /* Only copy in .bak + good .part: lands, stale .bak gone. */
         f = fopen(tmp, "wb"); fputs("fresh weather", f); fclose(f);
         CHECK(picco_store_swap_in(tmp, path, bak));
+        /* Bak restore decision table. */
+        CHECK(picco_bak_decide(true, 5, false, false, 0, true) == PICCO_BAK_PRESENT);
+        CHECK(picco_bak_decide(false, 0, true, false, 0, true) == PICCO_BAK_ABSENT_OK);
+        CHECK(picco_bak_decide(false, 0, true, true, 5, false) == PICCO_BAK_RESTORE);
+        CHECK(picco_bak_decide(true, 0, false, true, 5, false) == PICCO_BAK_RESTORE);
+        CHECK(picco_bak_decide(true, 0, false, false, 0, true) == PICCO_BAK_PRESENT);
+        CHECK(picco_bak_decide(false, 0, false, true, 5, false) == PICCO_BAK_BLOCK);
         f = fopen(path, "rb"); CHECK(f != NULL);
         if (f) { CHECK(fgets(buf, sizeof(buf), f) != NULL &&
                        strcmp(buf, "fresh weather") == 0); fclose(f); }

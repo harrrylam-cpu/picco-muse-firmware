@@ -3801,14 +3801,9 @@ static bool fav_line_read(FILE *f, char *buf, size_t cap)
  * append, or the next append creates a fresh one-entry file and
  * the next compaction/unpin deletes the .bak with all prior
  * read state/pins. Same pattern as newsread/sync state restore. */
-static void restore_state_bak(const char *path)
+static bool restore_state_bak(const char *path)
 {
-    struct stat st;
-    if (stat(path, &st) == 0) return;
-    char bak[224];
-    if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak))
-        return;
-    if (stat(bak, &st) == 0) rename(bak, path);
+    return picco_bak_restore(path);
 }
 
 static bool index_load(void)
@@ -20589,6 +20584,11 @@ static void highlight_current_page(void)
         return;
     }
     mkdir("/sdcard/.picco_state", 0775);
+    if (!restore_state_bak(HIGHLIGHTS_FILE) ||
+        !restore_state_bak("/sdcard/Highlights.txt")) {
+        toast("Couldn't save highlight");
+        return;
+    }
     /* Same page tapped twice used to append the same record twice. */
     {
         FILE *f = fopen(HIGHLIGHTS_FILE, "rb");
@@ -20671,6 +20671,7 @@ static void highlights_load(void)
     s_hl_total = 0;
     s_hl_del_arm = -1;
     s_hl_del_arm_until_us = 0;
+    restore_state_bak(HIGHLIGHTS_FILE);
     FILE *f = fopen(HIGHLIGHTS_FILE, "rb");
     if (!f) return;
     /* Count, then read the window [total-offset-10, total-offset). */
@@ -22387,6 +22388,8 @@ static bool endcard_unfavorite(void)
 {
     if (!picco_fav_path_valid(s_doc_path) || !picco_sd_mounted())
         return false;
+    if (!restore_state_bak("/sdcard/.picco_state/favorites.txt"))
+        return false;
     FILE *f = fopen("/sdcard/.picco_state/favorites.txt", "rb");
     if (!f) return false;
     FILE *t = fopen("/sdcard/.picco_state/favorites.txt.tmp", "wb");
@@ -22401,6 +22404,7 @@ static bool endcard_unfavorite(void)
         }
         ok = fprintf(t, "%s\n", line) >= 0;
     }
+    if (ferror(f)) ok = false;   /* truncated rewrite loses tail pins */
     fclose(f);
     if (t && fclose(t) != 0) ok = false;
     if (!ok || !removed) {
@@ -22435,7 +22439,8 @@ static int endcard_favorite(void)
 {
     if (!picco_fav_path_valid(s_doc_path) || !picco_sd_mounted())
         return 0;
-    restore_state_bak("/sdcard/.picco_state/favorites.txt");
+    if (!restore_state_bak("/sdcard/.picco_state/favorites.txt"))
+        return 0;
     if (endcard_is_favorite()) return 2;
     mkdir("/sdcard/.picco_state", 0775);
     /* A torn last line (crash mid-append, USB edit without final

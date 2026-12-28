@@ -1,10 +1,12 @@
 /* Store text (weather/dashboard) pure helpers, host-tested
  * (tests/test_picco_store_text.c). */
 #pragma once
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* The Apps Script weather action answers HTTP 200 even when it
  * could not get a forecast ("Vancouver\n\nWeather unavailable:
@@ -99,6 +101,58 @@ static inline bool picco_store_swap_in(const char *tmp, const char *path,
     }
     remove(bak);
     return true;
+}
+
+/* .bak restore verdict for append stores (highlights/journal/
+ * favorites): a crash mid-swap parks history in .bak; appending
+ * a fresh canonical strands it and the next swap deletes it.
+ * Only both-ENOENT proves a fresh store. Empty canonical +
+ * nonempty .bak restores (crash after append-create). */
+typedef enum {
+    PICCO_BAK_PRESENT = 0,   /* canonical usable */
+    PICCO_BAK_ABSENT_OK,     /* both absent: fresh store */
+    PICCO_BAK_RESTORE,       /* promote .bak */
+    PICCO_BAK_BLOCK,         /* unprobed: caller must not append */
+} picco_bak_t;
+
+static inline picco_bak_t picco_bak_decide(bool main_ok, long main_size,
+                                           bool main_absent,
+                                           bool bak_ok, long bak_size,
+                                           bool bak_absent)
+{
+    if (main_ok && main_size > 0) return PICCO_BAK_PRESENT;
+    if (bak_ok && bak_size > 0 &&
+        (main_absent || (main_ok && main_size == 0)))
+        return PICCO_BAK_RESTORE;
+    if (main_absent && bak_absent) return PICCO_BAK_ABSENT_OK;
+    if (main_ok && main_size == 0 && bak_absent)
+        return PICCO_BAK_PRESENT;   /* legit empty store */
+    return PICCO_BAK_BLOCK;
+}
+
+/* Restore path.bak when needed. False = BLOCK: do not append,
+ * rewrite, or export over the stranded history. */
+static inline bool picco_bak_restore(const char *path)
+{
+    char bak[224];
+    if (!path || snprintf(bak, sizeof(bak), "%s.bak", path) >=
+                     (int)sizeof(bak))
+        return false;
+    struct stat st, bst;
+    errno = 0;
+    bool main_ok = stat(path, &st) == 0 && S_ISREG(st.st_mode);
+    bool main_absent = errno == ENOENT;
+    errno = 0;
+    bool bak_ok = stat(bak, &bst) == 0 && S_ISREG(bst.st_mode);
+    bool bak_absent = errno == ENOENT;
+    picco_bak_t v = picco_bak_decide(
+        main_ok, main_ok ? (long)st.st_size : 0, main_absent,
+        bak_ok, bak_ok ? (long)bst.st_size : 0, bak_absent);
+    if (v == PICCO_BAK_RESTORE) {
+        if (main_ok) remove(path);   /* empty canonical */
+        return rename(bak, path) == 0;
+    }
+    return v != PICCO_BAK_BLOCK;
 }
 
 /* The UI copies the store status while the fetch task writes it:

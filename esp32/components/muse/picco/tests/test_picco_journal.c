@@ -78,6 +78,15 @@ int main(void)
     fclose(f);
     assert(picco_journal_parse(buf, rd, back, 1) == 1);
     remove(tmp);
+    /* .bak-only journal: append restores history first. */
+    remove("/tmp/picco_journal_test.txt.bak");
+    f = fopen("/tmp/picco_journal_test.txt.bak", "wb");
+    assert(f); fputs("aaaa0009 256 100 1 1000\n", f); fclose(f);
+    assert(picco_journal_append(tmp, &e));
+    f = fopen(tmp, "rb"); assert(f);
+    rd = fread(buf, 1, sizeof(buf) - 1, f); fclose(f); buf[rd] = 0;
+    assert(strstr(buf, "aaaa0009") && strstr(buf, "abc12345"));
+    remove(tmp); remove("/tmp/picco_journal_test.txt.bak");
 
 /* Accumulation: finish then reopen keeps finished; open then
      * finish keeps open_seq; clear line tombstones; '-' rejected. */

@@ -1,5 +1,6 @@
 /* BOOX Picco — library read journal (see picco_journal.h). */
 #include "picco_journal.h"
+#include "picco_store_text.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,6 +147,7 @@ bool picco_journal_append(const char *file,
         dir[slash - file] = '\0';
         mkdir(dir, 0775);
     }
+    if (!picco_bak_restore(file)) return false;
     FILE *f = fopen(file, "ab+");
     if (!f) return false;
     /* Torn last line (crash mid-append, USB edit without final
