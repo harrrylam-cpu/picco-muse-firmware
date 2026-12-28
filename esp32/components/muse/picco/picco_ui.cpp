@@ -17781,6 +17781,8 @@ static bool s_story_waiting = false;        /* our live turn is out */
 static uint32_t s_story_turn = 0;           /* muse turn token we own */
 static uint32_t s_story_seq_drawn = 0;
 static bool s_story_saved = false;          /* a Continue exists */
+static bool s_story_unknown = false;        /* state exists, unreadable */
+static bool s_story_no_cache = false;       /* cache exists, unreadable */
 static picco_story_state_t s_story_saved_state = {};  /* its exact picks */
 static int64_t s_story_start_armed_until_us = 0;      /* Start-over arm */
 static int s_story_page = 0;                /* body page (story mode) */
@@ -18006,8 +18008,11 @@ static void story_show(const char *status)
     s_story_page = 0;
     s_story_offsets[0] = 0;
     s_story_has_next = false;
-    story_cache_chapter();
-    story_save_state();
+    if (!s_story_no_cache) {
+        story_cache_chapter();
+        story_save_state();
+    }
+    s_story_no_cache = false;
     request_draw();
 }
 
@@ -18036,6 +18041,15 @@ static void open_story(int mode)
     }
     picco_story_state_t saved;
     s_story_saved = story_load_state(&saved);
+    s_story_unknown = false;
+    if (!s_story_saved && picco_sd_mounted()) {
+        char path[96]; story_state_path(path, sizeof(path));
+        struct stat st;
+        char bak[112]; snprintf(bak, sizeof(bak), "%s.bak", path);
+        s_story_unknown =
+            (stat(path, &st) == 0 && st.st_size > 0) ||
+            (stat(bak, &st) == 0 && st.st_size > 0);
+    }
     if (s_story_saved) s_story_saved_state = saved;
     if (s_story_saved) {   /* setup rows show the saved story's picks */
         s_story.hero = saved.hero;
@@ -18062,7 +18076,7 @@ static void story_start(bool cont)
         s_story = s_story_saved_state;
     }
     if (!cont) {
-        if (s_story_saved &&
+        if ((s_story_saved || s_story_unknown) &&
             esp_timer_get_time() > s_story_start_armed_until_us) {
             s_story_start_armed_until_us = esp_timer_get_time() + 4000000LL;
             toast("Tap again to start over");
@@ -18079,6 +18093,16 @@ static void story_start(bool cont)
     if (story_load_cached()) {
         story_show("From your card - instant");
     } else {
+        char name[64];
+        if (picco_story_cache_name(&s_story, name, sizeof(name))) {
+            char path[176], bak[192];
+            snprintf(path, sizeof(path), "/sdcard/stories/%s", name);
+            snprintf(bak, sizeof(bak), "%s.bak", path);
+            struct stat st;
+            s_story_no_cache =
+                (stat(path, &st) == 0 && st.st_size > 0) ||
+                (stat(bak, &st) == 0 && st.st_size > 0);
+        }
         story_show_offline("Offline chapter - tap a choice for dash");
     }
 }
