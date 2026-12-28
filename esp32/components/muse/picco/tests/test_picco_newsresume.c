@@ -105,6 +105,13 @@ int main(void)
     assert(!picco_news_prepend_jump(true, 3, false));
     assert(!picco_news_prepend_jump(true, 0, true));
     assert(!picco_news_prepend_jump(false, 3, true));
+    bool jumped = false;
+    jumped = picco_news_jump_next(jumped, true, 0);   /* dup first */
+    assert(!jumped);
+    jumped = picco_news_jump_next(jumped, true, 2);   /* new later */
+    assert(jumped);
+    assert(picco_news_jump_next(jumped, true, 2));    /* stays latched */
+    assert(!picco_news_jump_next(false, false, 2));
     assert(picco_news_stale(1800000000LL, 0, 3600));
     assert(!picco_news_stale(0, 1800000000LL, 3600));
     assert(!picco_news_stale(1800000000LL, 1800000000LL - 1800, 3600));

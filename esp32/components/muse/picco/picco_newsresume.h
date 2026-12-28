@@ -236,6 +236,15 @@ static inline bool picco_news_prepend_jump(bool jump_requested,
     return jump_requested && first_merge && first_included > 0;
 }
 
+/* Per-batch jumped latch: a dup/read-only first stream merge must
+ * not consume the jump — later new articles still jump once. */
+static inline bool picco_news_jump_next(bool jumped, bool jump_requested,
+                                        int first_included)
+{
+    return jumped ||
+           picco_news_prepend_jump(jump_requested, first_included, !jumped);
+}
+
 static inline bool picco_news_topup_needed(int total, bool pending,
                                            bool busy)
 {

@@ -3192,6 +3192,7 @@ static char *s_news_archive;         /* PSRAM: latest-first archive, cap 200 */
 static bool s_news_append_pending;   /* top-up fired, append on arrival */
 static bool s_news_prepend_pending;  /* fresh batch fired, prepend on arrival */
 static bool s_news_prepend_jump;     /* tap New: land on the new #1 */
+static bool s_news_prepend_jumped;   /* this batch already jumped */
 static int s_news_stream_merged = 0; /* complete articles merged mid-stream */
 /* Batched persistence: merges/adopt/page turns only mark dirty;
  * the SD write happens once from the tick (debounced, capped) or
@@ -24092,6 +24093,7 @@ static bool news_merge_into_archive(const char *body, bool prepend,
     if (first_included_out) *first_included_out = first_included;
     if (prepend &&
         picco_news_prepend_jump(jump, first_included, first_merge)) {
+        s_news_prepend_jumped = true;
         news_set_page(0);   /* Harry: jump to the new articles */
     } else {
         /* Append: stay on the article on screen across the read
@@ -24135,6 +24137,7 @@ static bool news_start_prepend(bool jump)
     s_news_old_hash = picco_news_hash(s_news_body);
     s_news_prepend_pending = true;
     s_news_stream_merged = 0;
+    s_news_prepend_jumped = false;
     s_news_prepend_jump = jump;
     s_news_retry_prepend = true;
     s_news_retry_append = false;
@@ -25139,7 +25142,7 @@ static void news_stream_merge(const char *body, bool prepend)
     int n = picco_news_article_count(prefix);
     if (n > s_news_stream_merged &&
         news_merge_into_archive(prefix, prepend, s_news_prepend_jump,
-                                s_news_stream_merged == 0))
+                                !s_news_prepend_jumped))
         s_news_stream_merged = n;
     free(prefix);
 }
@@ -25193,7 +25196,7 @@ static void render_muse_chat(Screen &screen)
             s_news_live_seen_hash = picco_news_hash(body);
             int first_included = 0;
             if (news_merge_into_archive(body, true, jump,
-                                        s_news_stream_merged == 0,
+                                        !s_news_prepend_jumped,
                                         &first_included)) {
                 if (first_included > 0) toast("Newest articles");
             } else if (!s_news_archive[0]) {
@@ -53310,6 +53313,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
                 news_begin_new_batch();
             if (retry_prepend) {
                 s_news_prepend_pending = true;
+                s_news_prepend_jumped = false;
                 s_news_prepend_jump = true;
                 s_news_old_hash = picco_news_hash(s_news_body);
             } else if (retry_append) {
