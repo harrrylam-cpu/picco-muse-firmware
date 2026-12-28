@@ -1,46 +1,41 @@
 dash briefing - Sun Dec 27, 2026,
-9:08 p.m. MST
+11:23 p.m. MST
 
-Hey Harry - dash here, Sunday
-night: Vancouver closes six roads
-Monday morning as coastal flood
-risk rises, and Haida Gwaii's
-Balance Rock has toppled. Three
-explosions hit Beirut's southern
-suburbs after Hezbollah buried its
-military chief; Israel denies it
-struck Beirut. Caribbean nations
-offer to mediate on Cuba, Ukraine
-hit a Russian missile plant with
-only its own missiles, and Serbia
+Hey Harry - dash here, late Sunday:
+Beirut's explosions are now
+disputed three ways - Hezbollah
+blames a shoe-factory fire, not a
+strike. Vancouver closes six roads
+Monday as flood risk rises, Haida
+Gwaii's Balance Rock has toppled,
+and Richmond's No. 9 is in its
+final hours. Caribbean nations
+offer to mediate on Cuba; Serbia
 confirms Radomir Saicic's win.
-Richmond's No. 9 is in final hours.
 
-- RICHMOND/B.C.: Environment Canada's
-  yellow coastal flooding warning
-  covers the inner South Coast, incl.
-  Metro Vancouver; risk is higher
-  Monday and Tuesday around the
-  7-11 a.m. high tides (Environment
-  Canada). Vancouver closes six roads
-  Monday 9 a.m.-noon, incl. Oak Street
-  south of Kent Avenue South and
-  Cardero between Bayshore and West
+- RICHMOND/B.C.: Environment
+  Canada's yellow coastal flooding
+  warning covers the inner South
+  Coast, incl. Metro Vancouver;
+  risk is higher Monday and Tuesday
+  around the 7-11 a.m. high tides
+  (Environment Canada). Vancouver
+  closes six roads Monday 9 a.m.-
+  noon, incl. Oak Street south of
+  Kent Avenue South and Cardero
+  between Bayshore and West
   Hastings (CTV News). Haida Gwaii's
   Balance Rock near Skidegate was
   found toppled Sunday after Boxing
-  Day storms and king tides; gusts hit
-  128 km/h at Sandspit (Haida Gwaii
-  News, Environment Canada). No. 9
-  Restaurant at Lansdowne Mall, open
-  24 hours since January 1997, closes
-  for the first and final time in the
-  early hours of Dec. 28; owner Wai
-  Shing blames rising costs (Canadian
-  Press). Vancouver police seek Robert
-  Keith Peterson, 46, missing since
-  Dec. 23 near Denman and Comox; call
-  911 if seen (VPD).
+  Day storms and king tides; gusts
+  hit 128 km/h at Sandspit (Haida
+  Gwaii News, Environment Canada).
+  No. 9 Restaurant at Lansdowne
+  Mall, open 24 hours since January
+  1997, closes for the first and
+  final time in the early hours of
+  Dec. 28; owner Wai Shing blames
+  rising costs (Canadian Press).
 
 - CANADA/CUBA: Foreign Affairs
   Minister Anita Anand urged a
@@ -48,89 +43,99 @@ Richmond's No. 9 is in final hours.
   international law and warned
   Canadians to avoid non-essential
   travel to Cuba (Global Affairs
-  Canada). Former UN ambassador Bob
-  Rae urged Ottawa to work with allies
-  to end the U.S. blockade and rule out
-  military intervention (Canadian
-  Press). CARICOM offered Sunday to
-  mediate between Washington and
-  Havana, though Trinidad and Tobago
-  disassociated itself and Guyana
-  reserved its position (AP). Trump
-  told Fox News the U.S. has "a chance
-  to free Cuba" (Fox News).
+  Canada). CARICOM offered
+  Sunday to mediate between
+  Washington and Havana, though
+  Trinidad and Tobago disassociated
+  itself and Guyana reserved its
+  position (AP). Trump told Fox News
+  the U.S. has "a chance to free
+  Cuba" (Fox News).
 
 - CANADA/SPACE: Joshua Kutryk and
   NASA's Anil Menon finished today's
-  6h09m spacewalk installing the spare
-  ISS cooling pump; another is set no
-  earlier than Tuesday (NASA).
+  6h09m spacewalk installing the
+  spare ISS cooling pump; another
+  is set no earlier than Tuesday
+  (NASA). Vancouver police seek
+  Robert Keith Peterson, 46, missing
+  since Dec. 23 near Denman and
+  Comox; call 911 if seen (VPD).
 
-- WORLD: Serbia's official count put
-  student-backed professor Radomir
-  Saicic at 82.87% with 56% counted,
-  confirming his presidential win
-  (Reuters via AAP). CRTA projected
-  83.7% on 33.2% turnout; the former
-  ruling SNS boycotted (CRTA, AP).
-
-- WORLD 2: Russian attacks killed at
-  least 12 people across Ukraine on
-  Sunday, four each in Donetsk and
-  Kharkiv regions (AP, Al Jazeera).
-  Ukraine struck the Elektrodetal
-  plant in Karachev, Russia, which
-  makes components for Iskander and
-  Kinzhal missiles, using only
-  Ukrainian missiles - a first,
-  President Zelenskyy said (Reuters).
-  Bryansk's governor said missiles hit
-  Karachev, wounding three and
-  damaging 160+ homes; factory damage
-  is unconfirmed (Reuters, AFP).
-
-- WORLD 3: Three explosions hit
+- WORLD: Three explosions hit
   Beirut's Dahiyeh southern suburbs
-  early Monday local time, hours after
-  Hezbollah buried military chief Abu
-  Issa, killed by Israel Saturday.
-  Lebanese security sources told
-  Reuters they were Israeli strikes;
-  an Israeli military official denied
-  Israel struck Beirut (Reuters,
-  Axios). Israel earlier struck Nabi
-  Chit in the Bekaa Valley after an
-  evacuation warning, plus 17+ strikes
-  on the Shaara Heights (Reuters). At
-  least 21 were killed and 31 injured
-  in a crush at Yaounde's Ngoa-Ekelle
-  stadium late Saturday (Reuters).
+  early Monday local time, hours
+  after Hezbollah buried military
+  chief Abu Issa, killed by Israel
+  Saturday. Lebanese security
+  sources told Reuters they were
+  Israeli strikes; Israel's military
+  denied striking Beirut (Reuters).
+  Hezbollah lawmaker Ibrahim
+  al-Moussawi told Al-Manar a
+  chemical fire inside a shoe
+  factory caused the blasts, with no
+  injuries or assassination (AFP).
+  No official casualty toll yet;
+  Civil Defence reported suffocation
+  cases from the fire (Al Jazeera).
 
-- TECH: Trump said Sunday he will not
-  sign the Export Controls
-  Modernization Act tightening AI-chip
-  exports to China, but will let it
-  become law without his signature,
-  reversing a pledge three days
-  earlier (Reuters). Blackboard,
-  offline worldwide since Saturday
-  after unauthorized access, plans to
-  start restoring later today, taking
-  24-36 hours for most (Blackboard).
-  Rogers says a third party accessed
-  an internal system; some contact and
-  account details may be exposed, not
-  financial info or passwords (Rogers).
+- WORLD 2: Russian attacks killed
+  at least 12 people across Ukraine
+  on Sunday, four each in Donetsk
+  and Kharkiv regions (AP, Al
+  Jazeera). Ukraine struck the
+  Elektrodetal plant in Karachev,
+  Russia, which makes components for
+  Iskander and Kinzhal missiles,
+  using only Ukrainian missiles - a
+  first, President Zelenskyy said
+  (Reuters). Bryansk's governor said
+  missiles hit Karachev, wounding
+  three and damaging 160+ homes;
+  factory damage is unconfirmed
+  (Reuters, AFP).
+
+- WORLD 3: Serbia's official count
+  put student-backed professor
+  Radomir Saicic at 82.87% with 56%
+  counted, confirming his
+  presidential win (Reuters via
+  AAP). CRTA projected 83.7% on
+  33.2% turnout; the former ruling
+  SNS boycotted (CRTA, AP).
+
+- TECH: Trump said Sunday he will
+  not sign the Export Controls
+  Modernization Act tightening
+  AI-chip exports to China, but will
+  let it become law without his
+  signature, reversing a pledge
+  three days earlier (Reuters).
+  Blackboard, offline worldwide
+  since Saturday after unauthorized
+  access via a single sign-on
+  configuration issue, has begun
+  restoring service; most customers
+  should be back within 24-36 hours
+  (Blackboard). Rogers says a third
+  party accessed an internal system;
+  some contact/account details may
+  be exposed (Rogers).
 
 - MANGA: Blue Box Season 3 was
-  announced Dec. 27 after the Season 2
-  finale; no date yet (Anime News
-  Network). Black Clover's Final Season
-  was confirmed Dec. 26, also no date
-  (official site, Anime News Network).
-  Horror creator Hideshi Hino, of
-  Panorama of Hell, died Dec. 21 at 80
-  (Anime News Network).
+  announced Dec. 27 after the Season
+  2 finale; no date yet (Anime News
+  Network). Black Clover's Final
+  Season was confirmed Dec. 26, also
+  no date (official site, Anime News
+  Network). One-Punch Man Season 3
+  Part 2 premieres Jan. 9, 2027 on
+  Crunchyroll, Disney+, Hulu and
+  Netflix (Viz Media). Horror
+  creator Hideshi Hino, of Panorama
+  of Hell, died Dec. 21 at 80 (Anime
+  News Network).
 
 Tap one. - dash
 
@@ -138,4 +143,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Flood closures, Balance Rock, No. 9
-4. Beirut, Cuba, Ukraine, manga
+4. Beirut dispute, Cuba, Ukraine, manga
