@@ -1089,6 +1089,13 @@ static bool find_charger_locked(void)
     return false;
 }
 
+/* Last good REG08, shared by the read-error and I2C-busy paths
+ * (both reuse it for 60 s, see picco_charger_status_fallback). */
+static uint8_t s_last_status;
+static bool s_have_status;
+static int64_t s_last_status_us;
+static bool s_status_fallback_logged;
+
 static esp_err_t read_power(muse_power_t *out)
 {
     out->usb = false;
@@ -1131,9 +1138,18 @@ static esp_err_t read_power(muse_power_t *out)
              * to protect. Charger fields unknown (false); pct on the
              * discharge curve errs low while charging, the safe side. */
             ESP_LOGW(TAG, "power: I2C busy, charger unknown, ADC only");
+            /* Same 60 s last-good reuse as the read-error path:
+             * fabricating unplugged here let a wedged lock holder
+             * shut the device down on the charger at low mV. */
+            picco_charger_status_t cs = picco_charger_status_fallback(
+                s_have_status, s_last_status, s_last_status_us,
+                esp_timer_get_time());
+            out->usb = cs.usb;
+            out->charging = cs.charging;
+            out->charge_done = cs.charge_done;
             if (batt_mv >= 3000 && batt_mv <= 4500) {
                 out->battery_mv = (uint16_t)batt_mv;
-                out->battery_pct = picco_battery_pct(batt_mv, false);
+                out->battery_pct = picco_battery_pct(batt_mv, cs.charging);
             }
             return ESP_OK;
         }
@@ -1182,10 +1198,6 @@ static esp_err_t read_power(muse_power_t *out)
          * returning an error discards batt_mv so neither can fire
          * at all when charger I2C is dead from boot. Unplugged on
          * the discharge curve is the safe side. */
-        static uint8_t s_last_status;
-        static bool s_have_status;
-        static int64_t s_last_status_us;
-        static bool s_status_fallback_logged;
         if (chg_err == ESP_OK) {
             s_last_status = status;
             s_have_status = true;

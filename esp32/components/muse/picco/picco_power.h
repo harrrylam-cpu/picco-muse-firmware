@@ -76,6 +76,23 @@ static inline bool picco_charger_status_reusable(bool have_last,
            now_us - last_good_us <= 60LL * 1000000LL;
 }
 
+/* Status to report when REG08 could not be read this poll —
+ * read error OR I2C lock busy. Both paths share the 60 s
+ * last-good window: the busy path used to fabricate unplugged
+ * immediately, so a wedged lock holder while plugged into a
+ * near-empty cell fed usb=false to the low-battery policy and
+ * shut the device down on the charger. Past the window (or no
+ * last good) unknown = all false, the safe side. */
+static inline picco_charger_status_t picco_charger_status_fallback(
+    bool have_last, uint8_t last_reg08, int64_t last_good_us,
+    int64_t now_us)
+{
+    picco_charger_status_t s = {0};
+    if (picco_charger_status_reusable(have_last, last_good_us, now_us))
+        s = picco_charger_decode(last_reg08);
+    return s;
+}
+
 /* Stock tables: battery mV at 100%, 95%, ..., 0%. */
 static inline int picco_battery_pct(int mv, bool charging)
 {

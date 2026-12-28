@@ -37,6 +37,16 @@ int main(void)
     assert(!picco_charger_status_reusable(true, 1000000, 61000001));
     assert(!picco_charger_status_reusable(true, 61000000, 1000000));
 
+    /* Fallback (read error AND I2C busy): last good inside the
+     * window, unknown past it / with none. Busy fabricating
+     * unplugged shut the device down on the charger. */
+    s = picco_charger_status_fallback(true, 0x12, 1000000, 30000000);
+    assert(s.usb && s.charging && !s.charge_done);
+    s = picco_charger_status_fallback(true, 0x12, 1000000, 61000001);
+    assert(!s.usb && !s.charging && !s.charge_done);
+    s = picco_charger_status_fallback(false, 0x12, 0, 0);
+    assert(!s.usb && !s.charging);
+
     /* Stock LiHV curves (the linear map read 100% at 4180 mV). */
     assert(picco_battery_pct(4305, false) == 100);
     /* Near-full charging curve pinned (known slight overread). */
