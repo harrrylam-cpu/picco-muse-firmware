@@ -1,14 +1,14 @@
 dash briefing - Mon Dec 28, 2026,
-10:09 a.m. MST
+10:39 a.m. MST
 
-Hey Harry - dash here, Monday
-morning: Cuba has severed
-diplomatic ties with the U.S.
-after the Havana strike, Carney
-urges talks, Metro Vancouver
-faces a flood-tide morning, and
-horror manga master Hideshi Hino
-has died at 80.
+Hey Harry - dash here, Monday:
+Trump calls the Havana
+strike only phase one, Cuba has
+severed U.S. ties, Carney urges
+talks, Metro Vancouver faces a
+flood-tide morning, and horror
+manga master Hideshi Hino has
+died at 80.
 
 - RICHMOND/B.C.: Environment
   Canada's yellow coastal
@@ -43,13 +43,18 @@ has died at 80.
   return flights, and wants urgent
   UN Security Council and General
   Assembly meetings (AFP, Xinhua).
+  Trump calls it phase one, says
+  Washington is not finished if
+  Havana gives wrong answers, and
+  says Marco Rubio will speak with
+  Cuban leaders Monday and Tuesday
+  (IANS, CBS News).
   Foreign Minister Bruno Rodriguez
-  denied any talks with Washington
-  before, during or since the
-  strike (Xinhua), and Havana
-  called a demonstration outside
-  the U.S. embassy later Monday
-  (AFP). China strongly condemns
+  denied any talks before, during
+  or since the strike (Xinhua).
+  Havana called a protest outside
+  the U.S. embassy Monday (AFP).
+  China condemns
   the strike; Macron says it
   violated international law (AP).
 
@@ -129,21 +134,20 @@ has died at 80.
   billion, as Nvidia's China
   shipments stall (Reuters).
   Mistral told some customers an
-  intruder entered a limited
-  number of Vibe sandboxes in
-  November (The Hacker News).
+  intruder entered some Vibe
+  sandboxes in November (The
+  Hacker News).
 
 - MANGA: Horror master Hideshi
   Hino, creator of Panorama of
-  Hell and Hell Baby, died Dec. 21
-  at 80; his family announced it
-  Dec. 26 after a private funeral
-  (Anime News Network, Crunchyroll
-  News). Under Ninja pauses three
-  months before its final arc,
-  returning March 29 (Anime News
-  Network). A new Gridman anime
-  project was announced Sunday
+  Hell, died Dec. 21 at 80; family
+  announced it Dec. 26 after a
+  private funeral (Anime News
+  Network). Under Ninja pauses
+  three months before its final
+  arc, returning March 29 (Anime
+  News Network). A new Gridman
+  anime was announced Sunday
   (MyAnimeList News). Blue Box
   Season 3 was announced Dec. 27
   (Anime News Network).
@@ -153,5 +157,5 @@ Tap one. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Cuba ties break, Carney, flood
+3. Cuba phase one, Carney, flood
 4. Hino, Beirut, Hasina
