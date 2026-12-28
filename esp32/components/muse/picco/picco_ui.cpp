@@ -8459,16 +8459,13 @@ static void reddit_worker(void *arg)
         s_reddit_doom_advance = false;
         s_reddit_detail_advance = false;
     }
-    if (!stale() && s_reddit_pending_turn) {
-        int dir = s_reddit_pending_turn;
-        s_reddit_pending_turn = 0;
-        /* The turn supersedes a queued advance: running both
-         * skipped the post the turn had just opened. The turn
-         * re-arms advance itself if it needs another page. */
-        s_reddit_doom_advance = false;
-        s_reddit_detail_advance = false;
-        reddit_turn(dir);   /* Next/Prev tapped during the fetch */
-    }
+    /* Queued turn/advance stays armed for the UI task:
+     * reddit_turn/doom_enter/open_detail rebuild the shared seg
+     * array and mutate render state, so running them here raced
+     * the UI task rendering detail (heap corruption/UAF).
+     * render_reddit consumes them via
+     * picco_reddit_pending_action once busy is clear; the
+     * request_draw above guarantees that render. */
     if (on_reddit && s_reddit_doom && s_reddit_detail &&
         !s_reddit_doom_advance && !s_reddit_busy &&
         s_reddit_after[0] && s_reddit_doom_prefetch < 2) {
@@ -8484,25 +8481,6 @@ static void reddit_worker(void *arg)
             s_reddit_doom_prefetch++;
             start_reddit_job(true, true);
             if (!s_reddit_busy) s_reddit_doom_prefetch = 2;
-        }
-    }
-    if (on_reddit && s_reddit_doom && s_reddit_doom_advance &&
-        !s_reddit_busy) {
-        s_reddit_doom_advance = false;
-        reddit_doom_enter();   /* endless: appended page arrived */
-    }
-    if (on_reddit && s_reddit_detail && s_reddit_detail_advance &&
-        !s_reddit_busy) {
-        s_reddit_detail_advance = false;
-        int next = s_reddit_at + 1;
-        while (next < s_reddit_count &&
-               reddit_is_read(s_reddit_posts[next]))
-            next++;
-        if (next < s_reddit_count) reddit_open_detail(next);
-        else {
-            toast("End of the list - Back to headlines");
-            s_reddit_detail = false;
-            request_draw();
         }
     }
     if (!stale()) reddit_maybe_prefetch_comments();
@@ -26623,8 +26601,59 @@ static void render_reddit_detail(Screen &screen)
                 "Next >", ACT_PICCO_READ_NEXT, true);
 }
 
+/* UI-task consumption of a Next/Prev or advance queued during a
+ * fetch. The worker leaves the flags armed (running turn/open
+ * there raced detail render over the shared seg array); this
+ * runs before the frame draws, so the queued move is what
+ * Harry sees, never a stale frame first. */
+static void reddit_consume_pending(void)
+{
+    switch (picco_reddit_pending_action(
+                s_reddit_busy, s_reddit_pick, s_reddit_pending_turn,
+                s_reddit_doom, s_reddit_detail, s_reddit_doom_advance,
+                s_reddit_detail_advance)) {
+    case PICCO_REDDIT_PENDING_CLEAR:
+        s_reddit_pending_turn = 0;
+        s_reddit_doom_advance = false;
+        s_reddit_detail_advance = false;
+        break;
+    case PICCO_REDDIT_PENDING_TURN: {
+        int dir = s_reddit_pending_turn;
+        s_reddit_pending_turn = 0;
+        /* The turn supersedes a queued advance: running both
+         * skipped the post the turn had just opened. The turn
+         * re-arms advance itself if it needs another page. */
+        s_reddit_doom_advance = false;
+        s_reddit_detail_advance = false;
+        reddit_turn(dir);   /* Next/Prev tapped during the fetch */
+        break;
+    }
+    case PICCO_REDDIT_PENDING_DOOM:
+        s_reddit_doom_advance = false;
+        reddit_doom_enter();   /* endless: appended page arrived */
+        break;
+    case PICCO_REDDIT_PENDING_DETAIL: {
+        s_reddit_detail_advance = false;
+        int next = s_reddit_at + 1;
+        while (next < s_reddit_count &&
+               reddit_is_read(s_reddit_posts[next]))
+            next++;
+        if (next < s_reddit_count) reddit_open_detail(next);
+        else {
+            toast("End of the list - Back to headlines");
+            s_reddit_detail = false;
+            request_draw();
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
 static void render_reddit(Screen &screen)
 {
+    reddit_consume_pending();
     char rtitle[32];
     snprintf(rtitle, sizeof(rtitle), "R/%.24s", reddit_sub_name());
     for (char *c = rtitle; *c; c++)

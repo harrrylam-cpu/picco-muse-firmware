@@ -39,6 +39,37 @@ static inline bool picco_reddit_arena_may_free(int workers_alive,
 {
     return workers_alive <= 0 && pending_free && !detail_open;
 }
+/* Queued Next/Prev + advance consumption: turn/doom/detail-open
+ * mutate the shared seg array and render state, so only the UI
+ * task may run them (the worker tail reallocating segs while the
+ * UI rendered detail was a heap-corruption crash). The worker
+ * leaves the flags armed; the render path asks this pure helper
+ * what to apply once the fetch is done. */
+enum {
+    PICCO_REDDIT_PENDING_NONE = 0,
+    PICCO_REDDIT_PENDING_CLEAR,
+    PICCO_REDDIT_PENDING_TURN,
+    PICCO_REDDIT_PENDING_DOOM,
+    PICCO_REDDIT_PENDING_DETAIL,
+};
+static inline int picco_reddit_pending_action(bool busy, bool pick,
+                                              int pending_turn,
+                                              bool doom, bool detail,
+                                              bool doom_advance,
+                                              bool detail_advance)
+{
+    if (busy) return PICCO_REDDIT_PENDING_NONE;
+    if (pick) return PICCO_REDDIT_PENDING_CLEAR;
+    if (pending_turn) return PICCO_REDDIT_PENDING_TURN;
+    /* Doom entry from the list has detail closed; requiring
+     * detail here left that advance armed forever. */
+    if (doom && doom_advance) return PICCO_REDDIT_PENDING_DOOM;
+    if (detail && detail_advance) return PICCO_REDDIT_PENDING_DETAIL;
+    /* Back during the append fetch: a leftover detail advance
+     * must not jump the next post Harry opens. */
+    if (detail_advance) return PICCO_REDDIT_PENDING_CLEAR;
+    return PICCO_REDDIT_PENDING_NONE;
+}
 typedef struct {
     char text[1536];  /* exact comment text (wording untouched;
                        * longer than the old 640 cap that cut

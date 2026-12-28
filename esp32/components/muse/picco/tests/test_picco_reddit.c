@@ -1411,6 +1411,35 @@ int main(void)
     CHECK(!picco_reddit_arena_may_free(0, false, false));
     CHECK(!picco_reddit_arena_may_free(0, true, true));
 
+    /* Queued turn/advance consumption (UI task only): the worker
+     * tail must never run turn/doom/detail-open itself, so the
+     * decision is pure and the render path applies it. Busy waits,
+     * picker clears, a queued turn supersedes advances, doom
+     * entry from the list (detail closed) still advances, and a
+     * detail advance left behind by Back is cleared, not fired
+     * into the next post Harry opens. */
+    CHECK(picco_reddit_pending_action(true, false, 1, true, true,
+                                      true, true) ==
+          PICCO_REDDIT_PENDING_NONE);
+    CHECK(picco_reddit_pending_action(false, true, 1, true, true,
+                                      true, true) ==
+          PICCO_REDDIT_PENDING_CLEAR);
+    CHECK(picco_reddit_pending_action(false, false, -1, true, true,
+                                      true, true) ==
+          PICCO_REDDIT_PENDING_TURN);
+    CHECK(picco_reddit_pending_action(false, false, 0, true, false,
+                                      true, false) ==
+          PICCO_REDDIT_PENDING_DOOM);
+    CHECK(picco_reddit_pending_action(false, false, 0, false, true,
+                                      false, true) ==
+          PICCO_REDDIT_PENDING_DETAIL);
+    CHECK(picco_reddit_pending_action(false, false, 0, false, false,
+                                      false, true) ==
+          PICCO_REDDIT_PENDING_CLEAR);
+    CHECK(picco_reddit_pending_action(false, false, 0, false, true,
+                                      false, false) ==
+          PICCO_REDDIT_PENDING_NONE);
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;
