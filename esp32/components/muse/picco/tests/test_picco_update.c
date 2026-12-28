@@ -84,6 +84,9 @@ int main(void)
     assert(!picco_update_url_ok("https://github.com/o/r//x.bin", 256));
     assert(!picco_update_url_ok("https://github.com/o/r/x.bin/", 256));
 
+    assert(picco_update_offer_kept(0x101));   /* transient OOM keeps offer */
+    assert(picco_update_offer_kept(0x103));
+    assert(!picco_update_offer_kept(-1));
     assert(picco_update_battery_blocks(false, 29, 3600, 30));
     assert(!picco_update_battery_blocks(false, 30, 3600, 30));
     assert(!picco_update_battery_blocks(true, 5, 3400, 30));    /* powered */

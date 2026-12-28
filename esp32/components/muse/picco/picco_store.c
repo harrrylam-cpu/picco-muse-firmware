@@ -570,6 +570,7 @@ static esp_err_t spawn(TaskFunction_t fn, const char *name, const char *kind)
         picco_heavy_release(PICCO_HEAVY_STORE);
         __atomic_store_n((bool *)&s_busy, false, __ATOMIC_RELEASE);
         s_st.busy = false;
+        set_status_for(kind, "Out of memory - try again in a bit");
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

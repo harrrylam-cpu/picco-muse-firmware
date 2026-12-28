@@ -874,11 +874,12 @@ static esp_err_t do_install(bool quiet)
     if (!(s_st.update_available && s_url[0]) && do_check() != ESP_OK) return ESP_FAIL;
     if (!s_st.update_available) return ESP_OK;
     esp_err_t e = do_install_target(quiet);
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE && e != ESP_ERR_NOT_SUPPORTED) {
+    if (e != ESP_OK && !picco_update_offer_kept(e)) {
         /* The offered build failed to download/verify: forget it so
          * the next attempt rechecks instead of retrying a dead URL
          * forever (quiet auto-update included). Battery/USB/slot
-         * refusals keep the offer: nothing is wrong with the build. */
+         * refusals and transient OOM keep the offer: nothing is
+         * wrong with the build. */
         s_st.update_available = false;
         s_url[0] = '\0';
         s_target_version[0] = '\0';

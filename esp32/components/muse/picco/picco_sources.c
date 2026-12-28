@@ -450,7 +450,7 @@ esp_err_t picco_sources_add_start(const char *url)
     if (!reserve_busy()) return ESP_ERR_INVALID_STATE;
     free(s_arg_url);
     s_arg_url = strdup(url);
-    if (!s_arg_url) { unreserve_busy(); return ESP_ERR_NO_MEM; }
+    if (!s_arg_url) { unreserve_busy(); set_msg("Out of memory - your link is kept, try OK again"); return ESP_ERR_NO_MEM; }
     esp_err_t err = start_job(JOB_ADD, "Reading that link...", true);
     if (err != ESP_OK) { free(s_arg_url); s_arg_url = NULL; }
     return err;

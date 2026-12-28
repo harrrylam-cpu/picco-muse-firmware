@@ -5,6 +5,15 @@
 #include <stddef.h>
 #include <string.h>
 
+/* Install failure keeps the offered build when nothing is wrong
+ * with it: battery/USB/slot refusals and transient OOM.
+ * esp_err literals: INVALID_STATE 0x103, NOT_SUPPORTED 0x106,
+ * NO_MEM 0x101. */
+static inline bool picco_update_offer_kept(int err)
+{
+    return err == 0x103 || err == 0x106 || err == 0x101;
+}
+
 /* Strict owner/repo: interpolated into download URLs, so no truncation,
  * spaces, extra slashes or dot segments. cap includes the NUL. */
 static inline bool picco_update_repo_ok(const char *owner_repo, size_t cap)
