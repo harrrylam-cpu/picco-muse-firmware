@@ -60,6 +60,30 @@ picco_news_flush_action(bool nonempty, bool loaded)
     return loaded ? PICCO_NEWS_FLUSH_REMOVE : PICCO_NEWS_FLUSH_SKIP;
 }
 
+/* Archive and history load separately: a live batch already in
+ * RAM latches the archive loaded without ever reading the hist
+ * files (first load could not read SD, then a briefing seed or
+ * sleep-preload adopt landed first). Empty history slots may
+ * remove stored Back batches only when history itself was
+ * loaded this boot; the archive flag says nothing about them. */
+static inline enum picco_news_flush_action
+picco_news_hist_flush_action(bool nonempty, bool archive_loaded,
+                             bool hist_loaded)
+{
+    (void)archive_loaded;
+    return picco_news_flush_action(nonempty, hist_loaded);
+}
+
+/* The pos file carries hist_count: rewriting it before history
+ * was loaded writes 0 (or a partial count) and orphans the
+ * stored hist files even if they are never removed. Skip the
+ * pos write then; the stale pos hash-mismatches the archive on
+ * next boot and the salvage path probes the hist files. */
+static inline bool picco_news_pos_flush_ok(bool hist_loaded)
+{
+    return hist_loaded;
+}
+
 /* One blank/invisible sequence at p[i..len): byte length, 0 if
  * real text. *space_like (when given) distinguishes a Unicode
  * space (renders as a gap, copies out as ' ') from a pure

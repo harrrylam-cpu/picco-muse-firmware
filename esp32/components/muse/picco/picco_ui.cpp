@@ -3236,6 +3236,7 @@ static bool s_news_adopting = false;
 static uint32_t s_news_old_hash = 0;
 static uint32_t s_news_live_seen_hash = 0;  /* live body already consumed */
 static bool s_news_state_loaded = false;
+static bool s_news_hist_loaded = false;  /* hist files read this boot */
 static const char *const NEWS_GRID[20] = {
     "Local", "World", "Canada", "Tech", "Manga",
     "Anime", "Sports", "Stocks", "Science", "Weather",
@@ -23005,6 +23006,11 @@ static void news_hist_path(int i, char *out, size_t cap)
 static bool news_save_pos_flush(void)
 {
     if (!s_news_archive || !s_news_archive[0]) return true;
+    /* hist_count rides in this file: before history was loaded
+     * it is 0/partial and writing it orphans the stored Back
+     * batches. Skip (not a failure: no retry hammer); next boot
+     * the stale pos hash-mismatches and salvage probes hist. */
+    if (!picco_news_pos_flush_ok(s_news_hist_loaded)) return true;
     if (!picco_sd_mounted()) return false;
     mkdir("/sdcard/.picco_state", 0777);
     char buf[192];
@@ -23086,10 +23092,10 @@ static void news_save_state_flush(void)
     for (int i = 0; i < NEWS_HISTORY_MAX; i++) {
         char path[96];
         news_hist_path(i, path, sizeof(path));
-        switch (picco_news_flush_action(
+        switch (picco_news_hist_flush_action(
                     i < s_news_hist_count && s_news_hist[i].body &&
                         s_news_hist[i].body[0],
-                    s_news_state_loaded)) {
+                    s_news_state_loaded, s_news_hist_loaded)) {
         case PICCO_NEWS_FLUSH_WRITE:
             ok = news_write_file(path, s_news_hist[i].body) && ok;
             break;
@@ -23191,6 +23197,9 @@ static void news_load_state(void)
      * save must retry on remount, else a later save_state removes
      * the saved archive/history it never read. */
     if (s_news_archive[0]) {   /* live batch already in memory */
+        /* Archive only: hist files were never read, so
+         * s_news_hist_loaded stays false and flushes must not
+         * remove/orphan the stored Back batches. */
         s_news_state_loaded = true;
         return;
     }
@@ -23333,6 +23342,7 @@ static void news_load_state(void)
             s_news_hist[s_news_hist_count].page = hist_pages[i];
             s_news_hist_count++;
         }
+        s_news_hist_loaded = true;   /* hist files probed above */
         if (stamp_changed) news_save_state_deferred();
     }
 }

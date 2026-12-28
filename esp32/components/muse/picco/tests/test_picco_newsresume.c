@@ -65,6 +65,24 @@ int main(void)
            PICCO_NEWS_FLUSH_REMOVE);
     assert(picco_news_flush_action(false, false) ==
            PICCO_NEWS_FLUSH_SKIP);
+    /* Split loaded flags: a live archive in RAM latches the
+     * archive loaded without reading history files, so empty
+     * history slots must skip (not remove) until history itself
+     * was loaded, and the pos file (which carries hist_count)
+     * must not be rewritten either -- hist_count 0 would orphan
+     * the stored Back batches. */
+    assert(picco_news_hist_flush_action(true, true, false) ==
+           PICCO_NEWS_FLUSH_WRITE);
+    assert(picco_news_hist_flush_action(false, true, false) ==
+           PICCO_NEWS_FLUSH_SKIP);
+    assert(picco_news_hist_flush_action(false, false, false) ==
+           PICCO_NEWS_FLUSH_SKIP);
+    assert(picco_news_hist_flush_action(false, true, true) ==
+           PICCO_NEWS_FLUSH_REMOVE);
+    assert(picco_news_hist_flush_action(false, false, true) ==
+           PICCO_NEWS_FLUSH_REMOVE);
+    assert(!picco_news_pos_flush_ok(false));
+    assert(picco_news_pos_flush_ok(true));
     assert(picco_news_stale(1800000000LL, 0, 3600));
     assert(!picco_news_stale(0, 1800000000LL, 3600));
     assert(!picco_news_stale(1800000000LL, 1800000000LL - 1800, 3600));
