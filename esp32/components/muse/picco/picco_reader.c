@@ -1281,12 +1281,17 @@ int picco_reader_chapter(int dir)
             s_doc_buf[target - s_doc_base] == ' '))
         target++;
     if (target >= s_doc_avail || target == s_doc_offset) return 0;
+    /* The whitespace skip can run past the window end; a failed
+     * reload there must not commit+save a blank outside offset.
+     * (Ensure still runs for forward margin when inside.) */
+    if (!doc_ensure_window(target) &&
+        !picco_reader_window_contains(s_doc_base, s_doc_len, target))
+        return 0;
     /* Prev returns to where the jump left from, not ~a page before
      * the chapter start (clearing history did that). */
     picco_reader_history_push(s_page_history, &s_page_hist_len, 64,
                               s_doc_offset);
     s_doc_offset = target;
-    doc_ensure_window(s_doc_offset);
     save_offset();
     return 1;
 }
@@ -1565,8 +1570,8 @@ int picco_reader_next_page(size_t chars_shown)
                               s_doc_offset);
     s_doc_offset += chars_shown;
     if (!doc_ensure_window(s_doc_offset) &&
-        (s_doc_offset < s_doc_base ||
-         s_doc_offset >= s_doc_base + s_doc_len)) {
+        !picco_reader_window_contains(s_doc_base, s_doc_len,
+                                      s_doc_offset)) {
         /* Window reload failed: stay on the shown page instead of
          * landing on a blank one. */
         s_doc_offset = s_page_history[--s_page_hist_len];
@@ -1577,8 +1582,15 @@ int picco_reader_next_page(size_t chars_shown)
             s_doc_buf[s_doc_offset - s_doc_base] == '\r'))
         s_doc_offset++;
     if (s_doc_offset >= s_doc_base + s_doc_len &&
-        s_doc_offset < s_doc_avail)
-        doc_ensure_window(s_doc_offset);
+        s_doc_offset < s_doc_avail &&
+        !doc_ensure_window(s_doc_offset) &&
+        !picco_reader_window_contains(s_doc_base, s_doc_len,
+                                      s_doc_offset)) {
+        /* Space-skip ran past the window and the reload failed:
+         * stay on the shown page, don't save the blank place. */
+        s_doc_offset = s_page_history[--s_page_hist_len];
+        return PICCO_PAGE_WAIT;
+    }
     save_offset();
     return turn;
 }
@@ -1592,14 +1604,14 @@ void picco_reader_prev_page(size_t approx_chars)
          * the history entry and stay put with no way back. */
         size_t target = s_page_history[s_page_hist_len - 1];
         if (doc_ensure_window(target) ||
-            (target >= s_doc_base && target < s_doc_base + s_doc_len)) {
+            picco_reader_window_contains(s_doc_base, s_doc_len, target)) {
             s_page_hist_len--;
             s_doc_offset = target;
         }
         /* Reload failed: stay put rather than blank the page. */
     } else if (s_doc_windowed &&
-               (s_doc_offset < s_doc_base ||
-                s_doc_offset >= s_doc_base + s_doc_len) &&
+               !picco_reader_window_contains(s_doc_base, s_doc_len,
+                                             s_doc_offset) &&
                !doc_ensure_window(s_doc_offset)) {
         /* Offset outside the loaded window and the reload failed:
          * stay put. Snapping from here computed a local offset far
@@ -1610,6 +1622,7 @@ void picco_reader_prev_page(size_t approx_chars)
          * snap to a word boundary instead of starting mid-word.
          * Reload the window first when the previous page lives
          * before it (previous chapters on demand). */
+        size_t old_offset = s_doc_offset;
         if (s_doc_windowed &&
             s_doc_offset - s_doc_base < approx_chars + 4096 &&
             s_doc_base > 0) {
@@ -1626,7 +1639,15 @@ void picco_reader_prev_page(size_t approx_chars)
                                ? s_doc_offset - approx_chars : 0;
         else
             s_doc_offset = s_doc_base + t;
-        doc_ensure_window(s_doc_offset);
+        if (s_doc_windowed && !doc_ensure_window(s_doc_offset) &&
+            !picco_reader_window_contains(s_doc_base, s_doc_len,
+                                          s_doc_offset)) {
+            /* Snap landed before the loaded window and the reload
+             * failed (SD hiccup): stay on the shown page instead
+             * of blanking it and saving the blank place. */
+            s_doc_offset = old_offset;
+            return;
+        }
     }
     save_offset();
 }

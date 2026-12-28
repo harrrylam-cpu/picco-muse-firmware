@@ -124,6 +124,17 @@ static inline size_t picco_reader_prev_snap_bounded(const char *buf,
     return picco_reader_prev_snap(buf, offset, approx);
 }
 
+/* Can the loaded window [base, base+len) render offset? A page
+ * turn/chapter jump may only commit and save an offset this
+ * holds for (or a reload just made it hold): committing an
+ * outside offset after a failed reload blanks the page and
+ * persists the blank place over Harry's real one. */
+static inline bool picco_reader_window_contains(size_t base, size_t len,
+                                                size_t offset)
+{
+    return len > 0 && offset >= base && offset - base < len;
+}
+
 /* May a delete forget the item's reading place/read state and
  * converted cache? Only after the removal itself landed: forgetting
  * first meant a failed delete (SD hiccup, partial tree) left the

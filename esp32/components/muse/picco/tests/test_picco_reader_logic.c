@@ -113,6 +113,15 @@ int main(void)
            picco_reader_prev_snap(txt, off, 10));
     assert(picco_reader_prev_snap_bounded(txt, 0, 100000, 10) == 0);
     assert(picco_reader_prev_snap_bounded(NULL, 0, 100000, 10) == 0);
+    /* Window contains: a page turn may only commit (and save) an
+     * offset the loaded window can render; a failed reload that
+     * leaves the target outside must roll back, not blank+save. */
+    assert(picco_reader_window_contains(1000, 500, 1000));
+    assert(picco_reader_window_contains(1000, 500, 1499));
+    assert(!picco_reader_window_contains(1000, 500, 999));
+    assert(!picco_reader_window_contains(1000, 500, 1500));
+    assert(!picco_reader_window_contains(1000, 0, 1000));
+    assert(!picco_reader_window_contains(0, 500, (size_t)-1));
     /* Delete: forget place/cache only after removal lands, so a
      * failed delete keeps the book and its reading state. */
     assert(!picco_reader_forget_after_delete(false));
