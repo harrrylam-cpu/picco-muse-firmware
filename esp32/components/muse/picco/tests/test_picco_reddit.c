@@ -1418,26 +1418,32 @@ int main(void)
      * entry from the list (detail closed) still advances, and a
      * detail advance left behind by Back is cleared, not fired
      * into the next post Harry opens. */
-    CHECK(picco_reddit_pending_action(true, false, 1, true, true,
+    CHECK(picco_reddit_pending_action(true, false, false, 1, true, true,
                                       true, true) ==
           PICCO_REDDIT_PENDING_NONE);
-    CHECK(picco_reddit_pending_action(false, true, 1, true, true,
+    CHECK(picco_reddit_pending_action(false, false, true, 1, true, true,
                                       true, true) ==
           PICCO_REDDIT_PENDING_CLEAR);
-    CHECK(picco_reddit_pending_action(false, false, -1, true, true,
+    CHECK(picco_reddit_pending_action(false, false, false, -1, true, true,
                                       true, true) ==
           PICCO_REDDIT_PENDING_TURN);
-    CHECK(picco_reddit_pending_action(false, false, 0, true, false,
+    CHECK(picco_reddit_pending_action(false, false, false, 0, true, false,
                                       true, false) ==
           PICCO_REDDIT_PENDING_DOOM);
-    CHECK(picco_reddit_pending_action(false, false, 0, false, true,
+    CHECK(picco_reddit_pending_action(false, false, false, 0, false, true,
                                       false, true) ==
           PICCO_REDDIT_PENDING_DETAIL);
-    CHECK(picco_reddit_pending_action(false, false, 0, false, false,
+    CHECK(picco_reddit_pending_action(false, false, false, 0, false, false,
                                       false, true) ==
           PICCO_REDDIT_PENDING_CLEAR);
-    CHECK(picco_reddit_pending_action(false, false, 0, false, true,
+    CHECK(picco_reddit_pending_action(false, false, false, 0, false, true,
                                       false, false) ==
+          PICCO_REDDIT_PENDING_NONE);
+    /* Worker tail (busy cleared, arena/segs free pending) waits
+     * even with a turn queued: consuming then reopened detail
+     * over memory the tail was about to free. */
+    CHECK(picco_reddit_pending_action(false, true, false, 1, true,
+                                      true, true, true) ==
           PICCO_REDDIT_PENDING_NONE);
 
     if (failures) printf("%d failures\n", failures);

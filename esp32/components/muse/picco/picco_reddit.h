@@ -52,13 +52,17 @@ enum {
     PICCO_REDDIT_PENDING_DOOM,
     PICCO_REDDIT_PENDING_DETAIL,
 };
-static inline int picco_reddit_pending_action(bool busy, bool pick,
+static inline int picco_reddit_pending_action(bool busy, bool worker_tail,
+                                              bool pick,
                                               int pending_turn,
                                               bool doom, bool detail,
                                               bool doom_advance,
                                               bool detail_advance)
 {
-    if (busy) return PICCO_REDDIT_PENDING_NONE;
+    /* Worker tail still running (busy already cleared): its
+     * prefetch job-start and arena/segs free must finish before
+     * the UI reopens detail over them. */
+    if (busy || worker_tail) return PICCO_REDDIT_PENDING_NONE;
     if (pick) return PICCO_REDDIT_PENDING_CLEAR;
     if (pending_turn) return PICCO_REDDIT_PENDING_TURN;
     /* Doom entry from the list has detail closed; requiring

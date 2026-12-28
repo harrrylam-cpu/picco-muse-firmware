@@ -1179,6 +1179,8 @@ static int s_reddit_pending_turn = 0;  /* Next/Prev during fetch */
  * detail open, freed on Back/exit. Was 159,600B static forever.
  * Posts stay resident: scroll preserved, Back instant. */
 static volatile int s_reddit_workers = 0;  /* incl. abandoned */
+static volatile int s_reddit_tail = 0;  /* current-gen worker in
+                                         * its post-busy tail */
 static unsigned char *s_reddit_detail_arena = nullptr;
 static bool s_reddit_arena_pending_free = false;
 static bool reddit_detail_arena_ensure(void)
@@ -1201,9 +1203,10 @@ static void reddit_detail_arena_reset(void)
         picco_reddit_detail_init(s_reddit_detail_arena,
                                  PICCO_REDDIT_DETAIL_ARENA);
 }
-static void reddit_detail_arena_release(bool worker_busy)
+static void reddit_detail_arena_release(bool worker_busy,
+                                        bool tail_force = false)
 {
-    if (worker_busy || s_reddit_workers > 0) {
+    if (!tail_force && (worker_busy || s_reddit_workers > 0)) {
         s_reddit_arena_pending_free = true; return;
     }
     free(s_reddit_detail_arena);
@@ -8445,7 +8448,14 @@ static void reddit_worker(void *arg)
                  s_reddit_from_reddit ? "Reddit" : "Lemmy",
                  s_reddit_at + 1, s_reddit_count,
                  s_reddit_detail ? "" : ", tap a headline");
-    if (gen == s_reddit_gen) {
+    bool tail_counted = gen == s_reddit_gen;
+    if (tail_counted) {
+        /* Mark the tail before clearing busy so a render cannot
+         * consume a queued turn/advance (reopening detail over
+         * the arena/segs) while this tail may still free them.
+         * An abandoned hung worker never reaches here, so its
+         * stale count cannot trap consumption. */
+        s_reddit_tail = s_reddit_tail + 1;
         picco_heavy_release(PICCO_HEAVY_REDDIT);
         s_reddit_busy = false;
     }
@@ -8467,6 +8477,7 @@ static void reddit_worker(void *arg)
      * picco_reddit_pending_action once busy is clear; the
      * request_draw above guarantees that render. */
     if (on_reddit && s_reddit_doom && s_reddit_detail &&
+        !s_reddit_pending_turn && !s_reddit_detail_advance &&
         !s_reddit_doom_advance && !s_reddit_busy &&
         s_reddit_after[0] && s_reddit_doom_prefetch < 2) {
         int left = 0;   /* endless prefetch: swipe never waits */
@@ -8483,14 +8494,26 @@ static void reddit_worker(void *arg)
             if (!s_reddit_busy) s_reddit_doom_prefetch = 2;
         }
     }
-    if (!stale()) reddit_maybe_prefetch_comments();
-    s_reddit_workers = s_reddit_workers - 1;
-    if (picco_reddit_arena_may_free(s_reddit_workers,
+    if (!stale() && !s_reddit_pending_turn &&
+        !s_reddit_doom_advance && !s_reddit_detail_advance)
+        reddit_maybe_prefetch_comments();
+    /* Free before dropping the worker count: render-side
+     * consumption waits on the tail count, so decrementing first let
+     * the UI reopen detail (reusing arena/segs) while this tail
+     * still freed them under it. */
+    if (picco_reddit_arena_may_free(s_reddit_workers - 1,
                                     s_reddit_arena_pending_free,
                                     s_reddit_detail)) {
-        reddit_detail_arena_release(false);
+        reddit_detail_arena_release(false, true);
         reddit_segs_release();
     }
+    s_reddit_workers = s_reddit_workers - 1;
+    if (tail_counted) s_reddit_tail = s_reddit_tail - 1;
+    /* A render during the tail saw worker_tail and waited; make
+     * sure another render consumes the queued turn/advance. */
+    if (s_reddit_pending_turn || s_reddit_doom_advance ||
+        s_reddit_detail_advance)
+        request_draw();
     free(more);
     picco_task_exit();
 }
@@ -26609,7 +26632,8 @@ static void render_reddit_detail(Screen &screen)
 static void reddit_consume_pending(void)
 {
     switch (picco_reddit_pending_action(
-                s_reddit_busy, s_reddit_pick, s_reddit_pending_turn,
+                s_reddit_busy, s_reddit_tail > 0, s_reddit_pick,
+                s_reddit_pending_turn,
                 s_reddit_doom, s_reddit_detail, s_reddit_doom_advance,
                 s_reddit_detail_advance)) {
     case PICCO_REDDIT_PENDING_CLEAR:
