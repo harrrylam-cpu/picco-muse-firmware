@@ -58,6 +58,7 @@ static volatile bool s_pause_req;    /* dash wants the heavy slot */
 static char s_item_prefix[192];      /* item-only download filter, "" = full */
 static volatile bool s_paused;       /* parked for dash, TLS closed */
 static volatile int s_last_http_code;  /* for give-up reasons */
+static volatile bool s_last_http_too_big;
 static bool s_dl_abort;                /* consecutive download failures */
 static int s_dl_fail_streak;
 static int s_dl_failed_any;            /* failures this sync, for the finish line */
@@ -290,6 +291,7 @@ typedef struct {
                             * 10 B/s trickle hold the heavy slot for
                             * hours (size cap bounds bytes, not time) */
     bool timed_out;
+    bool too_big;
 } http_buf_t;
 
 /* Deadline from the caller's per-op timeout: enough for a slow but
@@ -316,10 +318,13 @@ static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
         return ESP_ERR_TIMEOUT;
     }
     if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0 && !picco_http_is_redirect(evt->client)) {
+        if (!picco_http_body_feasible(b->len, (size_t)evt->data_len)) {
+            b->too_big = true;
+            return ESP_ERR_INVALID_SIZE;
+        }
         if (b->len + evt->data_len + 1 > b->cap) {
             size_t new_cap = (b->cap ? b->cap * 2 : 8192);
             while (new_cap < b->len + evt->data_len + 1) new_cap *= 2;
-            if (new_cap > 4 * 1024 * 1024) return ESP_ERR_NO_MEM;   /* big manga libraries: ~200 B/file */
             char *nb = (char *)heap_caps_realloc(b->buf, new_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (!nb) return ESP_ERR_NO_MEM;
             b->buf = nb;
@@ -335,6 +340,7 @@ static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
 char *picco_http_get(const char *url, int timeout_ms)
 {
     s_last_http_code = 0;   /* a failure reason must be this fetch's */
+    s_last_http_too_big = false;
     if (!url || !url[0]) return NULL;
     http_buf_t body = {0};
     body.deadline_us = http_deadline_us(timeout_ms);
@@ -353,6 +359,7 @@ char *picco_http_get(const char *url, int timeout_ms)
     esp_err_t err = esp_http_client_perform(cli);
     int code = esp_http_client_get_status_code(cli);
     s_last_http_code = code;
+    s_last_http_too_big = body.too_big;
     esp_http_client_cleanup(cli);
     if (err != ESP_OK || code != 200) {
         ESP_LOGW(TAG, "GET failed: %s, HTTP %d", esp_err_to_name(err), code);
@@ -376,8 +383,10 @@ static http_buf_t s_dl_body;
 static char *http_get_reuse(const char *url, int timeout_ms)
 {
     s_last_http_code = 0;
+    s_last_http_too_big = false;
     s_dl_body.len = 0;
     s_dl_body.timed_out = false;
+    s_dl_body.too_big = false;
     s_dl_body.deadline_us = http_deadline_us(timeout_ms);
     if (s_dl_body.buf) s_dl_body.buf[0] = '\0';
     if (!s_dl_cli) {
@@ -405,6 +414,7 @@ static char *http_get_reuse(const char *url, int timeout_ms)
     esp_err_t err = esp_http_client_perform(s_dl_cli);
     int code = esp_http_client_get_status_code(s_dl_cli);
     s_last_http_code = code;
+    s_last_http_too_big = s_dl_body.too_big;
     if (err != ESP_OK || code != 200) {
         ESP_LOGW(TAG, "chunk GET failed: %s, HTTP %d (fresh client next)",
                  esp_err_to_name(err), code);
@@ -1845,10 +1855,13 @@ static void sync_task(void *arg)
         resp = (s_manual && attempt == 0)
                    ? picco_gas_get("manifest", "&fresh=1", 120000)
                    : picco_gas_get("manifest", NULL, 60000);
+        if (!resp && s_last_http_too_big) break;
     }
     if (!resp) {
         if (s_cancel)
             finish(false, "Sync stopped - tap Sync to resume");
+        else if (s_last_http_too_big)
+            finish(false, "Sync failed: library list too big - tell dash");
         else if (s_last_http_code == 401 || s_last_http_code == 403)
             finish(false, "Sync failed: script refused - sign in again, or tell dash");
         else

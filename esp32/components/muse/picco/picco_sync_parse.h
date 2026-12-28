@@ -12,6 +12,16 @@
 
 #include "picco_sd.h"
 
+/* HTTP body held whole in PSRAM beside retained caches: past
+ * 2 MiB it can never fit the ~2.7 MB heap, so crossing the cap
+ * is deterministic too-big, not transient OOM/retry. */
+#define PICCO_HTTP_BODY_MAX_BYTES (2u * 1024u * 1024u)
+static inline bool picco_http_body_feasible(size_t len, size_t add)
+{
+    return len <= PICCO_HTTP_BODY_MAX_BYTES &&
+           add < PICCO_HTTP_BODY_MAX_BYTES - len;
+}
+
 /* Manifest/synced.txt paths are joined under /sdcard/ into 256-byte
  * buffers: reject anything that could escape the card root, truncate
  * (two long paths truncating onto one file would collide), land in

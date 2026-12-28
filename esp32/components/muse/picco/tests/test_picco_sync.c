@@ -15,6 +15,9 @@ int main(void)
 {
     /* Ordinary synced paths pass, including nested manga and dots
      * inside a component. */
+    CHECK(picco_http_body_feasible(0, PICCO_HTTP_BODY_MAX_BYTES - 1));
+    CHECK(!picco_http_body_feasible(0, PICCO_HTTP_BODY_MAX_BYTES));
+    CHECK(!picco_http_body_feasible(PICCO_HTTP_BODY_MAX_BYTES, 1));
     CHECK(picco_sync_rel_path_ok("news/2026-12-19.txt"));
     CHECK(picco_sync_rel_path_ok("manga/One Piece/Vol.01 Ch.0001/001.jpg"));
     CHECK(picco_sync_rel_path_ok("books/.hack.epub"));
