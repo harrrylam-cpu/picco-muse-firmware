@@ -245,6 +245,12 @@ int main(void)
     assert(picco_manga_mpag_record_after(true, false));
     assert(!picco_manga_mpag_record_after(false, false));
     assert(!picco_manga_mpag_record_after(true, true));
+    /* Loaded-guard: only an unreadable state file blocks the
+     * save; valid/absent/corrupt (repair) stay saveable. */
+    assert(!picco_state_probe_blocks_save(PICCO_STATE_VALID));
+    assert(!picco_state_probe_blocks_save(PICCO_STATE_ABSENT));
+    assert(!picco_state_probe_blocks_save(PICCO_STATE_CORRUPT));
+    assert(picco_state_probe_blocks_save(PICCO_STATE_UNREADABLE));
     puts("manga_seek ok");
     return 0;
 }

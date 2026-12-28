@@ -25,6 +25,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <errno.h>
 
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -40,6 +41,7 @@ static size_t s_doc_len;
 static bool s_doc_truncated;   /* file longer than the 4 MB RAM cap */
 static size_t s_doc_offset;
 static bool s_doc_preserve_offset; /* saved place past truncated window */
+static bool s_doc_pos_no_save;     /* .pos unreadable at load: do not overwrite */
 static size_t s_doc_preserved_offset; /* clamped display offset while preserving */
 static size_t s_doc_preserved_saved;  /* the real saved place beyond it */
 static bool doc_ensure_window(size_t offset);
@@ -92,6 +94,7 @@ static int s_manga_idx;
 static bool s_cbz_mode;
 static bool s_manga_truncated;   /* folder pages beyond the 1024 cap */
 static bool s_manga_preserve_pos; /* saved page past present count: don't persist clamp */
+static bool s_manga_pos_no_save;   /* .mpos unreadable at load: do not overwrite */
 static int s_manga_preserved_idx; /* clamped display page while preserving */
 static bool s_manga_preserve_moved; /* saved another page since clamp */
 static int s_manga_seen_idx = -1;  /* page whose render succeeded this open */
@@ -567,6 +570,46 @@ static unsigned state_read(const char *sp, const char *owner)
     return pos;
 }
 
+/* Probe verdict for one state file (main or .bak): VALID record,
+ * ABSENT (ENOENT), CORRUPT (readable but invalid/foreign: rewrite
+ * is the repair), UNREADABLE (exists, transient failure: saving
+ * the RAM stand-in would wipe the stored place). */
+static enum picco_state_probe state_probe_file(const char *sp,
+                                               const char *owner,
+                                               unsigned *out)
+{
+    if (state_read_file(sp, owner, out)) return PICCO_STATE_VALID;
+    FILE *f = fopen(sp, "rb");
+    if (!f) return errno == ENOENT ? PICCO_STATE_ABSENT
+                                   : PICCO_STATE_UNREADABLE;
+    char num[32];
+    int got = fscanf(f, "%31s", num);
+    bool err = ferror(f) != 0;
+    fclose(f);
+    if (got != 1 && err) return PICCO_STATE_UNREADABLE;
+    return PICCO_STATE_CORRUPT;
+}
+
+static enum picco_state_probe state_probe(const char *sp,
+                                          const char *owner,
+                                          unsigned *out)
+{
+    enum picco_state_probe v = state_probe_file(sp, owner, out);
+    if (v == PICCO_STATE_VALID) return v;
+    char bak[140];
+    snprintf(bak, sizeof(bak), "%s.bak", sp);
+    unsigned bak_pos = 0;
+    enum picco_state_probe bv = state_probe_file(bak, owner, &bak_pos);
+    if (bv == PICCO_STATE_VALID) {
+        if (out) *out = bak_pos;
+        return bv;
+    }
+    if (v == PICCO_STATE_UNREADABLE || bv == PICCO_STATE_UNREADABLE)
+        return PICCO_STATE_UNREADABLE;
+    return v == PICCO_STATE_ABSENT && bv == PICCO_STATE_ABSENT
+               ? PICCO_STATE_ABSENT : PICCO_STATE_CORRUPT;
+}
+
 /* Manga/CBZ page position, keyed by chapter path like the text offset. */
 static void manga_save_pos(void)
 {
@@ -581,7 +624,16 @@ static void manga_save_pos(void)
         return;
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
-    bool mpos_ok = state_write(sp, (unsigned)s_manga_idx, s_manga_src);
+    if (s_manga_pos_no_save) {
+        /* Re-probe: once readable/absent, Harry's current page
+         * is intentional and may save; while unreadable, the
+         * stored place must survive this stand-in. */
+        unsigned stored = 0;
+        s_manga_pos_no_save = picco_state_probe_blocks_save(
+            state_probe(sp, s_manga_src, &stored));
+    }
+    bool mpos_ok = !s_manga_pos_no_save &&
+                   state_write(sp, (unsigned)s_manga_idx, s_manga_src);
     s_manga_preserve_moved = picco_manga_preserve_moved_after(
         s_manga_preserve_moved, s_manga_idx, s_manga_preserved_idx,
         mpos_ok);
@@ -644,7 +696,10 @@ static int manga_load_pos(void)
     if (!s_manga_src[0] || s_manga_count <= 0) return 0;
     char sp[128];
     state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
-    int pos = picco_manga_resume_page((int)state_read(sp, s_manga_src),
+    unsigned saved = 0;
+    s_manga_pos_no_save = picco_state_probe_blocks_save(
+        state_probe(sp, s_manga_src, &saved));
+    int pos = picco_manga_resume_page((int)saved,
                                       s_manga_count, &s_manga_preserve_pos);
     s_manga_preserved_idx = pos;
     ESP_LOGI(TAG, "manga resume %s page %d/%d", s_manga_src,
@@ -825,6 +880,12 @@ static void save_offset(void)
         return;
     char sp[128];
     state_path_for(s_doc_path, sp, sizeof(sp));
+    if (s_doc_pos_no_save) {
+        unsigned stored = 0;
+        s_doc_pos_no_save = picco_state_probe_blocks_save(
+            state_probe(sp, s_doc_path, &stored));
+        if (s_doc_pos_no_save) return;
+    }
     state_write(sp, (unsigned)s_doc_offset, s_doc_path);
 }
 
@@ -861,7 +922,10 @@ static size_t load_offset(const char *file_path)
 {
     char sp[128];
     state_path_for(file_path, sp, sizeof(sp));
-    return (size_t)state_read(sp, file_path);
+    unsigned saved = 0;
+    s_doc_pos_no_save = picco_state_probe_blocks_save(
+        state_probe(sp, file_path, &saved));
+    return (size_t)saved;
 }
 
 /* ─── Background EPUB conversion + windowed cache reading ──────────────── */

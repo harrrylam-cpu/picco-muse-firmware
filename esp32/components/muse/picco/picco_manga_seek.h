@@ -10,6 +10,20 @@ extern "C" {
 
 #define PICCO_MANGA_SLIDER_STEPS 40
 
+/* Loaded-guard probe verdict for a persisted state file: only
+ * UNREADABLE (exists but transient read failure) blocks saving
+ * over it; ABSENT is fresh and CORRUPT is repair-by-rewrite. */
+enum picco_state_probe {
+    PICCO_STATE_VALID,
+    PICCO_STATE_ABSENT,
+    PICCO_STATE_CORRUPT,
+    PICCO_STATE_UNREADABLE,
+};
+static inline bool picco_state_probe_blocks_save(enum picco_state_probe v)
+{
+    return v == PICCO_STATE_UNREADABLE;
+}
+
 /* Tap step 0..39 -> page, clamped. */
 static inline int picco_manga_page_for_step(int step, int count)
 {
