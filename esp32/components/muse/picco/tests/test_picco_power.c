@@ -74,6 +74,17 @@ int main(void)
     assert(picco_adc_median(c, 0) == -1);
     assert(picco_adc_median(NULL, 3) == -1);
 
+    /* Hold-Power release wait before ext0 deep sleep: released
+     * (GPIO high) sleeps at once; still held waits until the cap,
+     * then sleeps anyway (wedged button must not pin it awake). */
+    assert(picco_power_release_wait_done(true, 0));
+    assert(picco_power_release_wait_done(true, 5000));
+    assert(!picco_power_release_wait_done(false, 0));
+    assert(!picco_power_release_wait_done(false, 9999));
+    assert(picco_power_release_wait_done(false, 10000));
+    assert(picco_power_release_wait_done(false, 60000));
+    assert(PICCO_POWER_RELEASE_WAIT_MS == 10000);
+
     puts("power ok");
     return 0;
 }

@@ -112,3 +112,16 @@ static inline int picco_adc_median(int *raw, int n)
     }
     return raw[n / 2];
 }
+
+/* Hold-Power -> deep sleep: POWER_LONG fires at 900 ms while the
+ * button is still held, and ext0 wake is level-triggered on the
+ * active-low Power GPIO, so sleeping with it held wakes/reboots
+ * at once and LONG re-fires -- a loop while held, awake in a
+ * pocket if released mid-reboot. Wait for release (GPIO high)
+ * before arming ext0, bounded so a wedged button still sleeps. */
+#define PICCO_POWER_RELEASE_WAIT_MS 10000
+static inline bool picco_power_release_wait_done(bool released,
+                                                 int waited_ms)
+{
+    return released || waited_ms >= PICCO_POWER_RELEASE_WAIT_MS;
+}

@@ -1416,9 +1416,26 @@ void picco_enter_deep_sleep(void)
     gpio_set_level(PICCO_GPIO_PWR_LATCH, 1);
     gpio_hold_en(PICCO_GPIO_PWR_LATCH);
 
-    /* 5. Wake on Power button (GPIO2 active-low) */
+    /* 5. Wake on Power button (GPIO2 active-low). ext0 is
+     * level-triggered: sleeping while a hold-to-off press is
+     * still down wakes/reboots at once and LONG re-fires,
+     * looping while held. Wait (bounded) for release first. */
     rtc_gpio_pullup_en(PICCO_GPIO_BTN_POWER);
     rtc_gpio_pulldown_dis(PICCO_GPIO_BTN_POWER);
+    {
+        int waited_ms = 0;
+        while (!picco_power_release_wait_done(
+                   gpio_get_level(PICCO_GPIO_BTN_POWER) != 0,
+                   waited_ms)) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            waited_ms += 20;
+        }
+        if (waited_ms >= PICCO_POWER_RELEASE_WAIT_MS)
+            ESP_LOGW(TAG, "Power still held after %d ms; sleeping anyway",
+                     waited_ms);
+        else if (waited_ms > 0)
+            ESP_LOGI(TAG, "waited %d ms for Power release", waited_ms);
+    }
     esp_sleep_enable_ext0_wakeup(PICCO_GPIO_BTN_POWER, 0);
 
     /* 6. The timer: only the one asked for. Automatic light sleep leaves its own
