@@ -346,10 +346,29 @@ static inline bool picco_manga_bytes_decodable(const uint8_t *img,
                            ((uint32_t)img[33] << 24);
     int32_t ah = (h == INT32_MIN) ? 0 : (h < 0 ? -h : h);
     if (w <= 0 || w > 8192 || ah <= 0 || ah > 16384) return false;
-    if ((bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24 && bpp != 32) ||
-        planes != 1 || compression != 0)
-        return false;
+    if (planes != 1) return false;
+    /* Mirror picco_bmp_header_ok: 16bpp RGB555/BI_BITFIELDS and
+     * 32bpp BI_BITFIELDS decode via generic masks. */
+    bool direct = (bpp == 16 && (compression == 0 || compression == 3)) ||
+                  (bpp == 32 && compression == 3);
+    bool plain = compression == 0 &&
+                 (bpp == 1 || bpp == 4 || bpp == 8 || bpp == 24 ||
+                  bpp == 32);
+    if (!direct && !plain) return false;
     if (dib < 40 || data_off < 14u + dib) return false;
+    if (compression == 3) {
+        if (data_off < 66 || len < 66) return false;
+        uint32_t m[3];
+        for (int i = 0; i < 3; i++)
+            m[i] = (uint32_t)img[54 + i * 4] |
+                   ((uint32_t)img[55 + i * 4] << 8) |
+                   ((uint32_t)img[56 + i * 4] << 16) |
+                   ((uint32_t)img[57 + i * 4] << 24);
+        uint32_t limit = bpp == 16 ? 0xFFFFu : 0xFFFFFFFFu;
+        if (!m[0] || !m[1] || !m[2] || (m[0] & m[1]) || (m[0] & m[2]) ||
+            (m[1] & m[2]) || ((m[0] | m[1] | m[2]) & ~limit))
+            return false;
+    }
     int64_t stride = (((int64_t)w * bpp + 31) / 32) * 4;
     return (int64_t)data_off + stride <= (int64_t)len;
 }

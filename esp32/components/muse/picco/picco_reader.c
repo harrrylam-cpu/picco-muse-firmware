@@ -2073,6 +2073,21 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         long bmp_sz = (fseek(f, 0, SEEK_END) == 0) ? ftell(f) : -1;
         bool bmp_ok = picco_bmp_header_ok(w, h, bpp, planes, compression,
                                           dib_size, data_off, bmp_sz);
+        /* Direct-colour masks: 16bpp RGB555 default, BI_BITFIELDS
+         * masks read past the 54-byte header (54..65). */
+        uint32_t bmp_rm = 0, bmp_gm = 0, bmp_bm = 0;
+        bool bmp_masked = bpp == 16 || compression == 3;
+        if (bmp_ok && bmp_masked) {
+            uint8_t mask_bytes[12] = {0};
+            if (compression == 3 &&
+                (fseek(f, 54, SEEK_SET) != 0 ||
+                 fread(mask_bytes, 1, 12, f) != 12))
+                bmp_ok = false;
+            else if (!picco_bmp_masks(bpp, compression,
+                                      compression == 3 ? mask_bytes : NULL,
+                                      &bmp_rm, &bmp_gm, &bmp_bm))
+                bmp_ok = false;
+        }
         int stride = bmp_ok ? (int)picco_bmp_stride(w, bpp) : 0;
         /* Row can be 24 KB: PSRAM, not scarce internal RAM. */
         uint8_t *row = bmp_ok ? (uint8_t *)heap_caps_malloc((size_t)stride, MALLOC_CAP_SPIRAM) : NULL;
@@ -2133,6 +2148,15 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
                     if (sx >= w) sx = w - 1;
                     if (bpp <= 8) {
                         dst[dx] = pal_gray[picco_bmp_row_index(row, bpp, sx)];
+                    } else if (bmp_masked) {
+                        const uint8_t *px = row + sx * (bpp / 8);
+                        uint32_t v = (uint32_t)px[0] |
+                                     ((uint32_t)px[1] << 8);
+                        if (bpp == 32)
+                            v |= ((uint32_t)px[2] << 16) |
+                                 ((uint32_t)px[3] << 24);
+                        dst[dx] = picco_bmp_mask_gray(v, bmp_rm, bmp_gm,
+                                                      bmp_bm);
                     } else {   /* 24bpp BGR / 32bpp BGRA (alpha ignored) */
                         int pb = bpp / 8;
                         uint8_t b = row[sx * pb], g = row[sx * pb + 1],

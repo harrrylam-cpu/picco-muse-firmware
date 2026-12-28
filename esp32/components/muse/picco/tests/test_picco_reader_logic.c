@@ -176,6 +176,42 @@ int main(void)
                                          54 + 256 * 4) == 256);
     }
 
+    /* 16bpp BMPs (ffmpeg rgb555le comp0 / rgb565le+bgr565le
+     * BI_BITFIELDS comp3, 2x2) decode via generic masks instead
+     * of placeholdering while counted seen. Top row gray 79/150
+     * (555: 79/154), bottom 28/242. */
+    {
+        uint8_t gray[4];
+        static const uint8_t bmp555[] = {66,77,62,0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,2,0,0,0,2,0,0,0,1,0,16,0,0,0,0,0,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,82,4,191,123,96,45,165,82};
+        assert(picco_bmp_decode_gray_mem(bmp555, sizeof(bmp555), gray, 2, 2));
+        assert(gray[0] == 79 && gray[1] == 154);
+        assert(gray[2] == 28 && gray[3] == 242);
+        static const uint8_t bmp565[] = {66,77,74,0,0,0,0,0,0,0,66,0,0,0,40,0,0,0,2,0,0,0,2,0,0,0,1,0,16,0,3,0,0,0,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,248,0,0,224,7,0,0,31,0,0,0,146,8,127,247,192,90,37,165};
+        assert(picco_bmp_decode_gray_mem(bmp565, sizeof(bmp565), gray, 2, 2));
+        assert(gray[0] == 79 && gray[1] == 150);
+        assert(gray[2] == 28 && gray[3] == 242);
+        static const uint8_t bmpbgr[] = {66,77,74,0,0,0,0,0,0,0,66,0,0,0,40,0,0,0,2,0,0,0,2,0,0,0,1,0,16,0,3,0,0,0,8,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,248,0,0,224,7,0,0,31,0,0,0,146,8,127,247,192,90,37,165};
+        assert(picco_bmp_decode_gray_mem(bmpbgr, sizeof(bmpbgr), gray, 2, 2));
+        assert(gray[0] == 79 && gray[2] == 28);
+        /* Hand-built 32bpp BI_BITFIELDS, RGBA masks (R low byte):
+         * generic mask extraction, not fixed BGRA order. */
+        uint8_t bmp32[66 + 8];
+        bmp_hdr(bmp32, 2, 1, 32, 66, 0);
+        uint32_t comp3 = 3, rm = 0x000000FFu, gm = 0x0000FF00u,
+                 bm = 0x00FF0000u;
+        memcpy(bmp32 + 30, &comp3, 4);
+        memcpy(bmp32 + 54, &rm, 4);
+        memcpy(bmp32 + 58, &gm, 4);
+        memcpy(bmp32 + 62, &bm, 4);
+        uint32_t px[2] = {0x000000FFu, 0x00FF0000u};  /* red, blue */
+        memcpy(bmp32 + 66, px, sizeof(px));
+        assert(picco_bmp_decode_gray_mem(bmp32, sizeof(bmp32), gray, 2, 1));
+        assert(gray[0] == 76 && gray[1] == 28);
+        /* Overlapping/zero masks refuse, not garbage. */
+        memcpy(bmp32 + 58, &rm, 4);
+        assert(!picco_bmp_decode_gray_mem(bmp32, sizeof(bmp32), gray, 2, 1));
+    }
+
     /* Manga read state: unread / in progress / read / grown. */
     {
         int pg = -1, pgs = -1;
@@ -214,7 +250,14 @@ int main(void)
     /* 32bpp BGRA decodes like 24bpp (stride 480*4); 16bpp still refused. */
     assert(picco_bmp_header_ok(480, 800, 32, 1, 0, 40, 54, 54 + 1920));
     assert(!picco_bmp_header_ok(480, 800, 32, 1, 0, 40, 54, 54 + 1919));
-    assert(!picco_bmp_header_ok(480, 800, 16, 1, 0, 40, 54, 100000));
+    /* 16bpp RGB555 (comp 0) and BI_BITFIELDS (comp 3, masks at
+     * 54..65 so data_off >= 66) accepted; RLE still refused. */
+    assert(picco_bmp_header_ok(480, 800, 16, 1, 0, 40, 54, 100000));
+    assert(picco_bmp_header_ok(480, 800, 16, 1, 3, 40, 66, 100000));
+    assert(!picco_bmp_header_ok(480, 800, 16, 1, 3, 40, 54, 100000));
+    assert(picco_bmp_header_ok(480, 800, 32, 1, 3, 40, 66, 100000));
+    assert(!picco_bmp_header_ok(480, 800, 24, 1, 3, 40, 66, 100000));
+    assert(!picco_bmp_header_ok(480, 800, 16, 1, 1, 40, 54, 100000));
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 1, 40, 54, 100000));
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 12, 54, 100000));
     assert(!picco_bmp_header_ok(480, 800, 8, 1, 0, 40, 53, 100000));

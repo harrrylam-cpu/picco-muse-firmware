@@ -198,7 +198,9 @@ int main(void)
     assert(!picco_manga_bytes_decodable(bmp1, 54));  /* no pixel row */
     bmp1[30] = 1;                                   /* RLE compression */
     assert(!picco_manga_bytes_decodable(bmp1, sizeof(bmp1)));
-    bmp1[30] = 0; bmp1[28] = 16;                    /* unsupported bpp */
+    bmp1[30] = 0; bmp1[28] = 16;                    /* RGB555 decodes */
+    assert(picco_manga_bytes_decodable(bmp1, sizeof(bmp1)));
+    bmp1[28] = 15;                                  /* unsupported bpp */
     assert(!picco_manga_bytes_decodable(bmp1, sizeof(bmp1)));
     assert(!picco_manga_bytes_decodable(NULL, 0));
 

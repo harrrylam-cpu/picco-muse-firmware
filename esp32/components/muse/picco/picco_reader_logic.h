@@ -263,6 +263,55 @@ static inline int picco_bmp_row_index(const uint8_t *row, int bpp, int x)
     return (row[x / 8] >> (7 - (x & 7))) & 1;
 }
 
+/* Channel masks for direct-colour BMPs: 16bpp comp 0 is RGB555
+ * by spec; BI_BITFIELDS (comp 3, 16/32bpp) carries R/G/B masks
+ * at file offset 54 (after a 40-byte DIB, or inside V4/V5).
+ * mask_bytes is those 12 bytes when comp 3, else ignored.
+ * Masks must be nonzero, disjoint, and inside the pixel width:
+ * a crafted overlap would render garbage as success. */
+static inline bool picco_bmp_masks(int bpp, uint32_t compression,
+                                   const uint8_t *mask_bytes,
+                                   uint32_t *rm, uint32_t *gm,
+                                   uint32_t *bm)
+{
+    if (bpp == 16 && compression == 0) {
+        *rm = 0x7C00u; *gm = 0x03E0u; *bm = 0x001Fu;
+        return true;
+    }
+    if (compression != 3 || (bpp != 16 && bpp != 32) || !mask_bytes)
+        return false;
+    uint32_t m[3];
+    for (int i = 0; i < 3; i++)
+        m[i] = (uint32_t)mask_bytes[i * 4] |
+               ((uint32_t)mask_bytes[i * 4 + 1] << 8) |
+               ((uint32_t)mask_bytes[i * 4 + 2] << 16) |
+               ((uint32_t)mask_bytes[i * 4 + 3] << 24);
+    uint32_t limit = bpp == 16 ? 0xFFFFu : 0xFFFFFFFFu;
+    if (!m[0] || !m[1] || !m[2]) return false;
+    if ((m[0] & m[1]) || (m[0] & m[2]) || (m[1] & m[2])) return false;
+    if ((m[0] | m[1] | m[2]) & ~limit) return false;
+    *rm = m[0]; *gm = m[1]; *bm = m[2];
+    return true;
+}
+
+/* Gray of a masked pixel: each channel extracted by mask and
+ * scaled to 8 bits by its field maximum. */
+static inline uint8_t picco_bmp_mask_gray(uint32_t px, uint32_t rm,
+                                          uint32_t gm, uint32_t bm)
+{
+    uint32_t masks[3] = {rm, gm, bm};
+    uint32_t ch[3];
+    for (int i = 0; i < 3; i++) {
+        uint32_t m = masks[i];
+        int shift = 0;
+        while (m && !(m & 1u)) { m >>= 1; shift++; }
+        uint32_t field_max = m;
+        uint32_t v = field_max ? ((px & masks[i]) >> shift) : 0;
+        ch[i] = field_max ? v * 255u / field_max : 0;
+    }
+    return (uint8_t)((ch[0] * 77 + ch[1] * 150 + ch[2] * 29) >> 8);
+}
+
 static inline bool picco_bmp_header_ok(int32_t w, int32_t h, int bpp,
                                        int planes, uint32_t compression,
                                        uint32_t dib_size, uint32_t data_off,
@@ -270,10 +319,21 @@ static inline bool picco_bmp_header_ok(int32_t w, int32_t h, int bpp,
 {
     int32_t ah = (h == INT32_MIN) ? 0 : (h < 0 ? -h : h);
     if (w <= 0 || w > 8192 || ah <= 0 || ah > 16384) return false;
-    if ((bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24 && bpp != 32) ||
-        planes != 1 || compression != 0)
-        return false;
+    if (planes != 1) return false;
+    /* 16bpp pages (RGB555 comp 0, RGB565/BGR565 BI_BITFIELDS)
+     * placeholdered while size-only predicates counted them
+     * seen, so a chapter could mark finished unseen. */
+    bool direct = (bpp == 16 && (compression == 0 || compression == 3)) ||
+                  (bpp == 32 && compression == 3);
+    bool plain = compression == 0 &&
+                 (bpp == 1 || bpp == 4 || bpp == 8 || bpp == 24 ||
+                  bpp == 32);
+    if (!direct && !plain) return false;
     if (dib_size < 40 || data_off < 14u + dib_size) return false;
+    /* BI_BITFIELDS masks live at 54..65: pixels must start past
+     * them, and the file must hold them. */
+    if (compression == 3 && (data_off < 66 || file_size < 66))
+        return false;
     if (file_size <= 0) return false;
     return (int64_t)data_off + picco_bmp_stride(w, bpp) <= file_size;
 }
@@ -303,6 +363,12 @@ static inline bool picco_bmp_decode_gray_mem(const uint8_t *img, size_t len,
                            ((uint32_t)img[32] << 16) | ((uint32_t)img[33] << 24);
     if (!picco_bmp_header_ok(w, h, bpp, planes, compression,
                              dib_size, data_off, (int64_t)len))
+        return false;
+    uint32_t rm = 0, gm = 0, bm = 0;
+    bool masked = bpp == 16 || compression == 3;
+    if (masked && !picco_bmp_masks(bpp, compression,
+                                   compression == 3 ? img + 54 : NULL,
+                                   &rm, &gm, &bm))
         return false;
     bool top_down = (h < 0);
     int ah = top_down ? -h : h;
@@ -341,6 +407,12 @@ static inline bool picco_bmp_decode_gray_mem(const uint8_t *img, size_t len,
             if (sx >= w) sx = w - 1;
             if (bpp <= 8) {
                 dst[dx] = pal_gray[picco_bmp_row_index(row, bpp, sx)];
+            } else if (masked) {
+                const uint8_t *px = row + sx * (bpp / 8);
+                uint32_t v = (uint32_t)px[0] | ((uint32_t)px[1] << 8);
+                if (bpp == 32)
+                    v |= ((uint32_t)px[2] << 16) | ((uint32_t)px[3] << 24);
+                dst[dx] = picco_bmp_mask_gray(v, rm, gm, bm);
             } else {   /* 24bpp BGR / 32bpp BGRA (alpha ignored) */
                 int pb = bpp / 8;
                 uint8_t b = row[sx * pb], g = row[sx * pb + 1],
