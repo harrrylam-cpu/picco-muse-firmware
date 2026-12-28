@@ -495,6 +495,37 @@ int main(void)
     CHECK(picco_libidx_shrink_refused(59, 120));
     CHECK(!picco_libidx_shrink_refused(60, 120));
 
+    /* prev_unknown heal: a torn index header/sidecar must not freeze
+     * Search/counts forever, but healing must never launder a halved
+     * manifest into the trusted sidecar baseline. Valid sidecar:
+     * heal iff the manifest is not shrink-refused vs prev_manifest.
+     * Header only (sidecar torn): heal iff manifest*2 >= prev_total
+     * (prev_manifest <= prev_total, so not provably halved). Both
+     * torn: no baseline, fail closed. Empty/partial never heal. */
+    /* torn header, valid sidecar, healthy manifest heals */
+    CHECK(picco_libidx_heal_ok(true, 120, false, 0, true, 120));
+    CHECK(picco_libidx_heal_ok(true, 60, false, 0, true, 120));
+    /* halved manifest vs valid sidecar still blocks */
+    CHECK(!picco_libidx_heal_ok(true, 59, false, 0, true, 120));
+    /* torn sidecar, valid header: manifest*2 >= prev_total heals */
+    CHECK(picco_libidx_heal_ok(true, 60, true, 120, false, 0));
+    CHECK(picco_libidx_heal_ok(true, 120, true, 120, false, 0));
+    /* provably halved vs total blocks (locals could explain some,
+     * but a halved manifest must not become the new baseline) */
+    CHECK(!picco_libidx_heal_ok(true, 59, true, 120, false, 0));
+    /* both torn: no baseline, fail closed however healthy it looks */
+    CHECK(!picco_libidx_heal_ok(true, 500, false, 0, false, 0));
+    /* empty manifest never heals, either baseline */
+    CHECK(!picco_libidx_heal_ok(true, 0, false, 0, true, 120));
+    CHECK(!picco_libidx_heal_ok(true, 0, true, 0, false, 0));
+    /* partial pass never heals */
+    CHECK(!picco_libidx_heal_ok(false, 120, false, 0, true, 120));
+    CHECK(!picco_libidx_heal_ok(false, 120, true, 120, false, 0));
+    /* valid sidecar wins over a stale/larger header total: locals
+     * inflated prev_total, manifest vs prev_manifest is the test */
+    CHECK(picco_libidx_heal_ok(true, 30, true, 200, true, 30));
+    CHECK(!picco_libidx_heal_ok(true, 14, true, 200, true, 30));
+
     /* Duplicate manifest page entry counts once with page scratch
      * (exact and case-only repeats; FAT is case-insensitive), a
      * distinct page still counts, and a newer duplicate stamp

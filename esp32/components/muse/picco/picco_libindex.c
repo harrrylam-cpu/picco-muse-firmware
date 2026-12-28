@@ -777,6 +777,20 @@ bool picco_libidx_shrink_refused(size_t rec_count, size_t prev_count)
     return prev_count > 20 && rec_count * 2 < prev_count;
 }
 
+bool picco_libidx_heal_ok(bool complete, size_t manifest_count,
+                          bool prev_total_known, size_t prev_total,
+                          bool sidecar_valid, size_t prev_manifest)
+{
+    if (!complete || manifest_count == 0)
+        return false;
+    if (sidecar_valid)
+        return !picco_libidx_shrink_refused(manifest_count,
+                                            prev_manifest);
+    if (prev_total_known)
+        return manifest_count * 2 >= prev_total;
+    return false; /* both torn: no baseline to prove not halved */
+}
+
 bool picco_libidx_local_scan_path(const char *rel_path)
 {
     if (!rel_path) return false;

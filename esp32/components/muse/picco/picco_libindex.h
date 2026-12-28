@@ -151,6 +151,20 @@ bool picco_libidx_replace_ok(bool complete, size_t rec_count,
  * not a mass deletion: refuse index/mirror/sizes rewrites. */
 bool picco_libidx_shrink_refused(size_t rec_count, size_t prev_count);
 
+/* May a complete pass heal a prev_unknown state (torn index header
+ * and/or torn .manifest sidecar) by replacing the index and
+ * rewriting the sidecar, while mirror/purge/sizes stay blocked
+ * that sync? Only when the manifest provably is not a halved
+ * reply, else healing would launder the halved count into the
+ * trusted sidecar baseline and the next sync would mirror-delete
+ * the missing half. Valid sidecar: not shrink-refused vs
+ * prev_manifest. Header only: manifest*2 >= prev_total
+ * (prev_manifest <= prev_total). Both torn: no baseline, fail
+ * closed. An empty or partial pass never heals. */
+bool picco_libidx_heal_ok(bool complete, size_t manifest_count,
+                          bool prev_total_known, size_t prev_total,
+                          bool sidecar_valid, size_t prev_manifest);
+
 /* A card-relative path the sync-time local scan may feed the
  * builder: under books/ or manga/ (case-insensitive, FAT), no
  * hidden component, no .part/.bak staging suffix. Local-only

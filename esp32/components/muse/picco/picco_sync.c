@@ -1156,6 +1156,38 @@ static bool libidx_scan_local_dir(const char *dir, int depth, int *budget)
     return complete;
 }
 
+/* Previous-state readers for libidx_finish: main copy first, then
+ * the .bak swap_in keeps beside it — a torn main (one SD write
+ * hiccup) must fall back to the backup before the state is
+ * declared unknown, or the shrink guard freezes Search/counts
+ * until Harry deletes state files by hand. */
+static bool libidx_read_header_count(const char *path, size_t *count)
+{
+    FILE *pf = fopen(path, "rb");
+    if (!pf) return false;
+    uint32_t hdr[3] = {0, 0, 0};
+    bool ok = fread(hdr, sizeof(hdr), 1, pf) == 1 &&
+              hdr[0] == 0x42494c50u;
+    fclose(pf);
+    if (ok) *count = hdr[2];
+    return ok;
+}
+
+static bool libidx_read_sidecar(const char *path, size_t *count)
+{
+    FILE *mf = fopen(path, "rb");
+    if (!mf) return false;
+    char buf[32] = {0};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, mf);
+    fclose(mf);
+    unsigned v = 0; int used = 0;
+    if (!n || sscanf(buf, "%u%n", &v, &used) != 1 || used <= 0 ||
+        (buf[used] != '\n' && buf[used] != '\0'))
+        return false;
+    *count = v;
+    return true;
+}
+
 static bool s_manifest_shrink;
 static void libidx_finish(bool complete)
 {
@@ -1170,23 +1202,14 @@ static void libidx_finish(bool complete)
     size_t manifest_count = s_libidx.rec_count;
     size_t prev_count = 0;
     bool prev_unknown = false;
-    {
+    bool prev_total_known =
+        libidx_read_header_count(LIBIDX_FILE, &prev_count) ||
+        libidx_read_header_count(LIBIDX_FILE ".bak", &prev_count);
+    if (!prev_total_known) {
         struct stat pst;
-        bool main_exists = stat(LIBIDX_FILE, &pst) == 0;
-        bool bak_exists = stat(LIBIDX_FILE ".bak", &pst) == 0;
-        FILE *pf = fopen(LIBIDX_FILE, "rb");
-        if (!pf && bak_exists) pf = fopen(LIBIDX_FILE ".bak", "rb");
-        if (pf) {
-            uint32_t hdr[3] = {0, 0, 0};
-            if (fread(hdr, sizeof(hdr), 1, pf) == 1 &&
-                hdr[0] == 0x42494c50u)
-                prev_count = hdr[2];
-            else
-                prev_unknown = true;
-            fclose(pf);
-        } else if (main_exists || bak_exists) {
+        if (stat(LIBIDX_FILE, &pst) == 0 ||
+            stat(LIBIDX_FILE ".bak", &pst) == 0)
             prev_unknown = true;
-        }
     }
     /* Shrink guard compares manifest to manifest: the index total
      * now includes local-only records, which would otherwise mask
@@ -1194,26 +1217,38 @@ static void libidx_finish(bool complete)
      * records dominate). Sidecar written beside each index;
      * absent = pre-local index, whose total was manifest-only. */
     size_t prev_manifest = prev_count;
-    {
-        FILE *mf = fopen(LIBIDX_FILE ".manifest", "rb");
-        if (mf) {
-            char buf[32] = {0};
-            size_t n = fread(buf, 1, sizeof(buf) - 1, mf);
-            fclose(mf);
-            unsigned v = 0; int used = 0;
-            if (n && sscanf(buf, "%u%n", &v, &used) == 1 &&
-                used > 0 && (buf[used] == '\n' || buf[used] == '\0'))
-                prev_manifest = v;
-            else
-                prev_unknown = true;
-        }
+    bool sidecar_valid =
+        libidx_read_sidecar(LIBIDX_FILE ".manifest", &prev_manifest) ||
+        libidx_read_sidecar(LIBIDX_FILE ".manifest.bak", &prev_manifest);
+    if (!sidecar_valid) {
+        struct stat pst;
+        if (stat(LIBIDX_FILE ".manifest", &pst) == 0 ||
+            stat(LIBIDX_FILE ".manifest.bak", &pst) == 0)
+            prev_unknown = true;
     }
     if (prev_unknown ||
         (complete && picco_libidx_shrink_refused(manifest_count,
                                                 prev_manifest)))
         s_manifest_shrink = true;
+    /* Split flags: prev_unknown keeps mirror/purge/sizes blocked
+     * this sync (s_manifest_shrink), but a complete non-empty
+     * pass that provably is not a halved manifest may still scan
+     * locals, replace the index and rewrite the sidecar — the
+     * sidecar/index are only rewritten after a successful index
+     * write, so without this the torn state could never heal and
+     * Search/counts stayed frozen forever. Both copies torn with
+     * no baseline stays fail-closed (heal_ok). */
+    bool heal = prev_unknown &&
+        picco_libidx_heal_ok(complete, manifest_count,
+                             prev_total_known, prev_count,
+                             sidecar_valid, prev_manifest);
+    if (heal)
+        ESP_LOGW(TAG, "library index: previous state torn, healing "
+                      "from complete manifest (%u records); mirror/"
+                      "purge/sizes still blocked this sync",
+                 (unsigned)manifest_count);
     bool local_complete = false;
-    if (complete && !s_manifest_shrink) {
+    if (complete && (!s_manifest_shrink || heal)) {
         size_t dropped_before = s_libidx.dropped;
         int budget = 32768;
         local_complete = libidx_scan_local_dir("/sdcard/books", 0, &budget);
@@ -1229,7 +1264,8 @@ static void libidx_finish(bool complete)
                  (unsigned)manifest_count,
                  (unsigned)(s_libidx.rec_count - manifest_count));
     }
-    if (!picco_libidx_replace_ok(complete && !s_manifest_shrink,
+    if (!picco_libidx_replace_ok(complete &&
+                                     (!s_manifest_shrink || heal),
                                  s_libidx.rec_count,
                                  s_libidx.dropped, prev_count,
                                  local_complete)) {
@@ -1276,8 +1312,14 @@ static void libidx_finish(bool complete)
         FILE *mf = fopen(mtmp, "wb");
         bool mok = mf && fprintf(mf, "%u\n", (unsigned)manifest_count) >= 0;
         if (mf && fclose(mf) != 0) mok = false;
-        if (mok) swap_in(mtmp, LIBIDX_FILE ".manifest");
-        else remove(mtmp);
+        /* Checked: a silently failed sidecar write leaves a stale
+         * or absent baseline that weakens/false-trips the shrink
+         * guard; log it so the next sync's heal/retry is visible. */
+        if (!mok || !swap_in(mtmp, LIBIDX_FILE ".manifest")) {
+            ESP_LOGW(TAG, "library index: manifest sidecar write "
+                          "failed, baseline not updated");
+            remove(mtmp);
+        }
     }
     ESP_LOGI(TAG, "library index: %u records, %u series, %u dropped, %u bytes%s",
              (unsigned)s_libidx.rec_count,
