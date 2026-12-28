@@ -1801,9 +1801,13 @@ static void manga_scan(const char *dir_path, int depth)
 static bool manga_page_sniff_decodable(const picco_item_t *it,
                                        uint8_t *head, size_t head_cap)
 {
-    const char *dot = strrchr(it->name, '.');
-    if (dot && (!strcasecmp(dot, ".bmp") || !strcasecmp(dot, ".raw")))
-        return picco_folder_page_renderable(it->name, it->size);
+    /* Path, not name: name[96] truncates a long scanlation page
+     * name and loses its extension, so predicates must read the
+     * full path (ext_folded takes the basename). */
+    char ext[6];
+    if (picco_ext_folded(it->path, ext, sizeof(ext)) &&
+        (!strcmp(ext, ".bmp") || !strcmp(ext, ".raw")))
+        return picco_folder_page_renderable(it->path, it->size);
     FILE *f = fopen(it->path, "rb");
     if (!f) return false;
     size_t n = fread(head, 1, head_cap, f);
@@ -1870,7 +1874,8 @@ static void manga_kept_page(void *ctx, int i,
                             const char **name, uint64_t *size)
 {
     (void)ctx;
-    *name = s_manga_pages[i].name;
+    *name = s_manga_pages[i].path;   /* full path: name[96] may
+                                      * truncate away the extension */
     *size = (uint64_t)s_manga_pages[i].size;
 }
 
@@ -2260,8 +2265,10 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
         /* Raw 480x800 8-bit grayscale -- only for .raw: anything else
          * here is a truncated/unsupported image, and an empty .raw
          * must not read as a blank-page success. */
-        const char *dot = strrchr(s_manga_pages[page_idx].name, '.');
-        if (!dot || strcasecmp(dot, ".raw") != 0) {
+        char ext[6];
+        if (!picco_ext_folded(s_manga_pages[page_idx].path, ext,
+                              sizeof(ext)) ||
+            strcmp(ext, ".raw") != 0) {
             err = ESP_ERR_NOT_SUPPORTED;
         } else {
             /* Fit 480x800 into W x H (zoom renders 960x1600; the

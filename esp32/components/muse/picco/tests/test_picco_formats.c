@@ -485,6 +485,20 @@ int main(void)
         assert(picco_manga_kept_unseen(&over, 1, kept_page));
         assert(!picco_manga_kept_unseen(&good, 0, kept_page));
         assert(!picco_manga_kept_unseen(&good, 2, NULL));
+        /* Long scanlation page names overflow name[96] and lose
+         * their extension there, so the reader yields the full
+         * path: a good long-named page is not unseen, a stub is. */
+        struct kept_pages longname = {
+            {"/sdcard/manga/S/Ch 001/[Group] Series - Chapter 001 - "
+             "The Long Title Page 001 - Extra Edition [Group].jpg",
+             "/sdcard/manga/S/Ch 001/002.png"},
+            {200000, 200000}};
+        struct kept_pages longstub = {
+            {"/sdcard/manga/S/Ch 001/[Group] Series - Chapter 001 - "
+             "The Long Title Page 001 - Extra Edition [Group].jpg"},
+            {0}};
+        assert(!picco_manga_kept_unseen(&longname, 2, kept_page));
+        assert(picco_manga_kept_unseen(&longstub, 1, kept_page));
     }
 
     /* Nested archive in a chapter folder: pages the folder scan
