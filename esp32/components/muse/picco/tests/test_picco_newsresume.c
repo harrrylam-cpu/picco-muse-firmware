@@ -94,6 +94,12 @@ int main(void)
     assert(!picco_news_hist_adopt_ok(3, 3, 4));
     assert(!picco_news_hist_adopt_ok(1, 1, 4));
     assert(!picco_news_hist_adopt_ok(0, -1, 4));
+    /* Probe-only pass discarding a readable slot never latches:
+     * flush would delete that unadopted Back batch. */
+    assert(picco_news_hist_latch_ok(true, false));
+    assert(!picco_news_hist_latch_ok(true, true));
+    assert(!picco_news_hist_latch_ok(false, false));
+    assert(!picco_news_hist_latch_ok(false, true));
     assert(picco_news_stale(1800000000LL, 0, 3600));
     assert(!picco_news_stale(0, 1800000000LL, 3600));
     assert(!picco_news_stale(1800000000LL, 1800000000LL - 1800, 3600));

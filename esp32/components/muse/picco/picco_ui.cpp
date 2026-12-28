@@ -23316,22 +23316,33 @@ static void news_load_state(void)
             if (stored || arch_missing) s_news_state_loaded = true;
             free(stored);
         }
-        if (!s_news_hist_loaded && s_news_hist_count == 0) {
+        if (!s_news_hist_loaded) {
             bool all_probed = true;
+            bool discarded_readable = false;
+            int hist_before = s_news_hist_count;
             for (int i = 0; i < NEWS_HISTORY_MAX; i++) {
                 char path[96];
                 news_hist_path(i, path, sizeof(path));
                 bool missing = false;
                 char *body = news_read_file(path, &missing);
-                if (body) {
+                if (body &&
+                    picco_news_hist_adopt_ok(hist_before,
+                                             s_news_hist_count,
+                                             NEWS_HISTORY_MAX)) {
                     s_news_hist[s_news_hist_count].body = body;
                     s_news_hist[s_news_hist_count].page = 0;
                     s_news_hist_count++;
+                } else if (body) {
+                    /* Probe-only: never latch over a readable
+                     * stored slot RAM does not hold. */
+                    discarded_readable = true;
+                    free(body);
                 } else if (!missing) {
                     all_probed = false;
                 }
             }
-            s_news_hist_loaded = all_probed;
+            s_news_hist_loaded =
+                picco_news_hist_latch_ok(all_probed, discarded_readable);
         }
         return;
     }
@@ -23468,9 +23479,12 @@ static void news_load_state(void)
          * Adopt them; any unreadable slot keeps hist unloaded
          * so flush/pos skip instead of compacting over it. */
         bool all_probed = true;
+        bool discarded_readable = false;
         /* Re-entry (one slot unreadable, archive empty/absent)
          * probes only: adopting again appended past the fixed
-         * history array. See picco_news_hist_adopt_ok. */
+         * history array. See picco_news_hist_adopt_ok. Discarding
+         * a now-readable slot must not latch either: the flush
+         * would compact over and delete that Back batch. */
         int hist_before = s_news_hist_count;
         for (int i = 0; i < NEWS_HISTORY_MAX; i++) {
             char path[96];
@@ -23484,6 +23498,7 @@ static void news_load_state(void)
             if (!picco_news_hist_adopt_ok(hist_before,
                                           s_news_hist_count,
                                           NEWS_HISTORY_MAX)) {
+                discarded_readable = true;
                 free(body);
                 continue;
             }
@@ -23499,7 +23514,8 @@ static void news_load_state(void)
                 i < hist_count ? hist_pages[i] : 0;
             s_news_hist_count++;
         }
-        s_news_hist_loaded = all_probed;
+        s_news_hist_loaded =
+            picco_news_hist_latch_ok(all_probed, discarded_readable);
         if (stamp_changed) news_save_state_deferred();
     }
 }

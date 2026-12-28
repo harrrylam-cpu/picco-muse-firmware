@@ -100,6 +100,18 @@ static inline bool picco_news_hist_adopt_ok(int count_before_pass,
            count_now < max;
 }
 
+/* Latching hist_loaded authorizes the flush to compact RAM hist
+ * over the stored slots and remove the rest. A probe-only pass
+ * that discarded a now-readable stored slot it never adopted
+ * must never latch: the flush would delete that Back batch.
+ * Stay unloaded (flush skips hist/pos, slots preserved); next
+ * boot adopts in slot order. */
+static inline bool picco_news_hist_latch_ok(bool all_probed,
+                                            bool discarded_readable)
+{
+    return all_probed && !discarded_readable;
+}
+
 /* One blank/invisible sequence at p[i..len): byte length, 0 if
  * real text. *space_like (when given) distinguishes a Unicode
  * space (renders as a gap, copies out as ' ') from a pure
