@@ -23914,7 +23914,8 @@ static int news_purge_read_articles(void)
  * append keeps the article on screen. False when the body
  * holds no bullet articles (caller falls back to raw adopt). */
 static bool news_merge_into_archive(const char *body, bool prepend,
-                                    bool jump)
+                                    bool jump, bool first_merge = true,
+                                    int *first_included_out = nullptr)
 {
     if (!news_ensure_archive() || !body || !body[0]) return false;
     char *tmp = (char *)heap_caps_calloc(1, NEWS_ARCHIVE_MAX,
@@ -23924,17 +23925,18 @@ static bool news_merge_into_archive(const char *body, bool prepend,
      * in the archive keep the date they landed with. */
     char *stamped = news_stamped_copy(body, (int64_t)time(nullptr));
     const char *src = stamped ? stamped : body;
-    (void)jump;   /* prepends always jump to #1 now (Harry) */
+    if (first_included_out) *first_included_out = 0;
     /* Article on screen, for append page-keeping across the
      * read purge / roll drop below. */
     uint32_t cur_hash = 0;
-    bool have_cur = !prepend && s_news_page >= 0 &&
+    bool have_cur = s_news_page >= 0 &&
         picco_news_head_hash_at(s_news_archive, s_news_page, &cur_hash);
-    int dropped = 0, added = 0, total = 0;
+    int dropped = 0, added = 0, total = 0, first_included = 0;
     if (prepend)
         total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, src,
                                  s_news_archive,
-                                 PICCO_NEWS_MAX_ARTICLES, NULL);
+                                 PICCO_NEWS_MAX_ARTICLES,
+                                 &first_included);
     else if (news_archive_count() >= PICCO_NEWS_MAX_ARTICLES) {
         /* Roll bookkeeping is ~6.2 KB: PSRAM scratch, never UI
          * stack. Alloc failure leaves total 0, caller keeps the
@@ -23978,10 +23980,13 @@ static bool news_merge_into_archive(const char *body, bool prepend,
     time_t now = time(nullptr);
     /* Never stamp fresh over a purge-to-zero merge: the empty
      * archive must look stale so the next open fetches. */
-    if (!news_themed() && total > 0 && now > 1700000000)
+    if (!news_themed() && total > 0 && now > 1700000000 &&
+        (!prepend || first_included > 0))
         s_news_archive_epoch = (int64_t)now;
     s_news_total = total;
-    if (prepend) {
+    if (first_included_out) *first_included_out = first_included;
+    if (prepend &&
+        picco_news_prepend_jump(jump, first_included, first_merge)) {
         news_set_page(0);   /* Harry: jump to the new articles */
     } else {
         /* Append: stay on the article on screen across the read
@@ -25028,7 +25033,8 @@ static void news_stream_merge(const char *body, bool prepend)
     memcpy(prefix, body, len);
     int n = picco_news_article_count(prefix);
     if (n > s_news_stream_merged &&
-        news_merge_into_archive(prefix, prepend, s_news_prepend_jump))
+        news_merge_into_archive(prefix, prepend, s_news_prepend_jump,
+                                s_news_stream_merged == 0))
         s_news_stream_merged = n;
     free(prefix);
 }
@@ -25080,8 +25086,11 @@ static void render_muse_chat(Screen &screen)
             bool jump = s_news_prepend_jump;
             s_news_prepend_pending = false;
             s_news_live_seen_hash = picco_news_hash(body);
-            if (news_merge_into_archive(body, true, jump)) {
-                toast("Newest articles");
+            int first_included = 0;
+            if (news_merge_into_archive(body, true, jump,
+                                        s_news_stream_merged == 0,
+                                        &first_included)) {
+                if (first_included > 0) toast("Newest articles");
             } else if (!s_news_archive[0]) {
                 news_adopt_raw(body);
                 time_t now = time(nullptr);

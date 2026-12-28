@@ -100,6 +100,11 @@ int main(void)
     assert(!picco_news_hist_latch_ok(true, true));
     assert(!picco_news_hist_latch_ok(false, false));
     assert(!picco_news_hist_latch_ok(false, true));
+    /* Jump only first merge with new articles included. */
+    assert(picco_news_prepend_jump(true, 3, true));
+    assert(!picco_news_prepend_jump(true, 3, false));
+    assert(!picco_news_prepend_jump(true, 0, true));
+    assert(!picco_news_prepend_jump(false, 3, true));
     assert(picco_news_stale(1800000000LL, 0, 3600));
     assert(!picco_news_stale(0, 1800000000LL, 3600));
     assert(!picco_news_stale(1800000000LL, 1800000000LL - 1800, 3600));

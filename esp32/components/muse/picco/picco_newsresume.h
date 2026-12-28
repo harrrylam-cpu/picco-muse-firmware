@@ -224,6 +224,18 @@ static inline bool picco_news_should_prefetch(int page, int total,
     return total - (page + 1) <= 11;       /* ~10 left: fetch now */
 }
 
+/* Jump to the new articles (Harry) only on the first merge of
+ * a batch that actually included new articles. Streaming
+ * re-merges and the all-dupe settle merge must keep his page:
+ * resetting to #1 on every growth yanked him back repeatedly
+ * while he tapped Next through a landing batch. */
+static inline bool picco_news_prepend_jump(bool jump_requested,
+                                           int first_included,
+                                           bool first_merge)
+{
+    return jump_requested && first_merge && first_included > 0;
+}
+
 static inline bool picco_news_topup_needed(int total, bool pending,
                                            bool busy)
 {
