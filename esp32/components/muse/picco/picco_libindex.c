@@ -763,6 +763,24 @@ bool picco_libidx_shrink_refused(size_t rec_count, size_t prev_count)
     return prev_count > 20 && rec_count * 2 < prev_count;
 }
 
+bool picco_libidx_local_scan_path(const char *rel_path)
+{
+    if (!rel_path) return false;
+    const char *slash = strchr(rel_path, '/');
+    if (!slash || slash == rel_path || !slash[1]) return false;
+    size_t shelf = (size_t)(slash - rel_path);
+    if (shelf != 5 || (ci_cmp_n(rel_path, "books", 5) != 0 &&
+                       ci_cmp_n(rel_path, "manga", 5) != 0))
+        return false;
+    size_t len = strlen(rel_path);
+    if ((len > 5 && ci_cmp_n(rel_path + len - 5, ".part", 5) == 0) ||
+        (len > 4 && ci_cmp_n(rel_path + len - 4, ".bak", 4) == 0))
+        return false;
+    for (const char *p = rel_path; *p; p++)
+        if ((p == rel_path || p[-1] == '/') && *p == '.') return false;
+    return true;
+}
+
 bool picco_libidx_replace_ok(bool complete, size_t rec_count,
                              size_t dropped, size_t prev_count)
 {

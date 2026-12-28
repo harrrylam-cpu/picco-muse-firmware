@@ -1102,12 +1102,53 @@ static void libidx_feed(const char *rel_path, off_t size, const cJSON *added)
     picco_libidx_add(&s_libidx, &e);
 }
 
+/* Local-only adds (USB/upload/SD) never appear in the Drive
+ * manifest, so a manifest-only index made them vanish from
+ * Search/counts after sync/reboot while still opening on the
+ * shelf. On a complete pass, walk the shelves and feed every
+ * eligible file; the builder dedupes manifest duplicates
+ * (page/book seen checks), so Drive items count once. Bounded
+ * walk, sleep-sync only; local overflow past the record cap is
+ * logged and does not freeze the manifest index. */
+static void libidx_scan_local_dir(const char *dir, int depth, int *budget)
+{
+    if (depth > 6 || *budget <= 0 || s_cancel) return;
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && *budget > 0 && !s_cancel) {
+        if (e->d_name[0] == '.') continue;
+        (*budget)--;
+        char path[320];
+        if (snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >=
+                (int)sizeof(path))
+            continue;
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            libidx_scan_local_dir(path, depth + 1, budget);
+        } else if (S_ISREG(st.st_mode) &&
+                   picco_libidx_local_scan_path(path + 8)) {
+            picco_libidx_entry_t en = {
+                .path = path + 8,
+                .size = st.st_size > 0 ? (uint32_t)st.st_size : 0,
+                .added_ts = st.st_mtime > 1000000000 &&
+                                    st.st_mtime < 4000000000
+                                ? (uint32_t)st.st_mtime : 0,
+            };
+            picco_libidx_add(&s_libidx, &en);
+        }
+    }
+    closedir(d);
+}
+
 static bool s_manifest_shrink;
 static void libidx_finish(bool complete)
 {
     s_manifest_shrink = false;
     if (!s_libidx_on) return;
     s_libidx_on = false;
+    size_t manifest_count = s_libidx.rec_count;
     size_t prev_count = 0;
     {
         FILE *pf = fopen(LIBIDX_FILE, "rb");
@@ -1119,9 +1160,38 @@ static void libidx_finish(bool complete)
             fclose(pf);
         }
     }
-    if (complete && picco_libidx_shrink_refused(s_libidx.rec_count,
-                                                prev_count))
+    /* Shrink guard compares manifest to manifest: the index total
+     * now includes local-only records, which would otherwise mask
+     * a halved Drive reply (or false-trip forever once local
+     * records dominate). Sidecar written beside each index;
+     * absent = pre-local index, whose total was manifest-only. */
+    size_t prev_manifest = prev_count;
+    {
+        FILE *mf = fopen(LIBIDX_FILE ".manifest", "rb");
+        if (mf) {
+            unsigned v = 0;
+            if (fscanf(mf, "%u", &v) == 1) prev_manifest = v;
+            fclose(mf);
+        }
+    }
+    if (complete && picco_libidx_shrink_refused(manifest_count,
+                                                prev_manifest))
         s_manifest_shrink = true;
+    if (complete && !s_manifest_shrink) {
+        size_t dropped_before = s_libidx.dropped;
+        int budget = 32768;
+        libidx_scan_local_dir("/sdcard/books", 0, &budget);
+        libidx_scan_local_dir("/sdcard/manga", 0, &budget);
+        if (s_libidx.dropped > dropped_before) {
+            ESP_LOGW(TAG, "library index: %u local records past cap, "
+                          "manifest index still replaces",
+                     (unsigned)(s_libidx.dropped - dropped_before));
+            s_libidx.dropped = dropped_before;
+        }
+        ESP_LOGI(TAG, "library index: %u manifest + %u local-only records",
+                 (unsigned)manifest_count,
+                 (unsigned)(s_libidx.rec_count - manifest_count));
+    }
     if (!picco_libidx_replace_ok(complete, s_libidx.rec_count,
                                  s_libidx.dropped, prev_count)) {
         /* A partial pass (cancel/abort/item-only/no items array), a
@@ -1160,6 +1230,15 @@ static void libidx_finish(bool complete)
             if (ok) wrote = swap_in(tmp, LIBIDX_FILE);
             else remove(tmp);
         }
+    }
+    if (wrote) {
+        char mtmp[sizeof(LIBIDX_FILE) + 14];
+        snprintf(mtmp, sizeof(mtmp), "%s.manifest.tmp", LIBIDX_FILE);
+        FILE *mf = fopen(mtmp, "wb");
+        bool mok = mf && fprintf(mf, "%u\n", (unsigned)manifest_count) >= 0;
+        if (mf && fclose(mf) != 0) mok = false;
+        if (mok) swap_in(mtmp, LIBIDX_FILE ".manifest");
+        else remove(mtmp);
     }
     ESP_LOGI(TAG, "library index: %u records, %u series, %u dropped, %u bytes%s",
              (unsigned)s_libidx.rec_count,

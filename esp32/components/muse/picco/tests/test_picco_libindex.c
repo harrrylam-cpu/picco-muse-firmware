@@ -498,6 +498,19 @@ int main(void)
         CHECK(dr[0].added_ts == 20);
     }
 
+    /* Local-only scan eligibility: USB/upload/SD adds under the
+     * shelves index beside Drive items; staging/hidden/other
+     * folders never do. */
+    CHECK(picco_libidx_local_scan_path("books/Local Book.epub"));
+    CHECK(picco_libidx_local_scan_path("Manga/Series/Ch.1/001.jpg"));
+    CHECK(!picco_libidx_local_scan_path("news/story.txt"));
+    CHECK(!picco_libidx_local_scan_path("books/.hidden.epub"));
+    CHECK(!picco_libidx_local_scan_path("books/sub/.draft.epub"));
+    CHECK(!picco_libidx_local_scan_path("books/book.epub.part"));
+    CHECK(!picco_libidx_local_scan_path("books/book.epub.bak"));
+    CHECK(!picco_libidx_local_scan_path("books"));
+    CHECK(!picco_libidx_local_scan_path(NULL));
+
     if (failures)
         printf("%d failures\n", failures);
     else

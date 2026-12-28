@@ -135,6 +135,13 @@ bool picco_libidx_replace_ok(bool complete, size_t rec_count,
  * not a mass deletion: refuse index/mirror/sizes rewrites. */
 bool picco_libidx_shrink_refused(size_t rec_count, size_t prev_count);
 
+/* A card-relative path the sync-time local scan may feed the
+ * builder: under books/ or manga/ (case-insensitive, FAT), no
+ * hidden component, no .part/.bak staging suffix. Local-only
+ * adds (USB/upload/SD) index beside Drive items this way; the
+ * builder dedupes manifest duplicates. */
+bool picco_libidx_local_scan_path(const char *rel_path);
+
 /* Serialized form: 32-byte header, records, pool. Returns bytes
  * written, or 0 when out_cap is too small. */
 size_t picco_libidx_serialize(const picco_libidx_builder_t *b,
