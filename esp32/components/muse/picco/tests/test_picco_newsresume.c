@@ -84,6 +84,16 @@ int main(void)
            PICCO_NEWS_FLUSH_REMOVE);
     assert(!picco_news_pos_flush_ok(false));
     assert(picco_news_pos_flush_ok(true));
+    /* Hist adoption: first pass adopts up to the bound; a
+     * re-entry pass (count already > 0) probes only, so the
+     * readable slots are never appended a second time past
+     * the fixed array. */
+    assert(picco_news_hist_adopt_ok(0, 0, 4));
+    assert(picco_news_hist_adopt_ok(0, 3, 4));
+    assert(!picco_news_hist_adopt_ok(0, 4, 4));
+    assert(!picco_news_hist_adopt_ok(3, 3, 4));
+    assert(!picco_news_hist_adopt_ok(1, 1, 4));
+    assert(!picco_news_hist_adopt_ok(0, -1, 4));
     assert(picco_news_stale(1800000000LL, 0, 3600));
     assert(!picco_news_stale(0, 1800000000LL, 3600));
     assert(!picco_news_stale(1800000000LL, 1800000000LL - 1800, 3600));

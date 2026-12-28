@@ -85,6 +85,21 @@ static inline bool picco_news_pos_flush_ok(bool hist_loaded)
     return hist_loaded;
 }
 
+/* History adoption during load: adopt stored Back batches only
+ * on a pass that starts with none in RAM, and never past the
+ * array bound. Load re-enters while one hist slot stays
+ * unreadable (hist_loaded never latches); with an empty/absent
+ * archive the re-entry reaches the adoption loop again, and
+ * re-adopting the readable slots appended past the fixed
+ * history array — static-buffer corruption. A re-entry pass
+ * probes only (all_probed), it does not adopt twice. */
+static inline bool picco_news_hist_adopt_ok(int count_before_pass,
+                                            int count_now, int max)
+{
+    return count_before_pass == 0 && count_now >= 0 &&
+           count_now < max;
+}
+
 /* One blank/invisible sequence at p[i..len): byte length, 0 if
  * real text. *space_like (when given) distinguishes a Unicode
  * space (renders as a gap, copies out as ' ') from a pure

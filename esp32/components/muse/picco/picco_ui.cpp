@@ -23468,6 +23468,10 @@ static void news_load_state(void)
          * Adopt them; any unreadable slot keeps hist unloaded
          * so flush/pos skip instead of compacting over it. */
         bool all_probed = true;
+        /* Re-entry (one slot unreadable, archive empty/absent)
+         * probes only: adopting again appended past the fixed
+         * history array. See picco_news_hist_adopt_ok. */
+        int hist_before = s_news_hist_count;
         for (int i = 0; i < NEWS_HISTORY_MAX; i++) {
             char path[96];
             news_hist_path(i, path, sizeof(path));
@@ -23475,6 +23479,12 @@ static void news_load_state(void)
             char *body = news_read_file(path, &missing);
             if (!body) {
                 if (!missing) all_probed = false;
+                continue;
+            }
+            if (!picco_news_hist_adopt_ok(hist_before,
+                                          s_news_hist_count,
+                                          NEWS_HISTORY_MAX)) {
+                free(body);
                 continue;
             }
             char *hs = news_stamped_copy(body, when);
