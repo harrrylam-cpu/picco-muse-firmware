@@ -77,14 +77,9 @@ static bool swap_in(const char *tmp, const char *dest)
  * away, tmp not yet in): restore it before reading/appending,
  * else the list reads empty and the next save/append orphans
  * the parked copy for good. */
-static void restore_bak(const char *dest)
+static bool restore_bak(const char *dest)
 {
-    struct stat st;
-    if (stat(dest, &st) == 0) return;
-    char bak[224];
-    if (snprintf(bak, sizeof(bak), "%s.bak", dest) >= (int)sizeof(bak))
-        return;
-    if (stat(bak, &st) == 0) rename(bak, dest);
+    return picco_bak_restore(dest);
 }
 
 static void load(void)
@@ -482,9 +477,9 @@ void picco_lib_note_deleted(const char *path, bool is_dir)
 
 /* A deleted list, read once and kept until its file changes ("\n" + lines). */
 typedef struct { const char *file; char *buf; off_t size; time_t mtime;
-                 TickType_t checked; } gone_list_t;
-static gone_list_t s_lists[2] = {{GONE_FILE, NULL, -1, 0, 0},
-                                 {LIB_GONE_FILE, NULL, -1, 0, 0}};
+                 TickType_t checked; bool known; } gone_list_t;
+static gone_list_t s_lists[2] = {{GONE_FILE, NULL, -1, 0, 0, false},
+                                 {LIB_GONE_FILE, NULL, -1, 0, 0, false}};
 
 static void gone_refresh(gone_list_t *g)
 {
@@ -498,13 +493,18 @@ static void gone_refresh(gone_list_t *g)
         return;
     g->checked = now;
     s_gone_dirty[idx] = false;
-    restore_bak(g->file);
+    if (!restore_bak(g->file)) {
+        if (!g->buf) g->known = false;
+        s_gone_dirty[idx] = true;
+        return;
+    }
     struct stat st;
     if (stat(g->file, &st) != 0) {
         if (errno == ENOENT) {   /* genuinely no list: nothing deleted */
             free(g->buf);
             g->buf = NULL;
             g->size = -1;
+            g->known = true;
         } else {
             /* SD hiccup: keep the last good list (same guard as
              * load/save/undelete) -- dropping it flipped every
@@ -514,7 +514,8 @@ static void gone_refresh(gone_list_t *g)
         }
         return;
     }
-    if (!S_ISREG(st.st_mode)) {   /* a folder here is corruption, not an empty list */
+    if (!S_ISREG(st.st_mode)) {
+        if (!g->buf) g->known = false;
         s_gone_dirty[idx] = true;
         return;
     }
@@ -525,14 +526,16 @@ static void gone_refresh(gone_list_t *g)
     FILE *f = buf ? fopen(g->file, "r") : NULL;
     if (!f) {
         free(buf);
+        if (!g->buf) g->known = false;
         s_gone_dirty[idx] = true;
         return;
     }
     buf[0] = '\n';
     size_t n = fread(buf + 1, 1, (size_t)st.st_size, f);
     fclose(f);
-    if (n != (size_t)st.st_size) {   /* torn read: do not cache it as current */
+    if (n != (size_t)st.st_size) {
         free(buf);
+        if (!g->buf) g->known = false;
         s_gone_dirty[idx] = true;
         return;
     }
@@ -541,6 +544,7 @@ static void gone_refresh(gone_list_t *g)
     g->buf = buf;
     g->size = st.st_size;
     g->mtime = st.st_mtime;
+    g->known = true;
 }
 
 static bool gone_has(const gone_list_t *g, const char *rel)
@@ -565,7 +569,8 @@ bool picco_was_deleted(const char *rel_path)
     bool found = false;
     for (int i = 0; i < 2 && !found; ++i) {
         gone_refresh(&s_lists[i]);
-        found = gone_has(&s_lists[i], rel_path);
+        /* Unknown list fails closed: sync must not resurrect. */
+        found = !s_lists[i].known || gone_has(&s_lists[i], rel_path);
     }
     unlock();
     return found;

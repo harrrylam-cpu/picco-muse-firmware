@@ -1066,6 +1066,7 @@ static int mirror_deletions(void)
 #define LIBIDX_FILE "/sdcard/.picco_state/library.idx"
 static picco_libidx_builder_t s_libidx;
 static bool s_libidx_on;
+static bool s_libidx_oom;
 
 static void libidx_begin(void)
 {
@@ -1074,7 +1075,9 @@ static void libidx_begin(void)
     char *pool = heap_caps_calloc(1, LIBIDX_POOL_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     uint32_t *slots = heap_caps_calloc(LIBIDX_SLOT_CAP, sizeof(*slots),
                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_libidx_oom = false;
     if (!recs || !pool || !slots) {
+        s_libidx_oom = true;
         free(recs); free(pool); free(slots);
         ESP_LOGW(TAG, "library index: out of PSRAM, skipping this sync");
         return;
@@ -1157,18 +1160,32 @@ static bool s_manifest_shrink;
 static void libidx_finish(bool complete)
 {
     s_manifest_shrink = false;
-    if (!s_libidx_on) return;
+    if (!s_libidx_on) {
+        /* Builder OOM: shrink guard never evaluated — block
+         * mirror/purge/sizes rather than trusting the manifest. */
+        if (s_libidx_oom) s_manifest_shrink = true;
+        return;
+    }
     s_libidx_on = false;
     size_t manifest_count = s_libidx.rec_count;
     size_t prev_count = 0;
+    bool prev_unknown = false;
     {
+        struct stat pst;
+        bool main_exists = stat(LIBIDX_FILE, &pst) == 0;
+        bool bak_exists = stat(LIBIDX_FILE ".bak", &pst) == 0;
         FILE *pf = fopen(LIBIDX_FILE, "rb");
+        if (!pf && bak_exists) pf = fopen(LIBIDX_FILE ".bak", "rb");
         if (pf) {
             uint32_t hdr[3] = {0, 0, 0};
             if (fread(hdr, sizeof(hdr), 1, pf) == 1 &&
                 hdr[0] == 0x42494c50u)
                 prev_count = hdr[2];
+            else
+                prev_unknown = true;
             fclose(pf);
+        } else if (main_exists || bak_exists) {
+            prev_unknown = true;
         }
     }
     /* Shrink guard compares manifest to manifest: the index total
@@ -1180,13 +1197,20 @@ static void libidx_finish(bool complete)
     {
         FILE *mf = fopen(LIBIDX_FILE ".manifest", "rb");
         if (mf) {
-            unsigned v = 0;
-            if (fscanf(mf, "%u", &v) == 1) prev_manifest = v;
+            char buf[32] = {0};
+            size_t n = fread(buf, 1, sizeof(buf) - 1, mf);
             fclose(mf);
+            unsigned v = 0; int used = 0;
+            if (n && sscanf(buf, "%u%n", &v, &used) == 1 &&
+                used > 0 && (buf[used] == '\n' || buf[used] == '\0'))
+                prev_manifest = v;
+            else
+                prev_unknown = true;
         }
     }
-    if (complete && picco_libidx_shrink_refused(manifest_count,
-                                                prev_manifest))
+    if (prev_unknown ||
+        (complete && picco_libidx_shrink_refused(manifest_count,
+                                                prev_manifest)))
         s_manifest_shrink = true;
     bool local_complete = false;
     if (complete && !s_manifest_shrink) {
