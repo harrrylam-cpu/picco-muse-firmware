@@ -104,6 +104,15 @@ int main(void)
                       "\xe4\xb8\xad\xe6\x96\x87\xe4\xb8\xad\xe6\x96\x87";
     t = picco_reader_prev_snap(cjk, strlen(cjk), 7);
     assert(((unsigned char)cjk[t] & 0xC0) != 0x80);   /* not mid-sequence */
+    /* Bounded snap: an offset far past the loaded window (failed
+     * window reload after preserve-release) must clamp to the
+     * window, never read past it. */
+    assert(picco_reader_prev_snap_bounded(txt, off, 100000, 10) ==
+           picco_reader_prev_snap(txt, off, 10));
+    assert(picco_reader_prev_snap_bounded(txt, off, off, 10) ==
+           picco_reader_prev_snap(txt, off, 10));
+    assert(picco_reader_prev_snap_bounded(txt, 0, 100000, 10) == 0);
+    assert(picco_reader_prev_snap_bounded(NULL, 0, 100000, 10) == 0);
 
     /* BMP fit: upscale small, downscale big, letterbox, degenerate. */
     int dw, dh, ox, oy;

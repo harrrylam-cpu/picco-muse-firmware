@@ -111,6 +111,19 @@ static inline size_t picco_reader_prev_snap(const char *buf, size_t offset,
     return t;
 }
 
+/* Prev-snap clamped to the loaded window: a reader offset can sit
+ * past the window after a failed reload (SD short read), and the
+ * unbounded snap then reads hundreds of KB past the PSRAM buffer. */
+static inline size_t picco_reader_prev_snap_bounded(const char *buf,
+                                                    size_t len,
+                                                    size_t offset,
+                                                    size_t approx)
+{
+    if (!buf || len == 0) return 0;
+    if (offset > len) offset = len;
+    return picco_reader_prev_snap(buf, offset, approx);
+}
+
 /* Display offset for a saved place against the loaded window.
  * Fragmented PSRAM can halve the window below the saved offset of
  * a long novel: the old "past the end -> 0" then persisted 0 on

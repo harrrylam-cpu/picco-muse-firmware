@@ -1035,17 +1035,24 @@ void picco_reader_tick(void)
                                       !s_doc_partial, s_doc_truncated)) {
         bool on_clamp = s_doc_offset == s_doc_preserved_offset;
         size_t saved = s_doc_preserved_saved;
-        s_doc_preserve_offset = false;
-        s_doc_preserved_saved = 0;
-        if (on_clamp && saved < s_doc_avail) {
-            s_doc_offset = saved;
-            doc_ensure_window(s_doc_offset);
-            while (s_doc_offset < s_doc_base + s_doc_len &&
-                   ((unsigned char)s_doc_buf[s_doc_offset - s_doc_base] &
-                    0xC0) == 0x80)
-                s_doc_offset++;
+        if (on_clamp && saved < s_doc_avail &&
+            !doc_ensure_window(saved)) {
+            /* Window reload failed (SD hiccup): stay on the clamp
+             * and keep preserving, retry next tick. Landing on the
+             * deep place outside the loaded window blanked the page
+             * and a Prev tap then snapped out of bounds. */
+        } else {
+            s_doc_preserve_offset = false;
+            s_doc_preserved_saved = 0;
+            if (on_clamp && saved < s_doc_avail) {
+                s_doc_offset = saved;
+                while (s_doc_offset < s_doc_base + s_doc_len &&
+                       ((unsigned char)s_doc_buf[s_doc_offset - s_doc_base] &
+                        0xC0) == 0x80)
+                    s_doc_offset++;
+            }
+            save_offset();
         }
-        save_offset();
     }
     if (s_doc_partial && s_bg_wanted && !s_bg_running)
         bg_ensure(s_bg_urgent_wanted);
@@ -1581,11 +1588,23 @@ void picco_reader_prev_page(size_t approx_chars)
     if (!s_doc_buf || s_doc_offset == 0) return;
     if (approx_chars == 0) approx_chars = 650;
     if (s_page_hist_len > 0) {
-        size_t target = s_page_history[--s_page_hist_len];
+        /* Peek, pop only on success: a failed reload used to lose
+         * the history entry and stay put with no way back. */
+        size_t target = s_page_history[s_page_hist_len - 1];
         if (doc_ensure_window(target) ||
-            (target >= s_doc_base && target < s_doc_base + s_doc_len))
+            (target >= s_doc_base && target < s_doc_base + s_doc_len)) {
+            s_page_hist_len--;
             s_doc_offset = target;
+        }
         /* Reload failed: stay put rather than blank the page. */
+    } else if (s_doc_windowed &&
+               (s_doc_offset < s_doc_base ||
+                s_doc_offset >= s_doc_base + s_doc_len) &&
+               !doc_ensure_window(s_doc_offset)) {
+        /* Offset outside the loaded window and the reload failed:
+         * stay put. Snapping from here computed a local offset far
+         * past (or wrapping before) the buffer and read OOB. */
+        return;
     } else {
         /* Just resumed: no history, step back about a page and
          * snap to a word boundary instead of starting mid-word.
@@ -1598,8 +1617,10 @@ void picco_reader_prev_page(size_t approx_chars)
                               ? s_doc_offset - approx_chars - 4096 : 0;
             doc_window_load(want);
         }
-        size_t local = s_doc_offset - s_doc_base;
-        size_t t = picco_reader_prev_snap(s_doc_buf, local, approx_chars);
+        size_t local = s_doc_offset > s_doc_base
+                           ? s_doc_offset - s_doc_base : 0;
+        size_t t = picco_reader_prev_snap_bounded(s_doc_buf, s_doc_len,
+                                                  local, approx_chars);
         if (t == 0 && s_doc_base > 0)
             s_doc_offset = s_doc_offset > approx_chars
                                ? s_doc_offset - approx_chars : 0;
