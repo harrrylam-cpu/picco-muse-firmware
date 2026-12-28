@@ -198,6 +198,15 @@ static inline bool picco_clock_restore_blocks_save(bool open_ok,
     return !open_ok && !not_found;
 }
 
+/* Same guard per key: namespace opened but one get transient-
+ * failed, so that key's RAM value is a default stand-in and the
+ * unconditional save would overwrite the stored clock field. */
+static inline bool picco_clock_key_blocks_save(bool read_ok,
+                                               bool not_found)
+{
+    return !read_ok && !not_found;
+}
+
 /* POSIX TZ string validation for the picco_config ntp_tz override.
  * newlib has no tzdata: an IANA name ("America/Vancouver") or plain
  * garbage parses as a zone name with a zero offset, silently shifting

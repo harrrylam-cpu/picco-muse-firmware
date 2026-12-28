@@ -197,6 +197,13 @@ int main(void)
     assert(!picco_clock_restore_blocks_save(false, true));
     assert(picco_clock_restore_blocks_save(false, false));
 
+    /* Per-key restore reads: open succeeded but one key get
+     * transient-fails -- that key's RAM default must block the
+     * save just like an open failure. Stored/absent stay saveable. */
+    assert(!picco_clock_key_blocks_save(true, false));
+    assert(!picco_clock_key_blocks_save(false, true));
+    assert(picco_clock_key_blocks_save(false, false));
+
     printf("all clock tests passed\n");
     return 0;
 }

@@ -7601,6 +7601,28 @@ static void comics_action(int row)
 {
     if (row == 0) {
         if (s_comic_busy) { toast("Still loading the comic"); return; }
+        if (!s_comic_src_loaded && !s_comic_src_dirty) {
+            /* Stored source never probed (transient load failure
+             * at open): cycling from the xkcd default and saving
+             * would overwrite Harry's pick. Re-probe first. */
+            nvs_handle_t lh;
+            esp_err_t err = nvs_open("picco_ui", NVS_READONLY, &lh);
+            if (err == ESP_OK) {
+                uint8_t v = 0;
+                err = nvs_get_u8(lh, "comic_src", &v);
+                if (err == ESP_OK && v < PICCO_COMIC_SRC_COUNT)
+                    s_comic_src = v;
+                if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND)
+                    s_comic_src_loaded = true;
+                nvs_close(lh);
+            } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+                s_comic_src_loaded = true;
+            }
+            if (!s_comic_src_loaded) {
+                toast("Source not loaded - try again");
+                return;
+            }
+        }
         /* Cycle every source: xkcd, SMBC, then the feed comics. */
         s_comic_src = (s_comic_src + 1) % PICCO_COMIC_SRC_COUNT;
         s_comic_have = false;
@@ -17160,14 +17182,22 @@ static void stocks_load_game(void)
 static void stocks_sort_load(void)
 {
     if (s_stk_sort_loaded) return;
-    s_stk_sort_loaded = true;
+    /* Latch only after a reliable probe: latching before the
+     * read pinned the default sort after a transient NVS
+     * failure, and one Sort tap then overwrote the stored
+     * sort relative to that default. */
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READONLY, &h) == ESP_OK) {
+    esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (err == ESP_OK) {
         int32_t v = 0;
-        if (nvs_get_i32(h, "stk_sort", &v) == ESP_OK &&
-            v >= 0 && v < PICCO_STOCKS_SORT_COUNT)
+        err = nvs_get_i32(h, "stk_sort", &v);
+        if (err == ESP_OK && v >= 0 && v < PICCO_STOCKS_SORT_COUNT)
             s_stk_sort = (int)v;
+        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND)
+            s_stk_sort_loaded = true;
         nvs_close(h);
+    } else if (err == ESP_ERR_NVS_NOT_FOUND) {
+        s_stk_sort_loaded = true;   /* fresh namespace */
     }
 }
 
@@ -17292,6 +17322,12 @@ static void stocks_action(int row)
     } else if (row == 9) {
         if (s_stk_page < pages - 1) s_stk_page++;
     } else if (row == 10) {
+        stocks_sort_load();   /* cycle from stored, not default */
+        if (!s_stk_sort_loaded) {
+            toast("Sort not loaded - try again");
+            request_draw();
+            return;
+        }
         s_stk_sort = (s_stk_sort + 1) % PICCO_STOCKS_SORT_COUNT;
         s_stk_page = 0;
         stocks_sort_save();
@@ -20197,19 +20233,35 @@ static bool clocks_restore(void)
     uint8_t pomo_run = 0;
     int64_t laps_ms[6] = {};
     size_t laps_len = sizeof(laps_ms);
-    bool any = nvs_get_i64(h, "clk_timer_end", &timer_end) == ESP_OK;
+    /* Every key probed: a transient per-key failure leaves a
+     * default in RAM, and clocks_save (restore-end + sleep)
+     * would write it over the stored field. Any such failure
+     * blocks saving this boot, same as an open failure. */
+    bool key_blocked = false;
+    auto probe = [&key_blocked](esp_err_t e) {
+        if (picco_clock_key_blocks_save(
+                e == ESP_OK, e == ESP_ERR_NVS_NOT_FOUND))
+            key_blocked = true;
+        return e == ESP_OK;
+    };
+    bool any = probe(nvs_get_i64(h, "clk_timer_end", &timer_end));
     bool any_sw = false, any_pomo = false;
-    nvs_get_i32(h, "clk_timer_min", &timer_min);
-    any_sw = nvs_get_i64(h, "clk_sw_accum", &sw_accum_ms) == ESP_OK;
-    nvs_get_i64(h, "clk_sw_start", &sw_start);
-    nvs_get_i32(h, "clk_sw_lap_n", &lap_n);
-    nvs_get_blob(h, "clk_sw_laps", laps_ms, &laps_len);
-    nvs_get_i32(h, "clk_pomo_phase", &phase);
-    nvs_get_i32(h, "clk_pomo_rem", &rem);
-    nvs_get_i32(h, "clk_pomo_cyc", &cyc);
-    nvs_get_u8(h, "clk_pomo_run", &pomo_run);
-    any_pomo = nvs_get_i64(h, "clk_pomo_end", &pomo_end) == ESP_OK;
+    probe(nvs_get_i32(h, "clk_timer_min", &timer_min));
+    any_sw = probe(nvs_get_i64(h, "clk_sw_accum", &sw_accum_ms));
+    probe(nvs_get_i64(h, "clk_sw_start", &sw_start));
+    probe(nvs_get_i32(h, "clk_sw_lap_n", &lap_n));
+    probe(nvs_get_blob(h, "clk_sw_laps", laps_ms, &laps_len));
+    probe(nvs_get_i32(h, "clk_pomo_phase", &phase));
+    probe(nvs_get_i32(h, "clk_pomo_rem", &rem));
+    probe(nvs_get_i32(h, "clk_pomo_cyc", &cyc));
+    probe(nvs_get_u8(h, "clk_pomo_run", &pomo_run));
+    any_pomo = probe(nvs_get_i64(h, "clk_pomo_end", &pomo_end));
     nvs_close(h);
+    if (key_blocked) {
+        s_clk_no_save = true;
+        ESP_LOGW("picco.hub", "clocks restore key error: not "
+                              "saving over the stored clocks");
+    }
     if (!any && !any_sw && !any_pomo) return false;
     int64_t now = (int64_t)time(nullptr);
     bool valid = epoch_valid(now);
@@ -53452,6 +53504,12 @@ void picco_hub_setup(App &app)
     load_cfg();
     apply_cfg();
     if (safe) {
+        /* Resume state deliberately not loaded in safe mode, so
+         * RAM holds defaults: snapshot + no-save merge, or the
+         * first navigation/sleep save overwrites Harry's stored
+         * Continue doc/page/view prefs with those defaults. */
+        s_ui_snap = ui_snap_current();
+        s_ui_no_save = true;
         uint8_t bri = 0, warm = 50;
         picco_frontlight_get(&bri, &warm);
         /* Readable in safe mode WITHOUT overwriting Harry's saved
