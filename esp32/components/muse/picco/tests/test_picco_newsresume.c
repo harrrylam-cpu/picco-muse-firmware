@@ -56,9 +56,10 @@ int main(void)
     /* Sleep flush before any load this boot (battery-preservation
      * quiet wake, safe mode, failed first load): an empty in-RAM
      * archive/history must not delete the stored offline cache.
-     * Non-empty writes may proceed; removal needs loaded state. */
+     * Non-empty RAM that never probed the stored file must not
+     * overwrite it either (seed/adopt after a failed load). */
     assert(picco_news_flush_action(true, false) ==
-           PICCO_NEWS_FLUSH_WRITE);
+           PICCO_NEWS_FLUSH_SKIP);
     assert(picco_news_flush_action(true, true) ==
            PICCO_NEWS_FLUSH_WRITE);
     assert(picco_news_flush_action(false, true) ==
@@ -72,7 +73,7 @@ int main(void)
      * must not be rewritten either -- hist_count 0 would orphan
      * the stored Back batches. */
     assert(picco_news_hist_flush_action(true, true, false) ==
-           PICCO_NEWS_FLUSH_WRITE);
+           PICCO_NEWS_FLUSH_SKIP);
     assert(picco_news_hist_flush_action(false, true, false) ==
            PICCO_NEWS_FLUSH_SKIP);
     assert(picco_news_hist_flush_action(false, false, false) ==

@@ -42,12 +42,12 @@ static inline bool picco_news_text_changed(const char *before,
 }
 
 /* What a state flush may do with one stored file (archive or a
- * history slot). Non-empty RAM content writes. Empty RAM content
- * removes the stored file only when state was loaded this boot:
- * the sleep flush also runs on battery-preservation quiet wakes,
- * in safe mode, and after a failed first load, where empty RAM
- * means "never read it", and removing then wipes Harry's offline
- * news cache. */
+ * history slot). Only loaded state may write or remove: the
+ * sleep flush also runs on battery-preservation quiet wakes, in
+ * safe mode, and after a failed first load, where RAM content
+ * (empty, or a seed/adopt that landed before the stored file
+ * was probed) is a stand-in, and writing/removing then wipes
+ * Harry's offline news cache. */
 enum picco_news_flush_action {
     PICCO_NEWS_FLUSH_SKIP = 0,
     PICCO_NEWS_FLUSH_WRITE,
@@ -56,8 +56,9 @@ enum picco_news_flush_action {
 static inline enum picco_news_flush_action
 picco_news_flush_action(bool nonempty, bool loaded)
 {
-    if (nonempty) return PICCO_NEWS_FLUSH_WRITE;
-    return loaded ? PICCO_NEWS_FLUSH_REMOVE : PICCO_NEWS_FLUSH_SKIP;
+    if (!loaded) return PICCO_NEWS_FLUSH_SKIP;
+    return nonempty ? PICCO_NEWS_FLUSH_WRITE
+                    : PICCO_NEWS_FLUSH_REMOVE;
 }
 
 /* Archive and history load separately: a live batch already in

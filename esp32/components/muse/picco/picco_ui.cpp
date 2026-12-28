@@ -23114,17 +23114,23 @@ static bool news_remove_ok(const char *path)
     return remove(path) == 0 || errno == ENOENT;
 }
 
+static void news_load_state(void);
+
 /* Full state (batch adopted / appended / history changed). */
 static void news_save_state_flush(void)
 {
     if (!picco_sd_mounted()) return;   /* keep dirty: retry on remount */
+    /* Retry the probe: tick load is once-per-boot, and an
+     * unloaded flush now skips writes instead of overwriting. */
+    if (!s_news_state_loaded || !s_news_hist_loaded)
+        news_load_state();
     mkdir("/sdcard/.picco_state", 0777);
     bool ok = true;
     /* Empty RAM removes a stored file only when state was loaded
      * this boot: this flush also runs at sleep on quiet wakes,
      * in safe mode, and after a failed first load, where empty
      * means "never read it" and removing wipes the offline
-     * cache. Non-empty writes always proceed. */
+     * cache; non-empty stand-in writes would overwrite it. */
     switch (picco_news_flush_action(
                 s_news_archive && s_news_archive[0],
                 s_news_state_loaded)) {
@@ -23163,7 +23169,13 @@ static void news_save_state_flush(void)
         }
     }
     ok = news_save_pos_flush() && ok;
-    if (ok) s_news_dirty_flags = 0;
+    /* Skipped-unloaded with RAM content is unsaved, not done:
+     * keep dirty so a later probe success persists it. Empty
+     * RAM unloaded has nothing to persist; stored stays. */
+    bool unsaved = (!s_news_state_loaded && s_news_archive &&
+                    s_news_archive[0]) ||
+                   (!s_news_hist_loaded && s_news_hist_count > 0);
+    if (ok && !unsaved) s_news_dirty_flags = 0;
     else news_save_retry_later(1);
 }
 
@@ -23243,19 +23255,50 @@ static char *news_read_file(const char *path, bool *missing = nullptr)
  * reopening Dash News (even after sleep/reboot) resumes. */
 static void news_load_state(void)
 {
-    if (s_news_state_loaded) return;
+    if (s_news_state_loaded && s_news_hist_loaded) return;
     if (!picco_sd_mounted() || !news_ensure_archive()) return;
     /* Don't latch "loaded" yet: SD out (USB drive mode) or a torn
      * save must retry on remount, else a later save_state removes
      * the saved archive/history it never read. */
     if (s_news_archive[0]) {   /* live batch already in memory */
-        /* Archive only: hist files were never read, so
-         * s_news_hist_loaded stays false and flushes must not
-         * remove/orphan the stored Back batches. */
-        s_news_state_loaded = true;
+        /* Probe before latching: a seed/adopt that landed after
+         * a failed first load must not overwrite an archive or
+         * Back batches it never read. Readable/absent archive:
+         * the live batch intentionally supersedes. Unreadable:
+         * stay unloaded, flushes skip until a probe succeeds.
+         * Stored history is adopted under the live batch. */
+        if (!s_news_state_loaded) {
+            bool arch_missing = false;
+            char *stored = news_read_file(
+                "/sdcard/.picco_state/dash-news-archive.txt",
+                &arch_missing);
+            if (stored || arch_missing) s_news_state_loaded = true;
+            free(stored);
+        }
+        if (!s_news_hist_loaded && s_news_hist_count == 0) {
+            bool all_probed = true;
+            for (int i = 0; i < NEWS_HISTORY_MAX; i++) {
+                char path[96];
+                news_hist_path(i, path, sizeof(path));
+                bool missing = false;
+                char *body = news_read_file(path, &missing);
+                if (body) {
+                    s_news_hist[s_news_hist_count].body = body;
+                    s_news_hist[s_news_hist_count].page = 0;
+                    s_news_hist_count++;
+                } else if (!missing) {
+                    all_probed = false;
+                }
+            }
+            s_news_hist_loaded = all_probed;
+        }
         return;
     }
-    char *arch = news_read_file("/sdcard/.picco_state/dash-news-archive.txt");
+    bool arch_missing = false;
+    char *arch = news_read_file(
+        "/sdcard/.picco_state/dash-news-archive.txt", &arch_missing);
+    if (!arch && !arch_missing) return;   /* unreadable: retry */
+    if (!arch) arch = (char *)calloc(1, 1);   /* genuinely absent */
     if (!arch) return;
     char *pos = news_read_file("/sdcard/.picco_state/dash-news-pos.txt");
     unsigned long saved_hash = 0;
@@ -23378,11 +23421,21 @@ static void news_load_state(void)
             strlcpy(s_news_archive, stamped, NEWS_ARCHIVE_MAX);
             free(stamped);
         }
-        for (int i = 0; i < hist_count; i++) {
+        /* Probe every slot, not just pos hist_count: a crash
+         * after a hist write but before pos leaves valid higher
+         * slots that an empty-slot flush would remove unprobed.
+         * Adopt them; any unreadable slot keeps hist unloaded
+         * so flush/pos skip instead of compacting over it. */
+        bool all_probed = true;
+        for (int i = 0; i < NEWS_HISTORY_MAX; i++) {
             char path[96];
             news_hist_path(i, path, sizeof(path));
-            char *body = news_read_file(path);
-            if (!body) continue;   /* one torn hist file, keep rest */
+            bool missing = false;
+            char *body = news_read_file(path, &missing);
+            if (!body) {
+                if (!missing) all_probed = false;
+                continue;
+            }
             char *hs = news_stamped_copy(body, when);
             if (hs) {
                 if (picco_news_text_changed(body, hs))
@@ -23391,10 +23444,11 @@ static void news_load_state(void)
                 body = hs;
             }
             s_news_hist[s_news_hist_count].body = body;
-            s_news_hist[s_news_hist_count].page = hist_pages[i];
+            s_news_hist[s_news_hist_count].page =
+                i < hist_count ? hist_pages[i] : 0;
             s_news_hist_count++;
         }
-        s_news_hist_loaded = true;   /* hist files probed above */
+        s_news_hist_loaded = all_probed;
         if (stamp_changed) news_save_state_deferred();
     }
 }
