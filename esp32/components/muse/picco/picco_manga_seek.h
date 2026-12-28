@@ -308,6 +308,22 @@ static inline bool picco_manga_render_unseen(int err)
     return err != 0 && err != 0x101 && err != 0x102;
 }
 
+/* Folder JPEG whole-file load outcome. A page over the 8 MiB cap
+ * (landscape spread / progressive / EXIF-rotated scanlation pages
+ * the strip decoder refused) is a deterministic refusal, not OOM:
+ * labelling it NO_MEM made the caller drop its prefetch cache and
+ * cover thumbs and retry the same failure 4x with backoff on
+ * every visit, and the placeholder said out-of-memory/try-again
+ * for a page that can never load that way. esp_err literals:
+ * ESP_FAIL -1, ESP_ERR_NO_MEM 0x101, ESP_ERR_NOT_SUPPORTED 0x106. */
+static inline int picco_manga_jpeg_load_err(long sz, bool alloc_ok)
+{
+    if (sz <= 0) return -1;
+    if (sz > 8L * 1024L * 1024L) return 0x106;
+    if (!alloc_ok) return 0x101;
+    return 0;
+}
+
 /* Chapter jump that lands where Harry already is is no jump. */
 static inline int picco_manga_jump_or_none(int cur, int target)
 {

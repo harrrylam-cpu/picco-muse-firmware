@@ -194,6 +194,18 @@ int main(void)
     assert(!picco_manga_render_unseen(0x102));
     assert(picco_manga_render_unseen(0x105));
     assert(picco_manga_render_unseen(0x106));
+    /* Folder JPEG load: over the 8 MiB cap is a deterministic
+     * NOT_SUPPORTED (unseen, no cache-evicting OOM retry), a real
+     * alloc failure stays NO_MEM (transient), bad size is FAIL. */
+    assert(picco_manga_jpeg_load_err(0, false) == -1);
+    assert(picco_manga_jpeg_load_err(-1, false) == -1);
+    assert(picco_manga_jpeg_load_err(8L * 1024 * 1024 + 1, false) == 0x106);
+    assert(picco_manga_render_unseen(
+        picco_manga_jpeg_load_err(8L * 1024 * 1024 + 1, false)));
+    assert(picco_manga_jpeg_load_err(1024, false) == 0x101);
+    assert(!picco_manga_render_unseen(picco_manga_jpeg_load_err(1024, false)));
+    assert(picco_manga_jpeg_load_err(8L * 1024 * 1024, true) == 0);
+    assert(picco_manga_jpeg_load_err(1024, true) == 0);
     /* Finished gate: landing on the last page (open/seek save
      * before render) must not mark .mread until that page's
      * render actually succeeded -- a lone progressive/corrupt

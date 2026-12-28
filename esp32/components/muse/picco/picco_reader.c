@@ -2107,7 +2107,7 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
             ESP_LOGW(TAG, "page %s: JPEG %ld bytes over cap",
                      s_manga_pages[page_idx].name, sz);
         uint8_t *img = (sz > 0 && sz <= 8 * 1024 * 1024) ? (uint8_t *)heap_caps_malloc((size_t)sz, MALLOC_CAP_SPIRAM) : NULL;
-        err = (sz <= 0) ? ESP_FAIL : ESP_ERR_NO_MEM;
+        err = (esp_err_t)picco_manga_jpeg_load_err(sz, img != NULL);
         if (img) {
             if (fseek(f, 0, SEEK_SET) != 0) err = ESP_FAIL;
             else
