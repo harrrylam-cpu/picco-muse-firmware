@@ -2295,7 +2295,13 @@ static esp_err_t pdf_to_text(const char *src, const char *dst,
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > 6 * 1024 * 1024) {
+    if (sz <= 0 || sz > (long)PICCO_ZIP_EXTRACT_FEASIBLE_BYTES ||
+        !picco_pdf_feasible((uint32_t)sz)) {
+        /* Whole file is held in PSRAM: past the feasible cap this
+         * can never convert, so refuse deterministically instead
+         * of NO_MEM evict/retry on every open. */
+        ESP_LOGW(TAG, "PDF %s: %ld bytes over feasible cap, refusing",
+                 src, sz);
         fclose(f);
         return ESP_ERR_NOT_SUPPORTED;
     }

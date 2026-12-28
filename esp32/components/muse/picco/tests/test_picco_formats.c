@@ -294,6 +294,16 @@ int main(void)
     assert(!picco_zip_open_feasible(1024u * 1024u, 3745, 280u));
     assert(!picco_zip_open_feasible(0u, -1, 280u));
 
+    /* PDF feasibility: pdf_to_text holds the whole file in PSRAM
+     * (~2.7 MB heap, retained caches included) beside its inflate
+     * buffer, so a file past the 2 MiB feasible cap can never
+     * convert; it must refuse deterministically, not NO_MEM. */
+    assert(picco_pdf_feasible(1));
+    assert(picco_pdf_feasible(2u * 1024u * 1024u));
+    assert(!picco_pdf_feasible(2u * 1024u * 1024u + 1u));
+    assert(!picco_pdf_feasible(6u * 1024u * 1024u));
+    assert(!picco_pdf_feasible(0));
+
     /* Multi-disk EOCD rejected; single-disk accepted. */
     assert(picco_zip_eocd_ok(0, 0, 12, 12));
     assert(!picco_zip_eocd_ok(1, 0, 12, 12));

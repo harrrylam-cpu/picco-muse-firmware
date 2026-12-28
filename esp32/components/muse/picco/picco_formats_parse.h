@@ -862,6 +862,15 @@ static inline bool picco_zip_open_feasible(uint32_t cd_size, int total,
     return held <= PICCO_ZIP_EXTRACT_FEASIBLE_BYTES;
 }
 
+/* PDF conversion holds the whole file in PSRAM beside a growing
+ * inflate buffer: a file past the same feasible cap can never
+ * convert, however often the caller evicts and retries.
+ * Deterministic refusal, not NO_MEM. */
+static inline bool picco_pdf_feasible(uint32_t size)
+{
+    return size > 0 && size <= PICCO_ZIP_EXTRACT_FEASIBLE_BYTES;
+}
+
 /* A kept CBZ page can actually show: JPEG/PNG/GIF/BMP (GIF via the
  * Comics LZW decoder, capped at 4 MiB whole-entry; BMP decoded from
  * the extracted entry like a folder BMP, 54-byte header minimum;
