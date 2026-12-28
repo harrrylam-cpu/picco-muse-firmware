@@ -124,6 +124,15 @@ static inline size_t picco_reader_prev_snap_bounded(const char *buf,
     return picco_reader_prev_snap(buf, offset, approx);
 }
 
+/* May a delete forget the item's reading place/read state and
+ * converted cache? Only after the removal itself landed: forgetting
+ * first meant a failed delete (SD hiccup, partial tree) left the
+ * book on the shelf with its place and read lane wiped. */
+static inline bool picco_reader_forget_after_delete(bool removed)
+{
+    return removed;
+}
+
 /* Display offset for a saved place against the loaded window.
  * Fragmented PSRAM can halve the window below the saved offset of
  * a long novel: the old "past the end -> 0" then persisted 0 on

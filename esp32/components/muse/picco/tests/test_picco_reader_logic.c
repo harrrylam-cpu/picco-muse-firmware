@@ -113,6 +113,10 @@ int main(void)
            picco_reader_prev_snap(txt, off, 10));
     assert(picco_reader_prev_snap_bounded(txt, 0, 100000, 10) == 0);
     assert(picco_reader_prev_snap_bounded(NULL, 0, 100000, 10) == 0);
+    /* Delete: forget place/cache only after removal lands, so a
+     * failed delete keeps the book and its reading state. */
+    assert(!picco_reader_forget_after_delete(false));
+    assert(picco_reader_forget_after_delete(true));
 
     /* BMP fit: upscale small, downscale big, letterbox, degenerate. */
     int dw, dh, ox, oy;
