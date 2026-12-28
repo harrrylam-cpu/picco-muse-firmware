@@ -84,6 +84,15 @@ int main(void)
            PICCO_NEWS_FLUSH_REMOVE);
     assert(!picco_news_pos_flush_ok(false));
     assert(picco_news_pos_flush_ok(true));
+    /* Briefing seed: the once-only seeded mark may only be
+     * persisted after the seeded archive itself is on the card.
+     * Marking first (archive save deferred) let a crash/reboot
+     * in the window consume the seed with no archive saved, so
+     * offline Dash News stayed empty until a newer briefing. */
+    assert(picco_news_seed_mark_ok(true, true));
+    assert(!picco_news_seed_mark_ok(false, true));
+    assert(!picco_news_seed_mark_ok(true, false));
+    assert(!picco_news_seed_mark_ok(false, false));
     /* Hist adoption: first pass adopts up to the bound; a
      * re-entry pass (count already > 0) probes only, so the
      * readable slots are never appended a second time past

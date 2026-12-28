@@ -85,6 +85,18 @@ static inline bool picco_news_pos_flush_ok(bool hist_loaded)
     return hist_loaded;
 }
 
+/* The briefing-seed once-only mark validates the seeded archive:
+ * persist it only once that archive is actually on the card.
+ * Writing the mark while the archive save was still deferred
+ * let a crash/reboot (or a failed SD write) in the window
+ * consume the seed with nothing saved, leaving offline Dash
+ * News empty until a newer briefing arrived. */
+static inline bool picco_news_seed_mark_ok(bool archive_persisted,
+                                           bool archive_nonempty)
+{
+    return archive_persisted && archive_nonempty;
+}
+
 /* History adoption during load: adopt stored Back batches only
  * on a pass that starts with none in RAM, and never past the
  * array bound. Load re-enters while one hist slot stays

@@ -3532,7 +3532,7 @@ static void clear_thumbs(void)
 }
 
 static void begin_sleep(void);
-static void news_save_state_flush(void);
+static bool news_save_state_flush(void);
 static void pause_current_game(void);  /* dirty-only game pause-save */
 static void leave_current_page(void);  /* flush dirty state before opening another app */
 static void go_home(void);
@@ -23477,9 +23477,9 @@ static bool news_remove_ok(const char *path)
 static void news_load_state(void);
 
 /* Full state (batch adopted / appended / history changed). */
-static void news_save_state_flush(void)
+static bool news_save_state_flush(void)
 {
-    if (!picco_sd_mounted()) return;   /* keep dirty: retry on remount */
+    if (!picco_sd_mounted()) return false;   /* keep dirty: retry on remount */
     /* Retry the probe: tick load is once-per-boot, and an
      * unloaded flush now skips writes instead of overwriting. */
     if (!s_news_state_loaded || !s_news_hist_loaded)
@@ -23537,6 +23537,7 @@ static void news_save_state_flush(void)
                    (!s_news_hist_loaded && s_news_hist_count > 0);
     if (ok && !unsaved) s_news_dirty_flags = 0;
     else news_save_retry_later(1);
+    return ok && !unsaved;
 }
 
 /* Deferred: coalesce a whole streamed batch (and page turns)
@@ -24858,14 +24859,25 @@ static void open_dash_news(bool force)
                 if (s_news_archive && s_news_archive[0]) {
                     have_batch = true;
                     s_news_archive_epoch = bepoch;
-                    news_save_state();
-                    char mark[32];
-                    snprintf(mark, sizeof(mark), "%08lx %lld",
-                             (unsigned long)bh, (long long)bepoch);
-                    mkdir("/sdcard/.picco_state", 0777);
-                    news_write_file(
-                        "/sdcard/.picco_state/dash-news-seeded.txt",
-                        mark);
+                    /* Flush now, not deferred: the seeded mark
+                     * below must never land before the archive
+                     * it validates, or a crash/reboot in the
+                     * deferred window consumes the once-only
+                     * seed with nothing saved. On flush failure
+                     * the dirty retry keeps trying and a later
+                     * boot may seed again. */
+                    s_news_dirty_flags |= 1;
+                    if (picco_news_seed_mark_ok(
+                            news_save_state_flush(),
+                            s_news_archive && s_news_archive[0])) {
+                        char mark[32];
+                        snprintf(mark, sizeof(mark), "%08lx %lld",
+                                 (unsigned long)bh, (long long)bepoch);
+                        mkdir("/sdcard/.picco_state", 0777);
+                        news_write_file(
+                            "/sdcard/.picco_state/dash-news-seeded.txt",
+                            mark);
+                    }
                 }
             }
         }
