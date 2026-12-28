@@ -1812,7 +1812,8 @@ static bool manga_page_sniff_decodable(const picco_item_t *it,
      * beats a progressive-JPEG twin instead of placeholdering. */
     if (n >= 13 && !memcmp(head, "GIF8", 4) &&
         (head[4] == '7' || head[4] == '9') && head[5] == 'a')
-        return it->size >= 14 && it->size <= 4u * 1024u * 1024u;
+        return it->size >= 14 &&
+               it->size <= PICCO_MANGA_GIF_MAX_BYTES;
     /* BMP bytes under a JPEG/PNG name render by magic at page
      * time; count them decodable here too. */
     return picco_manga_bytes_decodable(head, n);

@@ -311,7 +311,8 @@ static inline bool picco_fmt_image_decodable(const uint8_t *img, size_t len)
 
 /* A manga page's bytes decode on device, whatever the name claims:
  * PNG/baseline JPEG above, GIF via the Comics decoder (whole-entry
- * 4 MiB cap, so len is the full page), or an uncompressed BMP whose
+ * 1792 KiB render cap, PICCO_MANGA_GIF_MAX_BYTES, so len is the
+ * full page), or an uncompressed BMP whose
  * header the BMP decoder accepts (mirrors picco_bmp_header_ok,
  * incl. one whole pixel row present). Duplicate-page dedupe used
  * only the JPEG/PNG sniff plus an inline GIF check, so a valid
@@ -323,7 +324,7 @@ static inline bool picco_manga_bytes_decodable(const uint8_t *img,
 {
     if (!img) return false;
     if (picco_fmt_image_decodable(img, len)) return true;
-    if (len >= 13 && len <= 4u * 1024u * 1024u &&
+    if (len >= 13 && len <= 1792u * 1024u &&
         !memcmp(img, "GIF8", 4) &&
         (img[4] == '7' || img[4] == '9') && img[5] == 'a')
         return true;

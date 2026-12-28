@@ -1988,11 +1988,11 @@ static bool md_img_decodable(picco_md_img_t img, bool jpeg_magic,
 {
     /* Reader decodes Adam7 PNG; skipping interlaced deleted and
      * refetched those pages on every resume, never saving. GIF
-     * renders via the Comics decoder, whole-file capped at 4 MiB
-     * (reader/folder renderable rule) — oversize GIFs skip instead
-     * of saving a page that only placeholders. */
+     * renders via the Comics decoder, whole-file capped at
+     * 1792 KiB (reader/folder renderable rule) — oversize GIFs
+     * skip instead of saving a page that only placeholders. */
     if (img == PICCO_MD_IMG_GIF)
-        return size >= 14 && size <= 4u * 1024u * 1024u;
+        return size >= 14 && size <= 1792u * 1024u;
     if (img == PICCO_MD_IMG_JPEG || img == PICCO_MD_IMG_PNG ||
         img == PICCO_MD_IMG_PNG_INTERLACED) return true;
     /* Unproven but plausibly baseline (SOF past the sniff head). */

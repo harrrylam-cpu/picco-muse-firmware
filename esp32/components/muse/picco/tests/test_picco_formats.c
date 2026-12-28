@@ -188,6 +188,13 @@ int main(void)
     static const uint8_t gif89[13] = {'G', 'I', 'F', '8', '9', 'a',
                                       1, 0, 1, 0, 0, 0, 0};
     assert(picco_manga_bytes_decodable(gif89, sizeof(gif89)));
+    /* GIF render cap is 1792 KiB (PICCO_MANGA_GIF_MAX_BYTES): a
+     * GIF-bytes page past it must not count decodable, or same-stem
+     * dedupe keeps it over a renderable twin and placeholders. */
+    static uint8_t gif_big[1792u * 1024u + 1u];
+    memcpy(gif_big, gif89, sizeof(gif89));
+    assert(picco_manga_bytes_decodable(gif_big, 1792u * 1024u));
+    assert(!picco_manga_bytes_decodable(gif_big, sizeof(gif_big)));
     assert(picco_manga_bytes_decodable(jpg_base, sizeof(jpg_base)));
     assert(!picco_manga_bytes_decodable(jpg_prog, sizeof(jpg_prog)));
     uint8_t bmp1[58] = {0};   /* 1x1 24bpp, data at 54, stride 4 */
