@@ -430,3 +430,15 @@ int picco_draw_name_cmp(const char *a, const char *b)
     if (c != 0) return c;             /* newest / largest first */
     return strcmp(b, a);
 }
+
+enum picco_draw_draft_action picco_draw_draft_action(bool draft_dirty,
+                                                     int ink_count)
+{
+    if (!draft_dirty) return PICCO_DRAW_DRAFT_NONE;
+    return ink_count > 0 ? PICCO_DRAW_DRAFT_SAVE : PICCO_DRAW_DRAFT_REMOVE;
+}
+
+bool picco_draw_draft_dirty_after(bool draft_dirty, bool action_ok)
+{
+    return action_ok ? false : draft_dirty;
+}

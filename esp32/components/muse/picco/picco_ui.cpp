@@ -18308,6 +18308,7 @@ static int s_draw_count;
 static int s_draw_page;            /* gallery page, 9 per page */
 static int s_draw_last_x = -1, s_draw_last_y = -1;
 static bool s_draw_dirty;       /* canvas changed since save/load */
+static bool s_draw_draft_dirty; /* canvas differs from draft file */
 static int64_t s_draw_clear_armed_until_us;
 static char s_draw_load_armed[64];
 static int64_t s_draw_load_armed_until_us;
@@ -18659,12 +18660,22 @@ static void draw_draft_save(void)
 {
     /* Unsaved canvas survives sleep/Home/reboot: draft file is
      * hidden from the gallery scan (name is not draw-*.pdr). */
-    if (!s_draw_bits || !s_draw_dirty || !picco_sd_mounted() ||
+    if (!s_draw_bits || !picco_sd_mounted() ||
         picco_usbdrive_state() != PICCO_USBDRIVE_OFF)
         return;
-    if (picco_draw_ink_count(s_draw_bits) == 0) {
-        /* Erased to blank: the stale draft must not resurrect. */
+    enum picco_draw_draft_action act = picco_draw_draft_action(
+        s_draw_draft_dirty, picco_draw_ink_count(s_draw_bits));
+    if (act == PICCO_DRAW_DRAFT_NONE) return;
+    if (act == PICCO_DRAW_DRAFT_REMOVE) {
+        /* Erased to blank: the stale draft (and its .bak) must not
+         * resurrect. Stay dirty until both are actually gone. */
         remove("/sdcard/drawings/.draft.pdr");
+        remove("/sdcard/drawings/.draft.pdr.bak");
+        struct stat st;
+        bool gone = stat("/sdcard/drawings/.draft.pdr", &st) != 0 &&
+                    stat("/sdcard/drawings/.draft.pdr.bak", &st) != 0;
+        s_draw_draft_dirty =
+            picco_draw_draft_dirty_after(s_draw_draft_dirty, gone);
         return;
     }
     mkdir("/sdcard/drawings", 0777);
@@ -18678,18 +18689,31 @@ static void draw_draft_save(void)
     bool ok = f && fwrite(out, 1, n, f) == n;
     if (f) ok = fclose(f) == 0 && ok;
     free(out);
-    if (ok) {
-        remove("/sdcard/drawings/.draft.pdr");
-        rename("/sdcard/drawings/.draft.pdr.part",
-               "/sdcard/drawings/.draft.pdr");
-    } else remove("/sdcard/drawings/.draft.pdr.part");
+    /* Shared swap parks the old draft as .bak and restores it if
+     * the rename fails; the old remove-then-unchecked-rename lost
+     * the only draft copy on a failed rename or power loss in
+     * between, and the never-cleared dirty flag reopened that
+     * window on every pause. Clear only on a landed swap. */
+    bool landed = ok && picco_store_swap_in(
+        "/sdcard/drawings/.draft.pdr.part", "/sdcard/drawings/.draft.pdr",
+        "/sdcard/drawings/.draft.pdr.bak");
+    if (!landed) remove("/sdcard/drawings/.draft.pdr.part");
+    s_draw_draft_dirty =
+        picco_draw_draft_dirty_after(s_draw_draft_dirty, landed);
 }
 static void open_draw(void)
 {
     if (!draw_ensure()) { toast("No memory for the drawing pad"); return; }
-    if (!s_draw_dirty && picco_draw_ink_count(s_draw_bits) == 0 &&
-        picco_sd_mounted()) {
+    if (!s_draw_dirty && !s_draw_draft_dirty &&
+        picco_draw_ink_count(s_draw_bits) == 0 && picco_sd_mounted()) {
+        /* Canonical first, .bak second: a crash mid-swap can park
+         * the only draft copy in .bak. */
         FILE *f = fopen("/sdcard/drawings/.draft.pdr", "rb");
+        bool from_bak = false;
+        if (!f) {
+            f = fopen("/sdcard/drawings/.draft.pdr.bak", "rb");
+            from_bak = f != nullptr;
+        }
         if (f) {
             uint8_t *buf = (uint8_t *)heap_caps_malloc(
                 PICCO_DRAW_HEADER + PICCO_DRAW_BYTES + 1,
@@ -18700,6 +18724,9 @@ static void open_draw(void)
                 if (!ferror(f) && picco_draw_parse(buf, got, s_draw_bits) &&
                     picco_draw_ink_count(s_draw_bits) > 0) {
                     s_draw_dirty = true;   /* restored, still unsaved */
+                    /* Canonical restore already matches the file;
+                     * a .bak restore re-lands it next pause. */
+                    s_draw_draft_dirty = from_bak;
                     toast("Draft restored");
                 }
                 free(buf);
@@ -18765,7 +18792,9 @@ static void draw_save(void)
     free(out);
     if (ok && rename(part, path) == 0) {
         s_draw_dirty = false;
+        s_draw_draft_dirty = false;
         remove("/sdcard/drawings/.draft.pdr");
+        remove("/sdcard/drawings/.draft.pdr.bak");
         toast("Saved! Dash loves it");
     } else { remove(part); toast("Couldn't save the drawing"); }
 }
@@ -18792,8 +18821,11 @@ static void draw_load(const char *name)
         s_draw_dirty = false;
         /* Loaded drawing replaces the draft: stale draft must not
          * resurrect over it later. */
-        if (picco_usbdrive_state() == PICCO_USBDRIVE_OFF)
+        if (picco_usbdrive_state() == PICCO_USBDRIVE_OFF) {
             remove("/sdcard/drawings/.draft.pdr");
+            remove("/sdcard/drawings/.draft.pdr.bak");
+            s_draw_draft_dirty = false;
+        } else s_draw_draft_dirty = true;
         s_draw_last_x = -1;
         s_draw_load_armed[0] = '\0';
         toast("Loaded - keep drawing!");
@@ -18862,7 +18894,9 @@ static void draw_action(int row)
             s_draw_clear_armed_until_us = 0;
             picco_draw_clear(s_draw_bits);
             s_draw_dirty = false;
+            s_draw_draft_dirty = false;
             remove("/sdcard/drawings/.draft.pdr");
+            remove("/sdcard/drawings/.draft.pdr.bak");
             s_draw_last_x = -1;
             toast("Fresh page!");
         }
@@ -19080,6 +19114,7 @@ static void hub_drag_impl(int x, int y, bool down)
     s_draw_last_x = cx;
     s_draw_last_y = cy;
     s_draw_dirty = true;
+    s_draw_draft_dirty = true;
     s_draw_clear_armed_until_us = 0;
     request_draw();
 }

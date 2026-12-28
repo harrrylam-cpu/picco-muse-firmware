@@ -105,6 +105,21 @@ bool picco_draw_name_valid(const char *name);
  * mix cycled bare < hand "-1x" < -10 < bare). NULL sorts last. */
 int picco_draw_name_cmp(const char *a, const char *b);
 
+/* Draft persistence decision: the hub keeps a draft-dirty flag
+ * separate from canvas-dirty (unsaved vs gallery). Only a dirty
+ * draft is written on pause; blank ink removes the draft instead
+ * of resurrecting it. The flag clears only after the save/remove
+ * actually lands, so a failed write retries next pause instead
+ * of latching as saved. */
+enum picco_draw_draft_action {
+    PICCO_DRAW_DRAFT_NONE,
+    PICCO_DRAW_DRAFT_SAVE,
+    PICCO_DRAW_DRAFT_REMOVE,
+};
+enum picco_draw_draft_action picco_draw_draft_action(bool draft_dirty,
+                                                     int ink_count);
+bool picco_draw_draft_dirty_after(bool draft_dirty, bool action_ok);
+
 #ifdef __cplusplus
 }
 #endif

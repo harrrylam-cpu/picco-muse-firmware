@@ -228,6 +228,18 @@ int main(void)
     picco_draw_stamp(bits, 2000000000, -2000000000, 3, true);
     picco_draw_line(bits, -2000000000, 0, 2000000000, 10, 1, true);
 
+    /* Draft persistence: a clean draft is never rewritten on pause
+     * (the old dirty flag never cleared, so every pause rewrote the
+     * only draft copy through a delete-before-rename window); a
+     * failed save/remove stays dirty for retry, success clears. */
+    assert(picco_draw_draft_action(false, 100) == PICCO_DRAW_DRAFT_NONE);
+    assert(picco_draw_draft_action(false, 0) == PICCO_DRAW_DRAFT_NONE);
+    assert(picco_draw_draft_action(true, 100) == PICCO_DRAW_DRAFT_SAVE);
+    assert(picco_draw_draft_action(true, 0) == PICCO_DRAW_DRAFT_REMOVE);
+    assert(!picco_draw_draft_dirty_after(true, true));
+    assert(picco_draw_draft_dirty_after(true, false));
+    assert(!picco_draw_draft_dirty_after(false, false));
+
     printf("picco_play: all tests pass\n");
     return 0;
 }
