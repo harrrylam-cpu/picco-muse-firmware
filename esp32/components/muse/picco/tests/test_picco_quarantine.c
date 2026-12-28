@@ -6,6 +6,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* In-memory stand-in for opening_bad.txt lines. */
@@ -44,6 +45,57 @@ static picco_q_boot_t boot(bool crash, const char *kind, const char *id,
         picco_q_boot_decide(crash, kind != NULL, guard_armed);
     if (act == PICCO_Q_QUARANTINE) bad_add(kind, "crash", id);
     return act;
+}
+
+/* Source-order layout check: the mark->forgive->open ordering
+ * lives in picco_ui.cpp call sites no host binary can run, so
+ * pin it textually. Forgiving before the suspect mark landed
+ * erased the quarantine when the mark then failed or the open
+ * crashed, and the crasher auto-resumed next boot. */
+static char *read_ui_source(void)
+{
+    const char *paths[] = {
+        "../picco_ui.cpp",
+        "esp32/components/muse/picco/picco_ui.cpp",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        FILE *f = fopen(paths[i], "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        char *buf = malloc((size_t)n + 1);
+        assert(buf);
+        assert(fread(buf, 1, (size_t)n, f) == (size_t)n);
+        buf[n] = '\0';
+        fclose(f);
+        return buf;
+    }
+    assert(!"picco_ui.cpp not found (run from tests/ or repo root)");
+    return NULL;
+}
+/* First occurrence of needle at/after start, bounded by end. */
+static const char *find_in(const char *start, const char *end,
+                           const char *needle)
+{
+    const char *p = strstr(start, needle);
+    return (p && (!end || p < end)) ? p : NULL;
+}
+static void assert_order(const char *src, const char *fn_start,
+                         const char *fn_end, const char *a,
+                         const char *b, const char *c)
+{
+    const char *s = strstr(src, fn_start);
+    assert(s);
+    const char *e = fn_end ? strstr(s, fn_end) : NULL;
+    assert(!fn_end || e);
+    const char *pa = find_in(s, e, a);
+    const char *pb = pa ? find_in(pa, e, b) : NULL;
+    const char *pc = pb ? find_in(pb, e, c) : NULL;
+    if (!pa || !pb || !pc)
+        fprintf(stderr, "order fail in %s: %s -> %s -> %s\n",
+                fn_start, a, b, c);
+    assert(pa && pb && pc);
 }
 
 int main(void)
@@ -185,6 +237,103 @@ int main(void)
            PICCO_Q_LOOKUP_UNKNOWN);
     assert(picco_q_lookup_decide(false, true, true) ==
            PICCO_Q_LOOKUP_UNKNOWN);
+
+    /* Manual-retry plan: mark first, forgive second, open third.
+     * Forgive only on a proven YES lookup — UNKNOWN (SD error)
+     * must not rewrite the list, and auto-open stays blocked
+     * for YES and UNKNOWN alike. */
+    {
+        picco_q_retry_t p;
+        p = picco_q_retry_plan(PICCO_Q_LOOKUP_YES, true);
+        assert(p.allowed && p.forgive_after_mark);
+        p = picco_q_retry_plan(PICCO_Q_LOOKUP_YES, false);
+        assert(!p.allowed && !p.forgive_after_mark);
+        p = picco_q_retry_plan(PICCO_Q_LOOKUP_UNKNOWN, true);
+        assert(p.allowed && !p.forgive_after_mark);
+        p = picco_q_retry_plan(PICCO_Q_LOOKUP_UNKNOWN, false);
+        assert(!p.allowed && !p.forgive_after_mark);
+        p = picco_q_retry_plan(PICCO_Q_LOOKUP_NO, true);
+        assert(p.allowed && !p.forgive_after_mark);
+        p = picco_q_retry_plan(PICCO_Q_LOOKUP_NO, false);
+        assert(p.allowed && !p.forgive_after_mark);
+    }
+
+    /* Layout: every manual-retry call site marks the suspect
+     * before forgiving, and forgives before the risky open. */
+    {
+        char *src = read_ui_source();
+        /* Async document open: worker marks, then forgives the
+         * queued flag, then decodes/opens. */
+        assert_order(src, "static void open_job_run",
+                     "static void open_worker",
+                     "suspect_mark(job->manga",
+                     "quarantine_forgive(",
+                     "manga_open_and_decode(job");
+        /* Sync document open: same order inline. */
+        assert_order(src, "static bool open_document_ex",
+                     "static bool open_document(",
+                     "suspect_mark(qkind, path)",
+                     "quarantine_forgive(qkind, path)",
+                     "open_document_inner(path");
+        /* The async job carries the forgive flag (PSRAM job). */
+        assert_order(src, "static bool open_document_ex",
+                     "static bool open_document(",
+                     "job->forgive_q", "start_open_job(job)",
+                     "suspect_mark(qkind, path)");
+        /* Apps: guard arm (mark) inside inner, then forgive,
+         * then dispatch; open_app itself never forgives. */
+        assert_order(src, "static bool open_app_inner(int i, bool forgive_q)\n{",
+                     "static void row_box",
+                     "app_guard_arm(app_identity_hash",
+                     "quarantine_forgive(",
+                     "open_tetris()");
+        {
+            const char *s = strstr(src, "static bool open_app(int i, bool count_use)\n{");
+            const char *e = strstr(s, "static bool open_app_inner(int i, bool forgive_q)\n{");
+            assert(s && e && !find_in(s, e, "quarantine_forgive("));
+        }
+        /* Hub children: lookup, arm, forgive, dispatch. */
+        assert_order(src, "static bool hub_open_child(const char *type, bool manual)\n{",
+                     "static void play_action(int row, bool pager)\n{",
+                     "quarantine_lookup(\"app\", type)",
+                     "app_guard_arm(hub_type_hash(type), type)",
+                     "quarantine_forgive(\"app\", type)");
+        /* Home tiles: lookup, arm with the canonical qid (never
+         * the display label), forgive qid + legacy label, then
+         * dispatch. */
+        assert_order(src, "static void activate_tile(int idx)\n{",
+                     "static void tile_long_press",
+                     "quarantine_lookup(\"app\", qid)",
+                     "app_guard_arm(home_tile_hash(idx), qid)",
+                     "quarantine_forgive(\"app\", qid)");
+        {
+            const char *s = strstr(src,
+                                   "static void activate_tile(int idx)\n{");
+            const char *e = strstr(s, "static void tile_long_press");
+            assert(s && e);
+            assert(!find_in(s, e,
+                            "app_guard_arm(home_tile_hash(idx), "
+                            "HOME_LABELS"));
+            const char *legacy =
+                find_in(s, e, "quarantine_forgive(\"app\", "
+                              "HOME_LABELS[idx])");
+            const char *dispatch = find_in(s, e, "switch (idx) {");
+            assert(legacy && dispatch && legacy < dispatch);
+        }
+        /* Stats forgive toast only when the rewrite landed. */
+        assert_order(src, "forgive quarantined: explicit tap only",
+                     "static void open_stats(void)",
+                     "if (quarantine_forgive(nullptr, nullptr))",
+                     "toast(\"Quarantine forgiven",
+                     "request_draw()");
+        /* Boot resume of plain pages quarantine-checks first. */
+        assert_order(src, "static void load_ui_state(void)",
+                     "static void keep_built_in_muse_token",
+                     "picco_home_resume_tile(",
+                     "quarantined_id(\"app\"",
+                     "open_comics()");
+        free(src);
+    }
 
     printf("test_picco_quarantine OK\n");
     return 0;

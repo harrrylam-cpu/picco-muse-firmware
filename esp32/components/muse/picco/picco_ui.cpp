@@ -5121,6 +5121,9 @@ struct OpenJob {
     int result_page;
     int result_count;
     bool zoom_dropped;
+    bool forgive_q;        /* manual retry of a quarantined doc:
+                            * worker forgives AFTER suspect_mark
+                            * lands, before the risky open */
     bool restored;         /* sibling probe failed, original back */
     volatile bool cancelled;
     int gen;               /* hung-worker watchdog generation */
@@ -5279,14 +5282,20 @@ static bool quarantined_id(const char *kind, const char *id)
 }
 /* Harry explicitly tapping a quarantined item retries it: the
  * quarantine stops an auto-resume crash loop, it does not brick
- * content forever. Rewrite opening_bad.txt without this entry. */
-static void quarantine_forgive(const char *kind, const char *id)
+ * content forever. Rewrite opening_bad.txt without this entry.
+ * True only when the rewritten list landed: callers toast
+ * "forgiven" on that alone, never on a failed rewrite that
+ * left the entry in place. Callers forgive only after the new
+ * suspect mark is durable (picco_q_retry_plan), so a failed
+ * mark or a crash in the retry can never erase the quarantine
+ * with nothing recorded in its place. */
+static bool quarantine_forgive(const char *kind, const char *id)
 {
     quarantine_restore_bak();
     FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
-    if (!f) return;
+    if (!f) return false;
     FILE *t = fopen("/sdcard/.picco_state/opening_bad.txt.tmp", "w");
-    if (!t) { fclose(f); return; }
+    if (!t) { fclose(f); return false; }
     /* Stream the filter: no entry cap and no PSRAM keep buffer —
      * the old 32-entry buffer silently un-quarantined every
      * entry past the cap when Harry forgave any one item. */
@@ -5302,7 +5311,7 @@ static void quarantine_forgive(const char *kind, const char *id)
     if (fclose(t) != 0) ok = false;
     if (!ok) {
         remove("/sdcard/.picco_state/opening_bad.txt.tmp");
-        return;   /* original list untouched */
+        return false;   /* original list untouched */
     }
     /* Shared swap (FAT rename does not overwrite): a failed or
      * crashed swap restores the original instead of losing the
@@ -5310,8 +5319,11 @@ static void quarantine_forgive(const char *kind, const char *id)
      * is never deleted before the new list lands. */
     if (!picco_store_swap_in("/sdcard/.picco_state/opening_bad.txt.tmp",
                              "/sdcard/.picco_state/opening_bad.txt",
-                             "/sdcard/.picco_state/opening_bad.txt.bak"))
+                             "/sdcard/.picco_state/opening_bad.txt.bak")) {
         remove("/sdcard/.picco_state/opening_bad.txt.tmp");
+        return false;
+    }
+    return true;
 }
 /* Boot: apply the decision to last boot's suspect record.
  * Returns true when an entry was quarantined this boot. */
@@ -5459,8 +5471,13 @@ static void open_job_run(OpenJob *job)
     if (!suspect_mark(job->manga ? "manga" : "book", job->path)) {
         job->err = ESP_FAIL;
         s_open_guard = 0;
-        return;
+        return;   /* mark failed: quarantine stays, no open */
     }
+    /* Mark durable, now forgive the manual retry's entry, then
+     * open: a crash from here re-quarantines from the suspect
+     * record instead of auto-resuming an erased entry. */
+    if (job->forgive_q)
+        quarantine_forgive(job->manga ? "manga" : "book", job->path);
     const char *marked_id = job->path;
     if (job->sibling_dir != 0) {
         /* Next/prev chapter: probe candidates in order, skipping
@@ -5588,6 +5605,11 @@ static bool start_open_job(OpenJob *job)
         strlcpy(live->fallback_dir, job->fallback_dir,
                 sizeof(live->fallback_dir));
         live->cancelled = false;
+        /* A manual retry adopting a queued/running job carries
+         * its forgive with it; if the worker already passed the
+         * mark, the entry simply stays quarantined (safe side:
+         * the suspect record still re-quarantines on crash). */
+        live->forgive_q = live->forgive_q || job->forgive_q;
         if (live == s_open_job && s_open_queued &&
             s_open_queued->cancelled) {
             open_job_free(s_open_queued);   /* escaped queue: drop */
@@ -5665,13 +5687,18 @@ static bool open_document_ex(const char *path, bool manga_dir,
 {
     const char *qkind = (manga_dir || picco_fmt_is_cbz(path))
                             ? "manga" : "book";
-    if (!picco_q_open_allowed(quarantined_id(qkind, path), show_now)) {
-        /* Auto-resume only: never loop a crashed open at boot. */
+    /* One lookup, one plan: auto-resume never loops a crashed
+     * open; Harry's tap retries, forgiving only on a proven
+     * YES and only after the suspect mark lands (worker flag
+     * below, or inline on the synchronous path). Forgiving
+     * here first erased the quarantine when the mark then
+     * failed or the retry crashed unrecorded. */
+    picco_q_retry_t plan =
+        picco_q_retry_plan(quarantine_lookup(qkind, path), show_now);
+    if (!plan.allowed) {
         toast("That crashed the Picco - not reopening it");
         return false;
     }
-    if (show_now && quarantined_id(qkind, path))
-        quarantine_forgive(qkind, path);  /* Harry tapped it: retry */
     bool news = strncmp(path, "/sdcard/news/", 13) == 0;
     if (s_open_busy || (show_now && !news)) {
         /* Busy always queues/adopts: a synchronous open here would
@@ -5679,6 +5706,7 @@ static bool open_document_ex(const char *path, bool manga_dir,
         OpenJob *job = open_job_new(path, manga_dir, manga_page,
                                     fallback, fallback_lib,
                                     fallback_dir);
+        if (job) job->forgive_q = plan.forgive_after_mark;
         if (job && start_open_job(job))
             return true;   /* hub_tick lands in the reader or reports why not */
         open_job_free(job);
@@ -5698,8 +5726,10 @@ static bool open_document_ex(const char *path, bool manga_dir,
     if (!suspect_mark(qkind, path)) {
         s_open_guard = 0;
         toast("Card error - not opening that yet");
-        return false;
+        return false;   /* mark failed: quarantine stays */
     }
+    if (plan.forgive_after_mark)
+        quarantine_forgive(qkind, path);
     bool ok = open_document_inner(path, manga_dir, manga_page, show_now);
     if (!ok) suspect_clear_id(qkind, path);
     s_open_guard = 0;
@@ -6139,6 +6169,29 @@ static void load_ui_state(void)
                 s_apps_focus = i;
                 opened = open_app(i, false); /* resume is not a use */
                 break;
+            }
+        }
+        /* Plain pages (Dash News/Comics/Reddit) resume with no
+         * app id, so nothing quarantine-checked them: a crash
+         * while one was up quarantined its tile id, then boot
+         * resume reopened it straight into the crash. Check
+         * the tile qid + frozen legacy label; quarantined (or
+         * lookup unknown) lands Home, Harry's tap retries. */
+        if (!opened && picco_home_resume_tile((int)page) >= 0) {
+            const char *qid = picco_home_tile_qid(
+                picco_home_resume_tile((int)page));
+            const char *legacy =
+                picco_home_resume_legacy_qid((int)page);
+            if (quarantined_id("app", qid) ||
+                (legacy && quarantined_id("app", legacy))) {
+                snprintf(s_app_crash_toast,
+                         sizeof(s_app_crash_toast),
+                         "%.28s crashed last time - not reopening",
+                         legacy ? legacy : qid);
+                ESP_LOGW("picco.hub",
+                         "quarantined plain page %d: Home", (int)page);
+                page = HUB_HOME;
+                s_resume_page = HUB_HOME;
             }
         }
         if (!opened && page == HUB_COMICS) { open_comics(); opened = true; }
@@ -11592,25 +11645,29 @@ static bool save_app_state(void)
     return true;
 }
 
-static bool open_app_inner(int i);
+static bool open_app_inner(int i, bool forgive_q);
 static bool open_app(int i, bool count_use)
 {
+    bool forgive_q = false;
     if (i >= 0 && i < s_app_count) {
         const char *qid = s_apps[i].path[0] ? s_apps[i].path
                                             : s_apps[i].type;
         /* count_use=false is the boot resume: quarantined apps
-         * never auto-resume; Harry's tap forgives and retries. */
-        if (!picco_q_open_allowed(quarantined_id("app", qid),
-                                  count_use)) {
+         * never auto-resume; Harry's tap retries. The forgive
+         * itself waits inside open_app_inner until the suspect
+         * mark lands — forgiving here first erased the entry
+         * when the arm then failed. */
+        picco_q_retry_t plan = picco_q_retry_plan(
+            quarantine_lookup("app", qid), count_use);
+        if (!plan.allowed) {
             toast("That app crashed the Picco - not reopening it");
             return false;
         }
-        if (count_use && quarantined_id("app", qid))
-            quarantine_forgive("app", qid);
+        forgive_q = plan.forgive_after_mark;
     }
     uint32_t hash = (i >= 0 && i < s_app_count)
                         ? app_identity_hash(s_apps[i]) : 0;
-    bool ok = open_app_inner(i);
+    bool ok = open_app_inner(i, forgive_q);
     if (ok && i >= 0 && i < s_app_count) {
         const char *id = s_apps[i].path[0]
                              ? strrchr(s_apps[i].path, '/') : nullptr;
@@ -11639,7 +11696,7 @@ static bool open_app(int i, bool count_use)
     }
     return ok;
 }
-static bool open_app_inner(int i)
+static bool open_app_inner(int i, bool forgive_q)
 {
     if (i < 0 || i >= s_app_count) return false;
     /* Diagnostics: heap headroom per open, so succession crashes
@@ -11655,8 +11712,12 @@ static bool open_app_inner(int i)
     if (!app_guard_arm(app_identity_hash(s_apps[i]),
                   s_apps[i].path[0] ? s_apps[i].path : s_apps[i].type)) {
         toast("Card error - not opening that yet");
-        return false;
+        return false;   /* mark failed: quarantine stays */
     }
+    /* Suspect durable: now forgive the manual retry, then open. */
+    if (forgive_q)
+        quarantine_forgive("app", s_apps[i].path[0] ? s_apps[i].path
+                                                    : s_apps[i].type);
     if (s_page == HUB_HOME || s_page == HUB_APPS) s_app_return = s_page;
     s_apps_focus = i;   /* resume records the app actually opened */
     /* Builtin tiles have no file; a JSON app that happens to use a
@@ -19671,17 +19732,22 @@ static void render_play(Screen &screen)
 }
 static bool hub_open_child(const char *type, bool manual)
 {
-    if (!picco_q_open_allowed(quarantined_id("app", type), manual)) {
+    /* Lookup, mark, forgive, open (picco_q_retry_plan):
+     * forgiving before the arm erased the quarantine when the
+     * suspect mark then failed. */
+    picco_q_retry_t plan = picco_q_retry_plan(
+        quarantine_lookup("app", type), manual);
+    if (!plan.allowed) {
         toast("That app crashed the Picco - not reopening it");
         return false;
     }
-    if (manual && quarantined_id("app", type))
-        quarantine_forgive("app", type);
     leave_current_page();
     if (!app_guard_arm(hub_type_hash(type), type)) {
         toast("Card error - not opening that yet");
-        return false;
+        return false;   /* mark failed: quarantine stays */
     }
+    if (plan.forgive_after_mark)
+        quarantine_forgive("app", type);
     if (strcmp(type, "tetris") == 0) {
         hub_child_used(type, "Tetris", HUB_PLAY, "play", "Play");
         open_tetris(); return true;
@@ -21051,8 +21117,12 @@ static void stats_action(int row)
         char sum[192];
         int n = quarantine_summary(sum, sizeof(sum));
         if (n <= 0) { toast("Nothing quarantined"); return; }
-        quarantine_forgive(nullptr, nullptr);   /* all entries */
-        toast("Quarantine forgiven - tap it to retry");
+        /* Toast only when the rewrite landed: a failed forgive
+         * left every entry in place. */
+        if (quarantine_forgive(nullptr, nullptr))   /* all entries */
+            toast("Quarantine forgiven - tap it to retry");
+        else
+            toast("Card error - quarantine kept");
         request_draw();
     }
 }
@@ -52494,12 +52564,32 @@ static void activate_tile(int idx)
         strlcpy(d.label, "Continue", sizeof(d.label));
         recent_push(d);
     }
+    /* Quarantine identity is the canonical qid, never the
+     * display label: marking HOME_LABELS orphaned the entry
+     * (no lookup matched it, the tap never forgave it, and
+     * plain-page boot resume reopened the crasher). Lookup
+     * first (qid + frozen legacy label), arm/mark second,
+     * forgive third, dispatch last — a failed mark keeps the
+     * quarantine. Continue/Sleep qid is NULL: Continue arms
+     * the RTC guard only (the doc open marks book/manga),
+     * Sleep arms nothing. Harry's tap always retries; the
+     * sub-open (app/hub/doc) re-checks its own id. */
+    const char *qid = picco_home_tile_qid(idx);
+    picco_q_lookup_t qlook = qid ? quarantine_lookup("app", qid)
+                                 : PICCO_Q_LOOKUP_NO;
+    picco_q_lookup_t legacy_look =
+        idx != HI_SLEEP ? quarantine_lookup("app", HOME_LABELS[idx])
+                        : PICCO_Q_LOOKUP_NO;
     leave_current_page();
     if (idx != HI_SLEEP &&
-        !app_guard_arm(home_tile_hash(idx), HOME_LABELS[idx])) {
+        !app_guard_arm(home_tile_hash(idx), qid)) {
         toast("Card error - not opening that yet");
-        return;
+        return;   /* mark failed: quarantine stays */
     }
+    if (qid && qlook == PICCO_Q_LOOKUP_YES)
+        quarantine_forgive("app", qid);
+    if (legacy_look == PICCO_Q_LOOKUP_YES)
+        quarantine_forgive("app", HOME_LABELS[idx]);
     switch (idx) {
     case HI_CONTINUE: {
         if (s_doc_path[0] && !picco_sd_mounted()) {

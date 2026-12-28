@@ -70,6 +70,29 @@ static inline picco_q_lookup_t picco_q_lookup_decide(bool matched,
     return PICCO_Q_LOOKUP_NO;
 }
 
+/* Manual-retry plan, in execution order: record the suspect
+ * FIRST, forgive SECOND, open THIRD. Forgiving before the
+ * suspect mark landed erased the quarantine when the mark
+ * then failed (or the retry crashed before any new suspect
+ * was durable), and the crasher auto-resumed next boot.
+ * Forgive only on a proven YES: an UNKNOWN lookup (SD error)
+ * must not rewrite the list it could not read, though Harry's
+ * tap still opens; auto-open stays blocked for YES/UNKNOWN. */
+typedef struct {
+    bool allowed;
+    bool forgive_after_mark;
+} picco_q_retry_t;
+
+static inline picco_q_retry_t picco_q_retry_plan(
+    picco_q_lookup_t lookup, bool manual_tap)
+{
+    picco_q_retry_t p;
+    p.allowed = lookup == PICCO_Q_LOOKUP_NO || manual_tap;
+    p.forgive_after_mark =
+        manual_tap && lookup == PICCO_Q_LOOKUP_YES;
+    return p;
+}
+
 static inline bool picco_q_copy(char *dst, size_t cap,
                                 const char *src, size_t len)
 {

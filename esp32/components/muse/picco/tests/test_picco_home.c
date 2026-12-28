@@ -207,6 +207,58 @@ int main(void)
         assert(!picco_home_tile_removed(23));
     }
 
+    {   /* Tile quarantine ids: canonical app/hub type where one
+         * exists, stable slug otherwise, never the display label
+         * (a label suspect orphaned the quarantine entry: no
+         * lookup ever matched it). Continue/Sleep record no app
+         * suspect: the doc itself / nothing is the risky open.
+         * Tile numbers mirror enum HomeItem in picco_ui.cpp. */
+        assert(picco_home_tile_qid(0) == NULL);    /* Continue */
+        assert(picco_home_tile_qid(21) == NULL);   /* Sleep */
+        assert(strcmp(picco_home_tile_qid(2), "books") == 0);
+        assert(strcmp(picco_home_tile_qid(3), "manga") == 0);
+        assert(strcmp(picco_home_tile_qid(5), "dashnews") == 0);
+        assert(strcmp(picco_home_tile_qid(7), "pet") == 0);
+        assert(strcmp(picco_home_tile_qid(8), "comics") == 0);
+        assert(strcmp(picco_home_tile_qid(11), "search") == 0);
+        assert(strcmp(picco_home_tile_qid(12), "reddit") == 0);
+        assert(strcmp(picco_home_tile_qid(13), "askreddit") == 0);
+        assert(strcmp(picco_home_tile_qid(14), "timerhub") == 0);
+        assert(strcmp(picco_home_tile_qid(15), "play") == 0);
+        assert(strcmp(picco_home_tile_qid(16), "weather") == 0);
+        assert(strcmp(picco_home_tile_qid(17), "connect") == 0);
+        assert(strcmp(picco_home_tile_qid(18), "settings") == 0);
+        assert(strcmp(picco_home_tile_qid(19), "sync") == 0);
+        assert(strcmp(picco_home_tile_qid(20), "updates") == 0);
+        assert(strcmp(picco_home_tile_qid(22), "stocks") == 0);
+        assert(strcmp(picco_home_tile_qid(23), "daily") == 0);
+        assert(picco_home_tile_qid(-1) == NULL);
+        assert(picco_home_tile_qid(24) == NULL);
+        /* No qid carries a space or slash: labels/paths are not ids. */
+        for (int t = 0; t < 24; t++) {
+            const char *q = picco_home_tile_qid(t);
+            if (q) assert(!strchr(q, ' ') && !strchr(q, '/'));
+        }
+        /* Plain-page boot resume maps to its tile so the resume
+         * can quarantine-check it (Dash News=4, Comics=23,
+         * Reddit=39 in enum HubPage); other pages have no tile. */
+        assert(picco_home_resume_tile(4) == 5);
+        assert(picco_home_resume_tile(23) == 8);
+        assert(picco_home_resume_tile(39) == 12);
+        assert(picco_home_resume_tile(0) == -1);
+        assert(picco_home_resume_tile(1) == -1);
+        /* Frozen pre-fix display-label suspects for those pages,
+         * so an entry quarantined under the old label still
+         * blocks auto-resume and forgives on Harry's tap. */
+        assert(strcmp(picco_home_resume_legacy_qid(4),
+                      "Dash News") == 0);
+        assert(strcmp(picco_home_resume_legacy_qid(23),
+                      "Comics") == 0);
+        assert(strcmp(picco_home_resume_legacy_qid(39),
+                      "Reddit") == 0);
+        assert(picco_home_resume_legacy_qid(0) == NULL);
+    }
+
     printf("all home tests passed\n");
     return 0;
 }

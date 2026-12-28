@@ -305,3 +305,60 @@ static inline int picco_recent_sanitize(int kind, int tile,
     }
     return PICCO_RECENT_DROP;
 }
+
+/* Crash-quarantine id for a Home tile: the canonical app/hub
+ * type where one exists (pet/timerhub/reddit/askreddit/play/
+ * weather/stocks/daily), a stable slug otherwise — never the
+ * display label. activate_tile used to suspect-mark the label
+ * ("Dash News", "Fav/Recent"), so a tile crash quarantined an
+ * id no lookup ever matched: the entry orphaned, Harry's tap
+ * never forgave it, and plain-page boot resume reopened the
+ * crasher unchecked. Continue/Sleep are NULL: Continue's risky
+ * open is the doc itself (book/manga suspect), Sleep opens
+ * nothing. Tile numbers mirror enum HomeItem in picco_ui.cpp:
+ * 0 Continue, 1 MangaDex, 2 Books, 3 Manga, 4 Fav/Recent,
+ * 5 Dash News, 6 Ask, 7 Dash, 8 Comics, 9 Catalog, 10 Apps,
+ * 11 Search, 12 Reddit, 13 AskReddit, 14 Timer, 15 Play,
+ * 16 Weather, 17 Connect, 18 Settings, 19 Sync, 20 Updates,
+ * 21 Sleep, 22 Stocks, 23 Daily. */
+static inline const char *picco_home_tile_qid(int tile)
+{
+    static const char *const QIDS[24] = {
+        NULL, "mangadex", "books", "manga", "favrecent",
+        "dashnews", "askdash", "pet", "comics", "catalog",
+        "apps", "search", "reddit", "askreddit", "timerhub",
+        "play", "weather", "connect", "settings", "sync",
+        "updates", NULL, "stocks", "daily",
+    };
+    if (tile < 0 || tile >= 24) return NULL;
+    return QIDS[tile];
+}
+
+/* Plain pages boot resume reopens directly (no app id to
+ * check): Dash News (HubPage 4), Comics (23), Reddit (39).
+ * Map to the Home tile whose qid governs them; -1 = the page
+ * has no tile quarantine (hub/app/doc resume checks its own
+ * id, everything else wakes Home). */
+static inline int picco_home_resume_tile(int page)
+{
+    switch (page) {
+    case 4: return 5;    /* HUB_MUSE_CHAT -> Dash News tile */
+    case 23: return 8;   /* HUB_COMICS -> Comics tile */
+    case 39: return 12;  /* HUB_REDDIT -> Reddit tile */
+    default: return -1;
+    }
+}
+
+/* Frozen pre-2026-12-28 display-label suspect ids for those
+ * plain pages: an entry quarantined under the old label must
+ * still block auto-resume (and forgive on Harry's tile tap,
+ * which checks the live label) instead of orphaning. */
+static inline const char *picco_home_resume_legacy_qid(int page)
+{
+    switch (page) {
+    case 4: return "Dash News";
+    case 23: return "Comics";
+    case 39: return "Reddit";
+    default: return NULL;
+    }
+}
