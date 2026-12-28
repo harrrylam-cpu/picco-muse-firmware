@@ -4717,6 +4717,12 @@ static int s_manga_cache_page[2] = {-1, -1};
 static volatile int s_manga_gen = 0;
 static int s_manga_cache_gen[2] = {-1, -1};
 static volatile bool s_manga_prefetch_busy = false;
+/* Generation captured in manga_prefetch_maybe before spawn (the
+ * busy flag serializes spawns, chain included). The task must not
+ * read s_manga_gen at first run: a new chapter open may have
+ * bumped it in between, and the old chapter's page would publish
+ * under the new generation. */
+static volatile int s_manga_prefetch_gen = -1;
 /* Worker tasks (prefetch chain, async open) must not free cover
  * thumbs cross-task: they set this, hub_tick clears on UI task. */
 static volatile bool s_clear_thumbs_pending = false;
@@ -4750,7 +4756,7 @@ static void manga_prefetch_maybe(int page, bool ui_task);
 static void manga_prefetch_task(void *arg)
 {
     int page = (int)(intptr_t)arg;
-    int gen = s_manga_gen;
+    int gen = s_manga_prefetch_gen;   /* captured at spawn, see above */
     /* Next page first: forward is how Harry reads, and the prev
      * decode used to sit in front of the page he was about to tap. */
     static const int order[2] = {1, 0};
@@ -4785,7 +4791,8 @@ static void manga_prefetch_task(void *arg)
         manga_cache_lock();
         s_manga_cache_writing[i] = false;
         s_manga_cache_writing_page[i] = -1;
-        if (err == ESP_OK && gen == s_manga_gen) {
+        if (picco_manga_prefetch_publish_ok(gen, s_manga_gen,
+                                            err == ESP_OK)) {
             s_manga_cache_gen[i] = gen;
             s_manga_cache_page[i] = want;
         }
@@ -5002,6 +5009,7 @@ static void manga_prefetch_maybe(int page, bool ui_task)
         }
     }
     s_manga_prefetch_busy = true;
+    s_manga_prefetch_gen = s_manga_gen;
     if (!picco_task_spawn(manga_prefetch_task, "picco_manga_pf", 12288, (void *)(intptr_t)page, 2))
         s_manga_prefetch_busy = false;
 }

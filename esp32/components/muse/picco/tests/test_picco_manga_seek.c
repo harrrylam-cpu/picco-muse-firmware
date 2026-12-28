@@ -246,6 +246,15 @@ int main(void)
     assert(!picco_manga_prefetch_chain(5, -1, true, false, true));
     /* Backed out of the reader: no chain (cross-task thumb free). */
     assert(!picco_manga_prefetch_chain(5, 6, true, false, false));
+    /* Prefetch publish keys on the generation captured at spawn,
+     * not the one current when the task first runs: a task spawned
+     * for the old chapter but scheduled after a new chapter bumped
+     * the generation must never publish the old chapter's page
+     * under the new generation (wrong series' page, marked seen). */
+    assert(picco_manga_prefetch_publish_ok(7, 7, true));
+    assert(!picco_manga_prefetch_publish_ok(7, 8, true));
+    assert(!picco_manga_prefetch_publish_ok(7, 7, false));
+    assert(!picco_manga_prefetch_publish_ok(7, 8, false));
     /* Page-table growth: a pressured first open (128 slots) must
      * not cap every later chapter until reboot; each folder open
      * retries toward the full cap, doubling. */

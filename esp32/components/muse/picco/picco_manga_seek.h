@@ -379,3 +379,17 @@ static inline bool picco_manga_prefetch_chain(int spawned_page,
     return same_gen && !zoom && in_reader && current_page >= 0 &&
            current_page != spawned_page;
 }
+
+/* A prefetch publishes only for the chapter generation captured
+ * when it was spawned. Capturing at task start instead let a task
+ * spawned for the old chapter but first scheduled after a new
+ * chapter open bumped the generation decode the old chapter's
+ * page and publish it under the new generation: turning to that
+ * page number in the new chapter showed the previous series'
+ * page and marked it seen. */
+static inline bool picco_manga_prefetch_publish_ok(int spawn_gen,
+                                                   int current_gen,
+                                                   bool decode_ok)
+{
+    return decode_ok && spawn_gen == current_gen;
+}
