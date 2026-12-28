@@ -26,6 +26,11 @@ int main(void)
     assert(picco_natural_cmp("Chapter 10.5.cbz", "Chapter 10.cbz") > 0);
     assert(picco_natural_cmp("Chapter 10.5", "Chapter 10") > 0);
     assert(picco_natural_cmp("010.1.jpg", "010.2.jpg") < 0);  /* parts keep order */
+    /* Fractions compare place by place, not as integers. */
+    assert(picco_natural_cmp("010.5.jpg", "010.25.jpg") > 0);
+    assert(picco_natural_cmp("010.05.jpg", "010.5.jpg") < 0);
+    assert(picco_natural_cmp("010.50.jpg", "010.5.jpg") > 0); /* tie-break */
+    assert(picco_natural_cmp("Chapter 10.25.cbz", "Chapter 10.5.cbz") < 0);
     assert(picco_natural_cmp("010a.jpg", "010.jpg") > 0);
     /* A dot not after a number is untouched: "a.5" is not a decimal. */
     assert(picco_natural_cmp("a.5", "a.jpg") < 0);

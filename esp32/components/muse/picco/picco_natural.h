@@ -86,11 +86,35 @@ static inline int picco_natural_cmp(const char *a, const char *b)
     const char *oa = a, *ob = b;
     int zero_tie = 0;
     int prev_digit = 0;   /* both sides just finished a digit run */
+    int frac = 0;         /* next digit run is a decimal fraction */
     while (*a && *b) {
         int wa = 0, wb = 0;
         int da = picco_nat_digit(a, &wa);
         int db = picco_nat_digit(b, &wb);
-        if (da >= 0 && db >= 0) {
+        if (da >= 0 && db >= 0 && frac) {
+            /* Fraction digits compare place by place, missing
+             * digits as zero: integer compare put 10.5 before
+             * 10.25 and 10.05 after 10.5. */
+            size_t la = 0, lb = 0;
+            int w = 1;
+            const char *pa = a, *pb = b;
+            while (picco_nat_digit(pa, &w) >= 0) { la++; pa += w; }
+            while (picco_nat_digit(pb, &w) >= 0) { lb++; pb += w; }
+            size_t n = la > lb ? la : lb;
+            pa = a; pb = b;
+            for (size_t i = 0; i < n; i++) {
+                int va = 0, vb = 0;
+                if (i < la) { va = picco_nat_digit(pa, &w); pa += w; }
+                if (i < lb) { vb = picco_nat_digit(pb, &w); pb += w; }
+                if (va != vb) return va < vb ? -1 : 1;
+            }
+            if (!zero_tie && la != lb)
+                zero_tie = la < lb ? -1 : 1;
+            a += (size_t)(pa - a);
+            b += (size_t)(pb - b);
+            frac = 0;
+            prev_digit = 1;
+        } else if (da >= 0 && db >= 0) {
             size_t za = 0, zb = 0;   /* leading-zero counts */
             while (da == 0) { za++; a += wa; da = picco_nat_digit(a, &wa); }
             while (db == 0) { zb++; b += wb; db = picco_nat_digit(b, &wb); }
@@ -122,6 +146,9 @@ static inline int picco_natural_cmp(const char *a, const char *b)
                 int na = picco_nat_digit(a + wa, &w) >= 0;
                 int nb = picco_nat_digit(b + wb, &w) >= 0;
                 if (na != nb) return na ? 1 : -1;
+                frac = na && nb;
+            } else {
+                frac = 0;
             }
             ca = tolower(ca);
             cb = tolower(cb);
