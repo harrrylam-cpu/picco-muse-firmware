@@ -120,6 +120,7 @@ static inline picco_bak_t picco_bak_decide(bool main_ok, long main_size,
                                            bool bak_ok, long bak_size,
                                            bool bak_absent)
 {
+    if (bak_ok && bak_size == 0) bak_absent = true;   /* holds nothing */
     if (main_ok && main_size > 0) return PICCO_BAK_PRESENT;
     if (bak_ok && bak_size > 0 &&
         (main_absent || (main_ok && main_size == 0)))
@@ -153,6 +154,113 @@ static inline bool picco_bak_restore(const char *path)
         return rename(bak, path) == 0;
     }
     return v != PICCO_BAK_BLOCK;
+}
+
+/* ENOENT-vs-unknown probe (census bundle A): a transient SD error
+ * must never read as "absent/empty", or the next rewrite replaces
+ * Harry's data with defaults and the swap deletes the .bak holding
+ * the only copy (fontmap, app .st state, builtin JSON reinstall
+ * all did this). Only ENOENT proves absence; a non-regular file
+ * (directory in the way) is unknown, never overwritten/removed. */
+typedef enum {
+    PICCO_PROBE_ABSENT = 0,   /* proven ENOENT: fresh store */
+    PICCO_PROBE_PRESENT,      /* regular file, size known */
+    PICCO_PROBE_UNKNOWN,      /* unprobed: caller must not rewrite */
+} picco_probe_t;
+
+static inline picco_probe_t picco_probe_classify(bool stat_ok, bool is_reg,
+                                                 int err)
+{
+    if (stat_ok) return is_reg ? PICCO_PROBE_PRESENT : PICCO_PROBE_UNKNOWN;
+    return err == ENOENT ? PICCO_PROBE_ABSENT : PICCO_PROBE_UNKNOWN;
+}
+
+static inline picco_probe_t picco_file_probe(const char *path, long *size_out)
+{
+    struct stat st;
+    errno = 0;
+    bool ok = path && stat(path, &st) == 0;
+    int err = errno;
+    if (size_out) *size_out = ok ? (long)st.st_size : 0;
+    return picco_probe_classify(ok, ok && S_ISREG(st.st_mode), err);
+}
+
+/* Rewrite-whole-file gate (fontmap): proven absent is a fresh
+ * store; present may rewrite only after a complete read (no
+ * fopen failure, no ferror/short scan); unknown never rewrites. */
+static inline bool picco_rewrite_may_proceed(picco_probe_t probe,
+                                            bool read_complete)
+{
+    return probe == PICCO_PROBE_ABSENT ||
+           (probe == PICCO_PROBE_PRESENT && read_complete);
+}
+
+/* App .st state load outcome per copy (canonical/.bak). BAD =
+ * exists nonempty but unreadable, short, or torn. When nothing
+ * loaded and a BAD copy exists, saving defaults over it destroys
+ * the only (maybe recoverable) state: latch no-save for the
+ * session. Absent/empty is fresh and may save. */
+typedef enum {
+    PICCO_APPSTATE_ABSENT = 0,
+    PICCO_APPSTATE_EMPTY,
+    PICCO_APPSTATE_LOADED,
+    PICCO_APPSTATE_BAD,
+} picco_appstate_load_t;
+
+static inline bool picco_appstate_no_save(picco_appstate_load_t main_copy,
+                                       picco_appstate_load_t bak_copy)
+{
+    if (main_copy == PICCO_APPSTATE_LOADED || bak_copy == PICCO_APPSTATE_LOADED)
+        return false;
+    return main_copy == PICCO_APPSTATE_BAD || bak_copy == PICCO_APPSTATE_BAD;
+}
+
+/* First significant byte of a would-be JSON file: skips leading
+ * whitespace and a UTF-8 BOM (a user-edited builtin pretty-printed
+ * by an editor still starts with { after them). Returns the byte,
+ * -1 on proven EOF (whitespace-only), -2 on a read error
+ * (unknown: never grounds to overwrite). A stray 0xEF that is not
+ * a BOM is proven non-JSON and returned as-is. */
+static inline int picco_json_first_byte(FILE *f)
+{
+    for (;;) {
+        int c = fgetc(f);
+        if (c == EOF) return ferror(f) ? -2 : -1;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (c == 0xEF) {
+            int c2 = fgetc(f);
+            if (c2 == EOF && ferror(f)) return -2;
+            if (c2 != 0xBB) return 0xEF;
+            int c3 = fgetc(f);
+            if (c3 == EOF && ferror(f)) return -2;
+            if (c3 != 0xBF) return 0xEF;
+            continue;   /* BOM skipped */
+        }
+        return c;
+    }
+}
+
+/* Builtin JSON reinstall verdict: replace only proven absent,
+ * 0-byte, or non-JSON (first significant byte known and not {,
+ * whitespace-only included). Unknown probe/read skips the file
+ * and the caller must not bump apps_v, so it retries next boot
+ * instead of overwriting a user-edited builtin on an SD hiccup. */
+typedef enum {
+    PICCO_BUILTIN_KEEP = 0,
+    PICCO_BUILTIN_REPLACE,
+    PICCO_BUILTIN_SKIP,   /* unknown: leave it, retry next boot */
+} picco_builtin_t;
+
+static inline picco_builtin_t picco_builtin_decide(picco_probe_t probe,
+                                                   long size,
+                                                   int first_byte)
+{
+    if (probe == PICCO_PROBE_ABSENT) return PICCO_BUILTIN_REPLACE;
+    if (probe == PICCO_PROBE_UNKNOWN) return PICCO_BUILTIN_SKIP;
+    if (size == 0) return PICCO_BUILTIN_REPLACE;
+    if (first_byte == '{') return PICCO_BUILTIN_KEEP;
+    if (first_byte == -2) return PICCO_BUILTIN_SKIP;
+    return PICCO_BUILTIN_REPLACE;
 }
 
 /* The UI copies the store status while the fetch task writes it:

@@ -331,6 +331,95 @@ int main(void)
         remove(tmp); remove(path); remove(bak);
     }
 
+    /* Census bundle A: ENOENT-vs-unknown probes. A transient SD
+     * error must never read as "file absent/empty", or the next
+     * rewrite (fontmap A-/A+, app-state save, builtin reinstall)
+     * replaces Harry's data with defaults and the swap deletes
+     * the .bak that held the only copy. */
+    {
+        /* Probe classification: only ENOENT proves absence. */
+        CHECK(picco_probe_classify(true, true, 0) == PICCO_PROBE_PRESENT);
+        CHECK(picco_probe_classify(true, false, 0) == PICCO_PROBE_UNKNOWN);
+        CHECK(picco_probe_classify(false, false, ENOENT) == PICCO_PROBE_ABSENT);
+        CHECK(picco_probe_classify(false, false, EIO) == PICCO_PROBE_UNKNOWN);
+        CHECK(picco_probe_classify(false, false, EACCES) == PICCO_PROBE_UNKNOWN);
+        long sz = -1;
+        remove("/tmp/picco_probe_absent.txt");
+        CHECK(picco_file_probe("/tmp/picco_probe_absent.txt", &sz) ==
+              PICCO_PROBE_ABSENT);
+        FILE *f = fopen("/tmp/picco_probe_absent.txt", "wb");
+        fputs("abc", f); fclose(f);
+        CHECK(picco_file_probe("/tmp/picco_probe_absent.txt", &sz) ==
+              PICCO_PROBE_PRESENT && sz == 3);
+        CHECK(picco_file_probe("/tmp", &sz) == PICCO_PROBE_UNKNOWN);
+        remove("/tmp/picco_probe_absent.txt");
+
+        /* Fontmap rewrite gate: absent is a fresh store; present
+         * needs a complete read; unknown never rewrites. */
+        CHECK(picco_rewrite_may_proceed(PICCO_PROBE_ABSENT, false));
+        CHECK(picco_rewrite_may_proceed(PICCO_PROBE_PRESENT, true));
+        CHECK(!picco_rewrite_may_proceed(PICCO_PROBE_PRESENT, false));
+        CHECK(!picco_rewrite_may_proceed(PICCO_PROBE_UNKNOWN, true));
+        CHECK(!picco_rewrite_may_proceed(PICCO_PROBE_UNKNOWN, false));
+
+        /* An empty .bak holds nothing: it must not block a fresh
+         * store forever (canonical missing/empty + empty .bak). */
+        CHECK(picco_bak_decide(false, 0, true, true, 0, false) ==
+              PICCO_BAK_ABSENT_OK);
+        CHECK(picco_bak_decide(true, 0, false, true, 0, false) ==
+              PICCO_BAK_PRESENT);
+        CHECK(picco_bak_decide(false, 0, false, true, 0, false) ==
+              PICCO_BAK_BLOCK);
+
+        /* App-state no-save latch: any existing-but-unreadable/
+         * torn copy with nothing loaded latches saving off;
+         * absent/empty is a fresh state and may save. */
+        CHECK(!picco_appstate_no_save(PICCO_APPSTATE_ABSENT, PICCO_APPSTATE_ABSENT));
+        CHECK(!picco_appstate_no_save(PICCO_APPSTATE_EMPTY, PICCO_APPSTATE_ABSENT));
+        CHECK(!picco_appstate_no_save(PICCO_APPSTATE_LOADED, PICCO_APPSTATE_BAD));
+        CHECK(!picco_appstate_no_save(PICCO_APPSTATE_BAD, PICCO_APPSTATE_LOADED));
+        CHECK(picco_appstate_no_save(PICCO_APPSTATE_BAD, PICCO_APPSTATE_BAD));
+        CHECK(picco_appstate_no_save(PICCO_APPSTATE_BAD, PICCO_APPSTATE_ABSENT));
+        CHECK(picco_appstate_no_save(PICCO_APPSTATE_ABSENT, PICCO_APPSTATE_BAD));
+
+        /* Builtin reinstall: only proven absent / 0-byte /
+         * non-JSON replaces; unknown skips (no apps_v bump);
+         * leading whitespace/BOM before { is user JSON, kept. */
+        CHECK(picco_builtin_decide(PICCO_PROBE_ABSENT, 0, -2) ==
+              PICCO_BUILTIN_REPLACE);
+        CHECK(picco_builtin_decide(PICCO_PROBE_UNKNOWN, 0, -2) ==
+              PICCO_BUILTIN_SKIP);
+        CHECK(picco_builtin_decide(PICCO_PROBE_PRESENT, 0, -1) ==
+              PICCO_BUILTIN_REPLACE);
+        CHECK(picco_builtin_decide(PICCO_PROBE_PRESENT, 9, '{') ==
+              PICCO_BUILTIN_KEEP);
+        CHECK(picco_builtin_decide(PICCO_PROBE_PRESENT, 9, -2) ==
+              PICCO_BUILTIN_SKIP);
+        CHECK(picco_builtin_decide(PICCO_PROBE_PRESENT, 9, -1) ==
+              PICCO_BUILTIN_REPLACE);
+        CHECK(picco_builtin_decide(PICCO_PROBE_PRESENT, 9, 'x') ==
+              PICCO_BUILTIN_REPLACE);
+
+        /* First-significant-byte scan over real files. */
+        const char *jp = "/tmp/picco_builtin_probe.json";
+        struct { const char *body; int want; } cases[] = {
+            {"{\"type\":\"timer\"}", '{'},
+            {"  \n\t {\"type\":\"timer\"}", '{'},
+            {"\xEF\xBB\xBF {\"type\":\"timer\"}", '{'},
+            {"   \n\t ", -1},
+            {"", -1},
+            {"torn not json", 't'},
+            {"\xEF\xBB", 0xEF},
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            f = fopen(jp, "wb"); fputs(cases[i].body, f); fclose(f);
+            f = fopen(jp, "rb");
+            CHECK(f != NULL && picco_json_first_byte(f) == cases[i].want);
+            if (f) fclose(f);
+        }
+        remove(jp);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all store-text tests passed\n");
     return failures ? 1 : 0;

@@ -3084,6 +3084,7 @@ static cJSON *s_app;                        /* the running app's JSON */
 static char s_app_state_path[112];
 static int s_app_idx = 0;                   /* card / item / quote / preset */
 static bool s_app_flag = false;             /* card flipped, timer running */
+static bool s_app_state_no_save;   /* .st/.bak unreadable/torn: RAM defaults must not overwrite them */
 static uint64_t s_app_checks = 0;           /* checklist marks, 64 items */
 static int64_t s_timer_end_us = 0;
 static int64_t s_clk_preserved_timer_end;   /* deadline kept across invalid-epoch boot */
@@ -5789,6 +5790,10 @@ static bool fontmap_read_line(FILE *f, char *line, size_t cap, bool *overlong)
 static void fontmap_apply(const char *path)
 {
     if (!path || !path[0]) return;
+    /* A crash mid-swap can park every book's font memory in .bak
+     * with no canonical; it was never read, so memory silently
+     * reset and the next save deleted it. Promote it first. */
+    picco_bak_restore("/sdcard/.picco_state/fontmap.txt");
     FILE *f = fopen("/sdcard/.picco_state/fontmap.txt", "r");
     if (!f) return;
     char line[256];
@@ -5812,17 +5817,31 @@ static void fontmap_save(const char *path)
      * and its tail could parse as another book's entry. */
     if (!path || !path[0] || strlen(path) > 240) return;
     mkdir("/sdcard/.picco_state", 0777);
+    /* Restore a .bak-only fontmap before rewriting, and probe
+     * ENOENT-vs-unknown: an fopen failure or short/ferror scan
+     * used to read as "empty", so one A-/A+ tap rewrote the file
+     * with only this book and the swap deleted the .bak holding
+     * every other book's font memory. Unknown/short = no save. */
+    if (!picco_bak_restore("/sdcard/.picco_state/fontmap.txt")) return;
+    long fontmap_size = 0;
+    picco_probe_t probe = picco_file_probe(
+        "/sdcard/.picco_state/fontmap.txt", &fontmap_size);
+    if (probe == PICCO_PROBE_UNKNOWN) return;
     /* rewrite without this path, then append (bounded: 128 lines,
      * newest kept — the old code kept the first 127 and dropped the
      * rest, and kept malformed/duplicate lines forever) */
     char (*keep)[256] = (char (*)[256])heap_caps_malloc(128 * 256, MALLOC_CAP_SPIRAM);
     if (!keep) return;
     int n = 0;
-    FILE *f = fopen("/sdcard/.picco_state/fontmap.txt", "r");
+    bool read_complete = probe == PICCO_PROBE_ABSENT;
+    FILE *f = probe == PICCO_PROBE_PRESENT
+                  ? fopen("/sdcard/.picco_state/fontmap.txt", "r")
+                  : nullptr;
     if (f) {
         char line[256];
         bool overlong;
-        for (int scanned = 0; scanned < 8192 &&
+        int scanned = 0;
+        for (; scanned < 8192 &&
              fontmap_read_line(f, line, sizeof(line), &overlong); scanned++) {
             int sz, fo;
             const char *lp;
@@ -5844,7 +5863,22 @@ static void fontmap_save(const char *path)
             }
             if (snprintf(keep[n], 256, "%d %d %s", sz, fo, lp) < 256) n++;
         }
+        /* Complete only on clean EOF: an ferror/short scan, or a
+         * scan-cap exit with lines still unread, means keep[] is
+         * a partial map and rewriting would drop the rest. */
+        read_complete = !ferror(f);
+        if (read_complete && scanned == 8192) {
+            char extra[256];
+            bool overlong;
+            if (fontmap_read_line(f, extra, sizeof(extra), &overlong) ||
+                ferror(f))
+                read_complete = false;
+        }
         fclose(f);
+    }
+    if (!picco_rewrite_may_proceed(probe, read_complete)) {
+        free(keep);
+        return;   /* unknown/short: keep every book's memory */
     }
     /* tmp + .bak swap: truncating in place lost every book's font
      * memory if power died mid-rewrite. */
@@ -11625,6 +11659,7 @@ static int app_array_size(const char *key)
 static bool save_app_state(void)
 {
     if (!s_app_state_path[0]) return true;   /* known no-state app */
+    if (s_app_state_no_save) return false;   /* defaults over unread state */
     /* tmp + .bak swap: truncating in place lost the only copy of the
      * checklist/index on a power cut mid-write (FAT rename doesn't
      * overwrite, so the old file moves aside first, restored on fail). */
@@ -11842,27 +11877,60 @@ static bool open_app_inner(int i, bool forgive_q)
      * (Daily/Cards/Weather) silently cancelled a Timer Harry set
      * in the Timer hub. A JSON timer app shows the running timer. */
     s_timer_left_drawn = -1;
+    /* Probe ENOENT-vs-unknown per copy: when both .st and .bak
+     * existed but were unreadable/torn, defaults loaded and the
+     * next save overwrote both. Latch no-save unless a copy
+     * actually loaded (absent/empty is fresh and may save). */
+    s_app_state_no_save = false;
+    picco_appstate_load_t state_outcome[2] = {PICCO_APPSTATE_ABSENT,
+                                           PICCO_APPSTATE_ABSENT};
     for (int attempt = 0; attempt < 2; attempt++) {
         char spath[120];
         if (!s_app_state_path[0]) break;
         if (snprintf(spath, sizeof(spath), "%s%s", s_app_state_path,
-                     attempt ? ".bak" : "") >= (int)sizeof(spath))
-            break;
+                     attempt ? ".bak" : "") >= (int)sizeof(spath)) {
+            state_outcome[attempt] = PICCO_APPSTATE_BAD;
+            continue;
+        }
+        long ssize = 0;
+        picco_probe_t sprobe = picco_file_probe(spath, &ssize);
+        if (sprobe == PICCO_PROBE_ABSENT) continue;
+        if (sprobe == PICCO_PROBE_UNKNOWN) {
+            state_outcome[attempt] = PICCO_APPSTATE_BAD;
+            continue;
+        }
+        if (ssize == 0) {
+            state_outcome[attempt] = PICCO_APPSTATE_EMPTY;
+            continue;
+        }
         FILE *f = fopen(spath, "rb");
-        if (!f) continue;
+        if (!f) {
+            state_outcome[attempt] = PICCO_APPSTATE_BAD;
+            continue;
+        }
         char line[64] = "";
         bool got = fgets(line, sizeof(line), f) != nullptr;
+        bool read_err = ferror(f) != 0;
         fclose(f);
-        if (!got) continue;
+        if (!got || read_err) {
+            state_outcome[attempt] = PICCO_APPSTATE_BAD;
+            continue;
+        }
         uint64_t c = 0;
         int idx = 0;
         /* Strict: a torn state falls through to the .bak instead
          * of inventing marks. Old 32-bit-mark files parse the same. */
-        if (!picco_app_state_parse(line, &c, &idx)) continue;
+        if (!picco_app_state_parse(line, &c, &idx)) {
+            state_outcome[attempt] = PICCO_APPSTATE_BAD;
+            continue;
+        }
         s_app_checks = c;
         s_app_idx = idx;
+        state_outcome[attempt] = PICCO_APPSTATE_LOADED;
         break;
     }
+    s_app_state_no_save = picco_appstate_no_save(state_outcome[0],
+                                              state_outcome[1]);
     if (strcmp(app_type(), "quotes") == 0) {
         int n = app_array_size("lines");
         time_t now = time(nullptr);
@@ -12213,28 +12281,44 @@ static void ensure_builtin_apps(void)
         mkdir(PICCO_APPS_DIR, 0775);
         bool all = true;
         for (const BuiltinApp &a : BUILTIN_APPS) {
-            char path[96], tmp[104];
-            snprintf(path, sizeof(path), PICCO_APPS_DIR "/%s", a.file);
-            struct stat st;
-            if (stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
-                st.st_size > 0) {
-                /* Installed - unless it is torn (not JSON at all), in
-                 * which case it would list as a damaged tile forever.
-                 * A user-edited builtin still starts with { (or BOM)
-                 * and is left alone. */
-                FILE *chk = fopen(path, "rb");
-                int c0 = chk ? fgetc(chk) : EOF;
-                if (chk) fclose(chk);
-                if (c0 == '{' || c0 == 0xEF) continue;
+            char path[96], tmp[104], bak[104];
+            if (snprintf(path, sizeof(path), PICCO_APPS_DIR "/%s",
+                         a.file) >= (int)sizeof(path) ||
+                snprintf(tmp, sizeof(tmp), "%s.tmp", path) >=
+                    (int)sizeof(tmp) ||
+                snprintf(bak, sizeof(bak), "%s.bak", path) >=
+                    (int)sizeof(bak)) {
+                all = false;
+                continue;
             }
-            /* tmp+rename, checked: a partial builtin used to count as
-             * installed forever, and the version bumped even when the
-             * card write failed outright. */
-            snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+            /* Only proven absent / 0-byte / non-JSON replaces: a
+             * stat/fopen hiccup, or leading whitespace before a
+             * user-edited builtin's {, used to overwrite it, via
+             * an unchecked remove() before the rename. Unknown
+             * skips and holds apps_v back so next boot retries.
+             * Restore a .bak-only copy (crash mid-swap) first. */
+            if (!picco_bak_restore(path)) { all = false; continue; }
+            long bsize = 0;
+            picco_probe_t bprobe = picco_file_probe(path, &bsize);
+            int first = -2;   /* unknown until actually read */
+            if (bprobe == PICCO_PROBE_PRESENT && bsize > 0) {
+                FILE *chk = fopen(path, "rb");
+                if (chk) {
+                    first = picco_json_first_byte(chk);
+                    fclose(chk);
+                }
+            }
+            picco_builtin_t verdict =
+                picco_builtin_decide(bprobe, bsize, first);
+            if (verdict == PICCO_BUILTIN_KEEP) continue;
+            if (verdict == PICCO_BUILTIN_SKIP) { all = false; continue; }
+            /* tmp + shared .bak swap, checked: a partial builtin
+             * used to count as installed forever, and the version
+             * bumped even when the card write failed outright. */
             FILE *f = fopen(tmp, "wb");
             bool ok = f && fputs(a.json, f) >= 0;
             if (f && fclose(f) != 0) ok = false;
-            if (ok) { remove(path); ok = rename(tmp, path) == 0; }
+            if (ok) ok = picco_store_swap_in(tmp, path, bak);
             if (!ok) { remove(tmp); all = false; }
         }
         if (all && nvs_set_u8(h, "apps_v", BUILTIN_APPS_VERSION) == ESP_OK &&
