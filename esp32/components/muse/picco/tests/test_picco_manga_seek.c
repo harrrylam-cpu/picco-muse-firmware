@@ -226,6 +226,14 @@ int main(void)
     assert(!picco_manga_prefetch_chain(5, -1, true, false, true));
     /* Backed out of the reader: no chain (cross-task thumb free). */
     assert(!picco_manga_prefetch_chain(5, 6, true, false, false));
+    /* Page-table growth: a pressured first open (128 slots) must
+     * not cap every later chapter until reboot; each folder open
+     * retries toward the full cap, doubling. */
+    assert(picco_manga_cap_grow_target(128, 1024) == 256);
+    assert(picco_manga_cap_grow_target(512, 1024) == 1024);
+    assert(picco_manga_cap_grow_target(1024, 1024) == 1024);
+    assert(picco_manga_cap_grow_target(0, 1024) == 1024);
+    assert(picco_manga_cap_grow_target(700, 1024) == 1024);
     puts("manga_seek ok");
     return 0;
 }

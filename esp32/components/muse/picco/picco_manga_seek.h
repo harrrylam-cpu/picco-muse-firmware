@@ -39,6 +39,20 @@ static inline int picco_manga_resume_page(int saved, int count,
     return count - 1;
 }
 
+/* Page-table capacity to try on a folder open: full cap from
+ * nothing, else double toward it. A pressured first open that
+ * landed 128 slots used to cap every later chapter at 128 pages
+ * until reboot; retrying growth each open recovers as pressure
+ * eases, keeping the old table when allocation fails. */
+static inline int picco_manga_cap_grow_target(int current, int max_cap)
+{
+    if (max_cap <= 0) return 0;
+    if (current <= 0) return max_cap;
+    if (current >= max_cap) return max_cap;
+    int doubled = current * 2;
+    return doubled < max_cap ? doubled : max_cap;
+}
+
 /* May this page persist? While preserving a saved place past the
  * present count, sitting on the clamped page must not overwrite
  * it -- but once Harry has moved away and saved another page,

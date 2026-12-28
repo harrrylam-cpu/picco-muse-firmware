@@ -1810,6 +1810,23 @@ static esp_err_t manga_open_dir_locked(const char *dir_path)
                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (s_manga_pages) s_manga_cap = cap;
         }
+    } else if (s_manga_cap < PICCO_MANGA_MAX_PAGES) {
+        /* Retry growth on every folder open (under manga_lock via
+         * the locked caller): a pressured first open at 128 slots
+         * capped every later chapter until reboot. Keep the old
+         * table when the bigger allocation fails. Retained peak
+         * already budgets the full 1024-slot table. */
+        int target = picco_manga_cap_grow_target(s_manga_cap,
+                                                 PICCO_MANGA_MAX_PAGES);
+        picco_item_t *bigger = (picco_item_t *)heap_caps_malloc(
+            sizeof(picco_item_t) * (size_t)target,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (bigger) {
+            free(s_manga_pages);
+            s_manga_pages = bigger;
+            s_manga_cap = target;
+            ESP_LOGI(TAG, "manga page table grew to %d slots", target);
+        }
     }
     if (!s_manga_pages) {
         s_manga_count = 0;
