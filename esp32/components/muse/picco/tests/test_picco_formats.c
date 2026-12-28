@@ -351,6 +351,14 @@ int main(void)
     assert(!picco_cbz_page_renderable("001.jpg", 0, 0, 100, 200));   /* stored size mismatch */
     assert(!picco_cbz_page_renderable("001.jpg", 8, 0, 0, 0));       /* empty */
     assert(!picco_cbz_page_renderable(NULL, 8, 0, 100, 200));
+    /* Extract feasibility: comp+out held at once; >2 MiB total can
+     * never fit PSRAM heap, so renderable must say unseen, not OOM. */
+    assert(picco_zip_extract_feasible(0, 2u*1024u*1024u, 2u*1024u*1024u));
+    assert(!picco_zip_extract_feasible(0, 2u*1024u*1024u+1u, 2u*1024u*1024u+1u));
+    assert(picco_zip_extract_feasible(8, 1024u*1024u, 1024u*1024u));
+    assert(!picco_zip_extract_feasible(8, 1500000u, 1500000u));
+    assert(!picco_cbz_page_renderable("001.jpg", 8, 0, 1500000u, 1500000u));
+    assert(picco_cbz_page_renderable("001.jpg", 0, 0, 1500000u, 1500000u));
 
     /* Folder page renderable: same unseen-page guard for loose files.
      * An interrupted sync leaves 0-byte pages; the decoder also refuses

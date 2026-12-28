@@ -834,6 +834,20 @@ static inline int picco_cbz_cap_count(int count, bool *truncated)
     return count > PICCO_CBZ_MAX_PAGES ? PICCO_CBZ_MAX_PAGES : count;
 }
 
+
+/* Whole-entry extract holds comp (+ out when deflating) at once in
+ * PSRAM heap (~2.7 MB total, retained caches included): an entry
+ * whose simultaneous buffers pass this can never extract, however
+ * often the caller evicts and retries. Deterministic, not OOM. */
+#define PICCO_ZIP_EXTRACT_FEASIBLE_BYTES (2u * 1024u * 1024u)
+static inline bool picco_zip_extract_feasible(uint16_t method,
+                                              uint32_t csize,
+                                              uint32_t usize)
+{
+    uint64_t total = (uint64_t)csize + (method == 8 ? usize : 0);
+    return total <= PICCO_ZIP_EXTRACT_FEASIBLE_BYTES;
+}
+
 /* A kept CBZ page can actually show: JPEG/PNG/GIF/BMP (GIF via the
  * Comics LZW decoder, capped at 4 MiB whole-entry; BMP decoded from
  * the extracted entry like a folder BMP, 54-byte header minimum;
@@ -860,6 +874,7 @@ static inline bool picco_cbz_page_renderable(const char *name, uint16_t method,
     if (flags & 0x1) return false;   /* encrypted */
     if (usize == 0 || csize == 0) return false;
     if (usize > 8u * 1024u * 1024u || csize > 8u * 1024u * 1024u) return false;
+    if (!picco_zip_extract_feasible(method, csize, usize)) return false;
     if (gif && usize > 4u * 1024u * 1024u) return false;   /* whole-entry GIF cap */
     if (method == 0 && csize != usize) return false;
     return true;

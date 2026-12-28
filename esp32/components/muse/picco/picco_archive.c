@@ -273,6 +273,10 @@ uint8_t *picco_zip_extract_oom(const picco_zip_t *z, int idx, size_t *out_len, b
     if (!z || !z->f || idx < 0 || idx >= z->count) return NULL;
     const picco_zip_entry_t *e = &z->ents[idx];
     if (e->usize > PICCO_ZIP_MAX_ENTRY_BYTES || e->csize > PICCO_ZIP_MAX_ENTRY_BYTES) return NULL;
+    /* Oversize-for-heap is deterministic, not OOM: oom stays false so
+     * callers placeholder once instead of evicting caches and
+     * retrying a buffer that can never fit. */
+    if (!picco_zip_extract_feasible(e->method, e->csize, e->usize)) return NULL;
     if (e->flags & 0x1) return NULL;   /* encrypted: bytes are not the file */
     if (e->method != 0 && e->method != 8) return NULL;
     if (e->method == 0 && e->csize != e->usize) return NULL;   /* stored: sizes must agree */
