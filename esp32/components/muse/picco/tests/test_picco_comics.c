@@ -1171,6 +1171,54 @@ int main(void)
         CHECK(picco_comics_stem_index(order, 4, "") == -1);
     }
 
+    /* Manifest read verdict (census C): only proven-absent or a
+     * complete read is known. A failed/partial/torn/over-cap read
+     * used to collapse to 0/fewer stems, so the merge rewrote the
+     * manifest fresh-only and the swap deleted the .bak holding
+     * the archive; prune with ns=0 then ranked by filename and
+     * deleted manifest-protected strips. Unknown must block both
+     * the merge-write and the feed prune. */
+    {
+        /* bak settled, proven absent: fresh manifest, known. */
+        CHECK(picco_comics_manifest_read_known(true, true, false,
+                                               false, false, false));
+        /* bak settled, present, opened, complete to EOF: known. */
+        CHECK(picco_comics_manifest_read_known(true, false, true,
+                                               false, false, false));
+        /* .bak restore blocked (unprobed): unknown. */
+        CHECK(!picco_comics_manifest_read_known(false, true, false,
+                                                false, false, false));
+        CHECK(!picco_comics_manifest_read_known(false, false, true,
+                                                false, false, false));
+        /* Present but fopen failed: unknown, not empty. */
+        CHECK(!picco_comics_manifest_read_known(true, false, false,
+                                                false, false, false));
+        /* Partial read (ferror mid-file): unknown. */
+        CHECK(!picco_comics_manifest_read_known(true, false, true,
+                                                true, false, false));
+        /* Torn tail (no trailing newline / over-long line). */
+        CHECK(!picco_comics_manifest_read_known(true, false, true,
+                                                false, true, false));
+        /* More valid stems than the buffer held: unknown. */
+        CHECK(!picco_comics_manifest_read_known(true, false, true,
+                                                false, false, true));
+        /* Merge-write only on a known read with buffers in hand. */
+        CHECK(picco_comics_manifest_merge_may(true, true));
+        CHECK(!picco_comics_manifest_merge_may(false, true));
+        CHECK(!picco_comics_manifest_merge_may(true, false));
+        /* Feed prune: unknown read or OOM stems never prunes. */
+        CHECK(picco_comics_feed_prune_may(true, true, true, 40));
+        CHECK(picco_comics_feed_prune_may(true, true, true, 0));
+        CHECK(!picco_comics_feed_prune_may(false, true, true, 0));
+        CHECK(!picco_comics_feed_prune_may(false, true, true, 40));
+        CHECK(!picco_comics_feed_prune_may(true, false, true, 0));
+        /* Scratch OOM with a nonempty manifest: filename rank
+         * would delete protected strips, so no prune. With a
+         * known-empty manifest filename rank is the order. */
+        CHECK(!picco_comics_feed_prune_may(true, true, false, 40));
+        CHECK(picco_comics_feed_prune_may(true, true, false, 0));
+    }
+
     /* Offline pick keeps manifest positions: a bad/undownloaded
      * newest stem must not compact the cached indices, or Older
      * from the second strip dead-ends before the oldest saved. */

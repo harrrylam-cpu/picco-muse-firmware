@@ -1571,6 +1571,27 @@ int picco_comics_manifest_merge(char (*out)[32], int cap,
     return n;
 }
 
+bool picco_comics_manifest_read_known(bool bak_ok, bool absent,
+                                      bool opened, bool read_err,
+                                      bool torn_tail, bool over_cap)
+{
+    if (!bak_ok) return false;   /* .bak unprobed: archive may sit there */
+    if (absent) return true;     /* proven ENOENT: fresh manifest */
+    return opened && !read_err && !torn_tail && !over_cap;
+}
+
+bool picco_comics_manifest_merge_may(bool read_known, bool alloc_ok)
+{
+    return read_known && alloc_ok;
+}
+
+bool picco_comics_feed_prune_may(bool read_known, bool stems_ok,
+                                 bool scratch_ok, int ns)
+{
+    if (!read_known || !stems_ok) return false;
+    return scratch_ok || ns == 0;
+}
+
 int picco_comics_stem_index(char (*stems)[32], int n, const char *stem)
 {
     if (!stems || !stem || !stem[0]) return -1;
@@ -2995,6 +3016,12 @@ static void comic_dir_prune(const char *dir, char (*names)[SMBC_NAME_MAX],
                 img_stems[j][0] = '\0';   /* foreign name: unlisted */
             }
         }
+    } else if (stems &&
+               !picco_comics_feed_prune_may(true, true, false, ns)) {
+        /* Scratch OOM with a manifest in hand: filename rank
+         * deletes manifest-protected strips. Skip this prune;
+         * the next download retries with memory back. */
+        return;
     }
     for (int i = 0; i < n; i++) {
         bool victim;
@@ -3195,17 +3222,45 @@ static void feed_dir(int feed, char *out, size_t cap)
 /* Manifest: stem-per-line in display order (feed order, then
  * archive). Online and offline share this ordering; filename
  * sort alone put undated strips first offline and shifted every
- * index after a missing strip. */
-static int feed_manifest_read(const char *dir, char (*stems)[32], int cap)
+ * index after a missing strip.
+ * Census C: bak-restore first (a merge-swap crash parks the
+ * archive in manifest.txt.bak, which was never read back), and
+ * report known only for proven-absent or a complete read. The
+ * old read collapsed fopen failure to 0 and a partial read to
+ * fewer stems, so the merge rewrote fresh-only and the swap
+ * deleted the archive .bak; prune then ranked by filename.
+ * Stems from a partial read still return for display ordering;
+ * *known_out gates the merge-write and the feed prune. */
+static int feed_manifest_read(const char *dir, char (*stems)[32], int cap,
+                              bool *known_out)
 {
+    if (known_out) *known_out = false;
     char path[96];
-    snprintf(path, sizeof(path), "%s/manifest.txt", dir);
+    if (snprintf(path, sizeof(path), "%s/manifest.txt", dir) >=
+            (int)sizeof(path))
+        return 0;
+    bool bak_ok = picco_bak_restore(path);
+    if (!bak_ok) return 0;   /* unprobed: archive may sit in .bak */
+    long size = 0;
+    picco_probe_t probe = picco_file_probe(path, &size);
+    if (probe == PICCO_PROBE_ABSENT) {
+        if (known_out)
+            *known_out = picco_comics_manifest_read_known(
+                bak_ok, true, false, false, false, false);
+        return 0;
+    }
+    if (probe != PICCO_PROBE_PRESENT) return 0;
     FILE *fp = fopen(path, "rb");
-    if (!fp) return 0;
+    if (!fp) return 0;   /* present but unreadable: unknown, not empty */
     char line[64];
-    int n = 0;
-    while (n < cap && fgets(line, sizeof(line), fp)) {
+    int n = 0, valid = 0;
+    bool torn = false;
+    while (fgets(line, sizeof(line), fp)) {
         size_t ln = strlen(line);
+        /* Every stem we write ends in \n: a chunk without one is
+         * a torn tail or an over-long foreign line, either way
+         * the tail past it cannot be trusted complete. */
+        if (ln == 0 || line[ln - 1] != '\n') torn = true;
         while (ln && (line[ln-1] == '\n' || line[ln-1] == '\r')) line[--ln] = '\0';
         if (ln != 17 || line[8] != '-') continue;   /* torn/foreign line */
         bool ok = true;
@@ -3215,23 +3270,42 @@ static int feed_manifest_read(const char *dir, char (*stems)[32], int cap)
             if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) ok = false;
         }
         if (!ok) continue;
-        memcpy(stems[n], line, 18);
-        n++;
+        valid++;
+        if (n < cap) {
+            memcpy(stems[n], line, 18);
+            n++;
+        }
     }
+    bool read_err = ferror(fp) != 0;
     fclose(fp);
+    if (known_out)
+        *known_out = picco_comics_manifest_read_known(
+            bak_ok, false, true, read_err, torn, valid > cap);
     return n;
 }
 
-static void feed_manifest_write(const char *dir, char (*stems)[32], int n)
+static bool feed_manifest_write(const char *dir, char (*stems)[32], int n)
 {
     char path[96], part[104];
-    snprintf(path, sizeof(path), "%s/manifest.txt", dir);
-    snprintf(part, sizeof(part), "%s.part", path);
+    if (snprintf(path, sizeof(path), "%s/manifest.txt", dir) >=
+            (int)sizeof(path) ||
+        snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part))
+        return false;
     FILE *fp = fopen(part, "wb");
-    if (!fp) return;
-    for (int i = 0; i < n; i++) fprintf(fp, "%s\n", stems[i]);
-    if (fclose(fp) == 0) rename_swap(part, path);
-    else remove(part);
+    if (!fp) return false;
+    /* Checked: an unchecked fprintf on a full/failing card
+     * swapped a truncated manifest over the archive and the
+     * swap deleted the .bak holding the rest. */
+    bool ok = true;
+    for (int i = 0; ok && i < n; i++)
+        ok = fprintf(fp, "%s\n", stems[i]) > 0;
+    if (ferror(fp)) ok = false;
+    if (fclose(fp) != 0) ok = false;
+    if (!ok || !rename_swap(part, path)) {
+        remove(part);
+        return false;
+    }
+    return true;
 }
 
 static int64_t s_feed_fail_at[PICCO_COMIC_FEED_COUNT];
@@ -3262,11 +3336,18 @@ static void feed_write_sidecar(const char *dir, const char *stem,
             (int)sizeof(path) ||
         snprintf(part, sizeof(part), "%s.part", path) >= (int)sizeof(part))
         return;
+    /* Settle a parked .bak first (crash mid-swap): writing over
+     * an unprobed sidecar strands it and the swap deletes it.
+     * Blocked restore = leave both copies alone this time. */
+    if (!picco_bak_restore(path)) return;
     FILE *f = fopen(part, "wb");
     if (!f) return;
-    fprintf(f, "%s\n%s\n", it->title, it->link);
-    if (fclose(f) == 0) rename_swap(part, path);
-    else remove(part);
+    /* Checked, like the manifest: a truncated sidecar must not
+     * swap over the good copy and delete its .bak. */
+    bool ok = fprintf(f, "%s\n%s\n", it->title, it->link) > 0 &&
+              !ferror(f);
+    if (fclose(f) != 0) ok = false;
+    if (!ok || !rename_swap(part, path)) remove(part);
 }
 
 /* Offline/no-feed path: index into the cached folder, newest
@@ -3303,7 +3384,9 @@ static int feed_load_cached(int feed, int index, picco_comic_t *out,
                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         char (*img_stems)[32] = heap_caps_malloc(
             SMBC_MAX_LIST * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        int ns = stems ? feed_manifest_read(dir, stems, PICCO_COMICS_CACHE_KEEP) : 0;
+        int ns = stems ? feed_manifest_read(dir, stems,
+                                            PICCO_COMICS_CACHE_KEEP,
+                                            NULL) : 0;
         if (img_stems) {
             for (int j = 0; j < n; j++) {
                 size_t nl = strlen(names[j]);
@@ -3361,6 +3444,9 @@ static int feed_load_cached(int feed, int index, picco_comic_t *out,
     strlcpy(side, img_path, sizeof(side));
     char *dot = strrchr(side, '.');
     if (dot) strlcpy(dot, ".txt", sizeof(side) - (size_t)(dot - side));
+    /* Crash mid-swap parks the title in .txt.bak: restore before
+     * reading, or the strip shows the feed name offline. */
+    picco_bak_restore(side);
     FILE *f = fopen(side, "rb");
     if (f) {
         char text[384];
@@ -3399,7 +3485,9 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
     if (!ram_fresh) {
         char (*stems)[32] = heap_caps_malloc(
             PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        int ns = stems ? feed_manifest_read(dir, stems, PICCO_COMICS_CACHE_KEEP) : 0;
+        int ns = stems ? feed_manifest_read(dir, stems,
+                                            PICCO_COMICS_CACHE_KEEP,
+                                            NULL) : 0;
         free(stems);
         if (ns > 0 && index < ns) {
             char cerr[64] = "";
@@ -3439,17 +3527,30 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
         char (*fresh)[32] = heap_caps_malloc(FEED_MAX_ITEMS * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         char (*oldm)[32] = heap_caps_malloc(PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         char (*merged)[32] = heap_caps_malloc(PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        bool merged_ok = false;
         if (fresh && oldm && merged) {
             for (int i = 0; i < n; i++) feed_stem(&s_feed_items[i], fresh[i], 32);
-            int no = feed_manifest_read(dir, oldm, PICCO_COMICS_CACHE_KEEP);
-            int nm = picco_comics_manifest_merge(merged, PICCO_COMICS_CACHE_KEEP,
-                                                 fresh, n, oldm, no);
-            feed_manifest_write(dir, merged, nm);
-            manifest_total = nm;
+            bool known = false;
+            int no = feed_manifest_read(dir, oldm, PICCO_COMICS_CACHE_KEEP,
+                                        &known);
+            if (picco_comics_manifest_merge_may(known, true)) {
+                int nm = picco_comics_manifest_merge(
+                    merged, PICCO_COMICS_CACHE_KEEP, fresh, n, oldm, no);
+                merged_ok = feed_manifest_write(dir, merged, nm);
+                manifest_total = nm;
+            } else {
+                /* Unknown archive: never merge-write fresh-only
+                 * over it (the swap would delete the .bak). The
+                 * partial count still spans the display total,
+                 * and not marking current retries next load. */
+                manifest_total = no;
+            }
         }
         free(fresh); free(oldm); free(merged);
-        s_feed_manifest_for = feed;
-        s_feed_manifest_at = s_feed_at_us;
+        if (merged_ok) {
+            s_feed_manifest_for = feed;
+            s_feed_manifest_at = s_feed_at_us;
+        }
     }
     if (manifest_total < n) {
         /* Manifest already current (or merge alloc failed): count
@@ -3458,7 +3559,8 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
             PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (stems) {
             manifest_total = feed_manifest_read(dir, stems,
-                                                PICCO_COMICS_CACHE_KEEP);
+                                                PICCO_COMICS_CACHE_KEEP,
+                                                NULL);
             free(stems);
         }
     }
@@ -3534,9 +3636,15 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
     if (listed > 0) {
         char (*stems)[32] = heap_caps_malloc(
             PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        bool known = false;
         int ns = stems ? feed_manifest_read(dir, stems,
-                                            PICCO_COMICS_CACHE_KEEP) : 0;
-        comic_dir_prune(dir, names, listed, stems, ns, stem);
+                                            PICCO_COMICS_CACHE_KEEP,
+                                            &known) : 0;
+        /* Unknown/OOM manifest (ns collapsed to 0) must not
+         * prune by filename rank: that deleted strips the real
+         * manifest protects. Next download retries. */
+        if (picco_comics_feed_prune_may(known, stems != NULL, true, ns))
+            comic_dir_prune(dir, names, listed, stems, ns, stem);
         free(stems);
     }
     free(names);
@@ -3597,7 +3705,8 @@ int picco_feed_index_of(int feed, const char *stem)
     char (*stems)[32] = heap_caps_malloc(
         PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int ns = stems ? feed_manifest_read(dir, stems,
-                                        PICCO_COMICS_CACHE_KEEP) : 0;
+                                        PICCO_COMICS_CACHE_KEEP,
+                                        NULL) : 0;
     int idx = picco_comics_stem_index(stems, ns, stem);
     free(stems);
     if (ns > 0) return idx;   /* manifest order is canonical */

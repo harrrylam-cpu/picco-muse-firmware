@@ -168,6 +168,25 @@ void picco_comics_feed_stem(const picco_comic_feed_item_t *it,
 int picco_comics_manifest_merge(char (*out)[32], int cap,
                                 char (*fresh)[32], int nfresh,
                                 char (*old)[32], int nold);
+/* Manifest read verdict (census C): known only when the .bak is
+ * settled (restored or proven absent beside the canonical) and
+ * the manifest is proven absent or read complete to EOF. A
+ * failed/partial/torn/over-cap read used to collapse to 0/fewer
+ * stems: the merge then rewrote the manifest fresh-only and the
+ * swap deleted the .bak holding the archive, and prune ranked
+ * by filename and deleted manifest-protected strips. Unknown
+ * blocks both the merge-write and the feed prune; the stems a
+ * partial read did return still order the display. Pure. */
+bool picco_comics_manifest_read_known(bool bak_ok, bool absent,
+                                      bool opened, bool read_err,
+                                      bool torn_tail, bool over_cap);
+bool picco_comics_manifest_merge_may(bool read_known, bool alloc_ok);
+/* Feed prune gate: unknown read or OOM stems buffer never
+ * prunes; scratch OOM with a nonempty manifest never falls
+ * back to filename rank (known-empty manifest: filename rank
+ * is the order, so it may). Pure. */
+bool picco_comics_feed_prune_may(bool read_known, bool stems_ok,
+                                 bool scratch_ok, int ns);
 /* Index of a stem in a manifest-ordered stem list, or -1. Pure. */
 int picco_comics_stem_index(char (*stems)[32], int n, const char *stem);
 /* Offline pick by manifest position: display index counts every
