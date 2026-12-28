@@ -742,6 +742,20 @@ void picco_libidx_recent_order(const picco_libidx_rec_t *recs, size_t n,
     s_recent_recs = NULL;
 }
 
+int picco_libidx_recent_victim(const uint32_t *seqs,
+                               const uint32_t *mtimes, int n,
+                               uint32_t cand_seq)
+{
+    if (!seqs || !mtimes || n <= 0 || !cand_seq) return -1;
+    int worst = 0;
+    for (int i = 1; i < n; i++) {
+        if (seqs[i] < seqs[worst] ||
+            (seqs[i] == seqs[worst] && mtimes[i] < mtimes[worst]))
+            worst = i;
+    }
+    return cand_seq > seqs[worst] ? worst : -1;
+}
+
 size_t picco_libidx_series_count(const picco_libidx_builder_t *b)
 {
     if (!b || !b->recs) return 0;

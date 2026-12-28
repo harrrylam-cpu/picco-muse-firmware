@@ -325,6 +325,22 @@ int main(void)
     picco_libidx_recent_order(NULL, 5, order);   /* no crash */
     picco_libidx_recent_order(rr, 0, order);
 
+    /* Shelf cap victim: a recently-opened book the mtime cap cut
+     * evicts the lowest open_seq row (oldest mtime on a tie), and
+     * only when its seq actually beats that row. */
+    {
+        uint32_t seqs[4] = { 10, 0, 0, 7 };
+        uint32_t mts[4] = { 900, 500, 300, 950 };
+        CHECK(picco_libidx_recent_victim(seqs, mts, 4, 20) == 2);
+        CHECK(picco_libidx_recent_victim(seqs, mts, 4, 0) == -1);
+        seqs[1] = 5; seqs[2] = 6;
+        CHECK(picco_libidx_recent_victim(seqs, mts, 4, 5) == -1);
+        CHECK(picco_libidx_recent_victim(seqs, mts, 4, 6) == 1);
+        CHECK(picco_libidx_recent_victim(NULL, mts, 4, 6) == -1);
+        CHECK(picco_libidx_recent_victim(seqs, NULL, 4, 6) == -1);
+        CHECK(picco_libidx_recent_victim(seqs, mts, 0, 6) == -1);
+    }
+
     /* Audit bundle: stray art, case, volume folders, duplicate
      * book, add-after-sort, CRC/sanity on open. */
     {

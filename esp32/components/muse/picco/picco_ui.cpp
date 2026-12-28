@@ -4024,6 +4024,47 @@ static void books_recent_sort(void)
                 : nullptr;
         seqs[i] = r ? r->open_seq : 0;
     }
+    /* The shelf cap kept newest-mtime rows before this sort, so a
+     * book re-opened yesterday under 384 newer books was cut and
+     * the shelf forgot what Harry was just reading. When the cap
+     * actually bit, recently-opened direct-child books from the
+     * index evict the lowest-seq rows instead. */
+    if (n == PICCO_LIST_MAX) {
+        static EXT_RAM_BSS_ATTR uint32_t mts[PICCO_LIST_MAX];
+        for (int i = 0; i < n; i++) mts[i] = s_items[i].mtime;
+        for (size_t ri = 0; ri < s_idx_n; ri++) {
+            const picco_libidx_rec_t *r = &s_idx_recs[ri];
+            if (r->kind != PICCO_LIB_KIND_BOOK || !r->open_seq) continue;
+            const char *rel = s_idx_view.pool + r->path_off;
+            if (strncasecmp(rel, "books/", 6) != 0) continue;
+            const char *name = rel + 6;
+            if (!name[0] || strchr(name, '/') ||
+                strlen(name) >= sizeof(s_items[0].name) ||
+                !picco_lib_listable(name, false))
+                continue;
+            char path[192];
+            if (snprintf(path, sizeof(path), "/sdcard/books/%s", name) >=
+                (int)sizeof(path))
+                continue;
+            int victim = picco_libidx_recent_victim(seqs, mts, n,
+                                                    r->open_seq);
+            if (victim < 0) continue;
+            bool dup = false;
+            for (int i = 0; i < n && !dup; i++)
+                dup = strcmp(s_items[i].path, path) == 0;
+            if (dup) continue;
+            struct stat st;
+            if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) continue;
+            picco_item_t *it = &s_items[victim];
+            memset(it, 0, sizeof(*it));
+            strlcpy(it->name, name, sizeof(it->name));
+            strlcpy(it->path, path, sizeof(it->path));
+            it->size = (size_t)st.st_size;
+            it->mtime = (uint32_t)st.st_mtime;
+            seqs[victim] = r->open_seq;
+            mts[victim] = it->mtime;
+        }
+    }
     for (int i = 1; i < n; i++) {
         picco_item_t tmp = s_items[i];
         uint32_t seq = seqs[i];

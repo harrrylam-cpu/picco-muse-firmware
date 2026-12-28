@@ -119,6 +119,15 @@ void picco_libidx_sort(picco_libidx_builder_t *b);
 void picco_libidx_recent_order(const picco_libidx_rec_t *recs, size_t n,
                                uint32_t *order);
 
+/* Row a recently-opened item cut by a shelf cap may evict: the
+ * lowest open_seq (oldest mtime on a tie), or -1 when cand_seq
+ * does not beat that row. The Books shelf cap keeps newest-mtime
+ * rows before the Recent sort, so without this a book re-opened
+ * yesterday under 384 newer books never reaches the shelf. */
+int picco_libidx_recent_victim(const uint32_t *seqs,
+                               const uint32_t *mtimes, int n,
+                               uint32_t cand_seq);
+
 /* Distinct series_id != 0 count. */
 size_t picco_libidx_series_count(const picco_libidx_builder_t *b);
 
