@@ -1489,6 +1489,19 @@ int main(void)
         assert(strstr(out, "New back headline") != NULL);
     }
 
+    /* Present-read count: retained hashes for articles no longer
+     * in the archive (trim/delete-all keep them so repeats purge
+     * on merge) must not count as deletable read articles. */
+    {
+        uint32_t arch[4] = { 11, 22, 33, 44 };
+        uint32_t read_h[3] = { 22, 99, 44 };
+        assert(picco_news_present_read_count(arch, 4, read_h, 3) == 2);
+        assert(picco_news_present_read_count(arch, 4, read_h, 0) == 0);
+        uint32_t gone[2] = { 77, 99 };
+        assert(picco_news_present_read_count(arch, 4, gone, 2) == 0);
+        assert(picco_news_present_read_count(NULL, 0, read_h, 3) == 0);
+    }
+
     puts("newsresume ok");
     return 0;
 }

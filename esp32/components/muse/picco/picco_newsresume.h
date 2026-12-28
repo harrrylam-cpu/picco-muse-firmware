@@ -1550,6 +1550,23 @@ static inline uint32_t picco_news_read_fingerprint(
     return h;
 }
 
+/* Read articles actually present in the archive. Trim and
+ * delete-all retain read hashes (so a repeated headline purges
+ * on the next merge instead of landing unread again), so the
+ * retained-hash count alone no longer says anything is
+ * deletable; this present count does. */
+static inline int picco_news_present_read_count(
+    const uint32_t *archive_hashes, int narchive,
+    const uint32_t *read_hashes, int nread)
+{
+    if (!archive_hashes || !read_hashes) return 0;
+    int present = 0;
+    for (int i = 0; i < narchive; i++)
+        if (picco_news__hash_in(read_hashes, nread, archive_hashes[i]))
+            present++;
+    return present;
+}
+
 /* Unread articles in the archive (badge + finish line). */
 static inline int picco_news_unread_count(const char *text,
                                           const uint32_t *read_hashes,

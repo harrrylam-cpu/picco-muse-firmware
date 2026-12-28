@@ -23513,18 +23513,15 @@ static void news_trim_read(void)
     if (kept > 0 || !tmp[0]) memcpy(s_news_archive, tmp,
                                      NEWS_ARCHIVE_MAX);
     free(tmp);
-    /* Remove dropped hashes, highest index first. */
-    for (int k = excess - 1; k >= 0; k--) {
-        int at = present_idx[k];
-        memmove(&s_news_read_hashes[at], &s_news_read_hashes[at + 1],
-                (size_t)(s_news_read_count - at - 1) * sizeof(uint32_t));
-        s_news_read_count--;
-    }
+    /* Hashes RETAINED (like purge): deleting them let a repeated
+     * trimmed headline land unread again on the next merge,
+     * against Harry's "Im not reading something twice". Present
+     * math above already keys on hashes in the archive, and the
+     * 128 cap shift in mark-read bounds retention. */
     /* Only drops before the article on screen shift it. */
     s_news_page -= shift;
     if (s_news_page < 0) s_news_page = 0;
     s_news_resume_page = s_news_page;
-    news_read_save();
     news_save_state();
 }
 
@@ -23599,9 +23596,23 @@ static void news_delete_all_read(void)
         toast("Read list still loading - try again");
         return;
     }
-    if (!s_news_archive || !s_news_archive[0] || s_news_read_count == 0) {
+    if (!s_news_archive || !s_news_archive[0]) {
         toast("Nothing read yet");
         return;
+    }
+    {
+        /* Retained hashes outlive their articles; only read
+         * articles present are deletable, else this stays
+         * tappable forever deleting nothing. */
+        uint32_t hashes[PICCO_NEWS_MAX_ARTICLES];
+        int nh = picco_news_article_hashes(s_news_archive, hashes,
+                                           PICCO_NEWS_MAX_ARTICLES);
+        if (picco_news_present_read_count(hashes, nh,
+                                          s_news_read_hashes,
+                                          s_news_read_count) == 0) {
+            toast("Nothing read yet");
+            return;
+        }
     }
     char *tmp = (char *)heap_caps_calloc(
         1, NEWS_ARCHIVE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -23613,10 +23624,11 @@ static void news_delete_all_read(void)
                                         s_news_read_count);
     memcpy(s_news_archive, tmp, NEWS_ARCHIVE_MAX);
     free(tmp);
-    s_news_read_count = 0;
-    news_read_save();
+    /* Hashes retained, not cleared: a repeated deleted headline
+     * must purge on the next merge, not land unread again. */
     int first = picco_news_first_unread(s_news_archive,
-                                        s_news_read_hashes, 0);
+                                        s_news_read_hashes,
+                                        s_news_read_count);
     news_set_page(first >= 0 ? first : 0);
     news_save_state();
     char msg[48];
