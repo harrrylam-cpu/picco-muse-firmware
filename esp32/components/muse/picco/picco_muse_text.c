@@ -16,7 +16,7 @@
 #include "picco_sync.h"
 #include "picco_newsresume.h"
 #include "picco_muse_seen.h"
-#include "picco_store_text.h" /* picco_store_swap_in */
+#include "picco_store_text.h" /* swap_in/bak_restore/seen gates */
 #include "muse_link.h"
 
 #include <inttypes.h>
@@ -365,15 +365,36 @@ static void save_reply_locked(bool complete)
             static EXT_RAM_BSS_ATTR char seen_tail[8192];
             seen_tail[0] = '\0';
             bool seen_torn_line = false;
-            FILE *rf = fopen("/sdcard/.picco_state/seen-headlines.txt", "rb");
+            const char *seen_path =
+                "/sdcard/.picco_state/seen-headlines.txt";
+            /* Bak-restore first: a compaction-swap crash parks
+             * the only history in .bak with the canonical
+             * missing; appending a fresh file stranded it and
+             * the next compaction swap deleted it whole. A
+             * present file also needs a complete dedupe-tail
+             * read before appending (picco_seen_append_ok):
+             * appending blind duplicated the batch and glued
+             * the first headline onto a torn last line. */
+            bool bak_ok = picco_bak_restore(seen_path);
+            long seen_sz = 0;
+            picco_probe_t seen_probe = bak_ok
+                ? picco_file_probe(seen_path, &seen_sz)
+                : PICCO_PROBE_UNKNOWN;
+            bool tail_complete = seen_sz == 0;
+            FILE *rf = seen_probe == PICCO_PROBE_PRESENT
+                           ? fopen(seen_path, "rb") : NULL;
             if (rf) {
                 if (fseek(rf, 0, SEEK_END) == 0) {
                     long sz = ftell(rf);
                     long want = sz > (long)sizeof(seen_tail) - 1
                                     ? (long)sizeof(seen_tail) - 1 : sz;
-                    if (sz > 0 && want > 0 &&
+                    if (sz == 0) {
+                        tail_complete = true;
+                    } else if (sz > 0 && want > 0 &&
                         fseek(rf, sz - want, SEEK_SET) == 0) {
                         size_t rd = fread(seen_tail, 1, (size_t)want, rf);
+                        tail_complete = rd == (size_t)want &&
+                                        !ferror(rf);
                         seen_tail[rd] = '\0';
                         seen_torn_line = rd > 0 && seen_tail[rd - 1] != '\n';
                         if (sz > want) {
@@ -388,7 +409,9 @@ static void save_reply_locked(bool complete)
                 }
                 fclose(rf);
             }
-            FILE *sf = fopen("/sdcard/.picco_state/seen-headlines.txt", "ab");
+            FILE *sf = picco_seen_append_ok(bak_ok, seen_probe,
+                                            tail_complete)
+                           ? fopen(seen_path, "ab") : NULL;
             if (sf) {
                 /* A torn last line (crash mid-append) would glue the
                  * next headline onto it, losing both exclusions. */
@@ -1526,6 +1549,15 @@ esp_err_t picco_muse_send_text(const char *prompt)
  * every news prompt so batches never repeat articles. */
 static void append_seen_exclusion(char *prompt, size_t cap)
 {
+    /* Bak-restore first: after a compaction-swap crash the
+     * canonical is missing and the only history sits in .bak;
+     * reading the missing canonical sent no exclusions at all
+     * (dash repeated read articles) until an append stranded
+     * the .bak for the next compaction to delete. BLOCK
+     * (unprobed store) sends no exclusion this turn rather
+     * than guessing at the stranded history. */
+    if (!picco_bak_restore("/sdcard/.picco_state/seen-headlines.txt"))
+        return;
     FILE *f = fopen("/sdcard/.picco_state/seen-headlines.txt", "rb");
     if (!f) return;
     /* A failed fseek/ftell on a flaky SD read gave sz=-1 and
@@ -1542,6 +1574,7 @@ static void append_seen_exclusion(char *prompt, size_t cap)
                                         MALLOC_CAP_8BIT);
     if (!tail) { fclose(f); return; }
     size_t rd = fread(tail, 1, (size_t)want, f);
+    bool read_err = ferror(f) != 0;
     fclose(f);
     if (rd > 2500) rd = 2500;
     tail[rd] = '\0';
@@ -1550,9 +1583,13 @@ static void append_seen_exclusion(char *prompt, size_t cap)
         const char *nl = strchr(tail, '\n');
         start = nl ? nl + 1 : tail + rd;   /* one giant line: none whole */
     }
-    if (sz > 65536 && start[0]) {
+    if (picco_seen_compact_ok(sz, want, rd, read_err) && start[0]) {
         /* Append-only forever, only the tail is ever read: compact
-         * back to it (tmp + rename, old file kept on any failure). */
+         * back to it (tmp + rename, old file kept on any failure).
+         * Complete tail read only: a short fread returns the
+         * older bytes and compacting it dropped the newest
+         * exclusions (picco_seen_compact_ok). The partial tail
+         * still excludes what it holds this turn. */
         const char *tmp = "/sdcard/.picco_state/seen-headlines.txt.part";
         FILE *wf = fopen(tmp, "wb");
         if (wf) {

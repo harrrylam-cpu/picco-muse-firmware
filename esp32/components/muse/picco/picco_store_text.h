@@ -195,6 +195,32 @@ static inline bool picco_rewrite_may_proceed(picco_probe_t probe,
            (probe == PICCO_PROBE_PRESENT && read_complete);
 }
 
+/* Seen-headlines gates (census bundle B). The exclusion read
+ * compacts a >64K file back to its 2.5 KB tail via tmp+swap;
+ * a short fread there returns the OLDER bytes (the seek lands
+ * at sz-want), so compacting unchecked swapped that partial
+ * tail over the history and dropped the newest exclusions —
+ * dash then repeated the batch Harry just read. Compact only
+ * on a complete tail read. The append side must bak-restore
+ * first (a compaction-swap crash parks the only history in
+ * .bak; appending a fresh canonical stranded it and the next
+ * compaction swap deleted it) and, when a file is present,
+ * only append after a complete dedupe-tail read: appending
+ * blind duplicated the batch and glued the first headline
+ * onto a torn last line, losing both exclusions. Proven
+ * absent is a fresh store and may append. */
+static inline bool picco_seen_compact_ok(long sz, long want, size_t rd,
+                                         bool read_err)
+{
+    return sz > 65536 && want >= 0 && rd == (size_t)want && !read_err;
+}
+static inline bool picco_seen_append_ok(bool bak_ok, picco_probe_t probe,
+                                        bool tail_complete)
+{
+    return bak_ok && (probe == PICCO_PROBE_ABSENT ||
+                      (probe == PICCO_PROBE_PRESENT && tail_complete));
+}
+
 /* App .st state load outcome per copy (canonical/.bak). BAD =
  * exists nonempty but unreadable, short, or torn. When nothing
  * loaded and a BAD copy exists, saving defaults over it destroys

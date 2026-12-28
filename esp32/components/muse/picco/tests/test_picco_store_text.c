@@ -420,6 +420,52 @@ int main(void)
         remove(jp);
     }
 
+    /* Census bundle B: seen-headlines. Compaction swaps the
+     * 2.5 KB tail over the whole history, so it may run only on
+     * a complete tail read: a short fread returns the OLDER
+     * bytes (the seek lands sz-want in) and compacting that
+     * dropped the newest exclusions, so dash repeated the
+     * batch Harry just read. */
+    CHECK(picco_seen_compact_ok(70000, 2500, 2500, false));
+    CHECK(!picco_seen_compact_ok(70000, 2500, 2499, false));
+    CHECK(!picco_seen_compact_ok(70000, 2500, 0, false));
+    CHECK(!picco_seen_compact_ok(70000, 2500, 2500, true));
+    CHECK(!picco_seen_compact_ok(65536, 2500, 2500, false));
+    CHECK(!picco_seen_compact_ok(-1, 2500, 2500, false));
+
+    /* Append gate: bak-restore must have settled the store
+     * (canonical missing after a compaction-swap crash parks
+     * the only history in .bak; appending a fresh canonical
+     * stranded it and the next compaction swap deleted it),
+     * and a present file needs a complete dedupe-tail read —
+     * appending blind duplicated the batch and glued the first
+     * headline onto a torn last line, losing both exclusions.
+     * Proven absent is a fresh store and may append. */
+    CHECK(picco_seen_append_ok(true, PICCO_PROBE_ABSENT, false));
+    CHECK(picco_seen_append_ok(true, PICCO_PROBE_PRESENT, true));
+    CHECK(!picco_seen_append_ok(true, PICCO_PROBE_PRESENT, false));
+    CHECK(!picco_seen_append_ok(true, PICCO_PROBE_UNKNOWN, true));
+    CHECK(!picco_seen_append_ok(false, PICCO_PROBE_ABSENT, true));
+    CHECK(!picco_seen_append_ok(false, PICCO_PROBE_PRESENT, true));
+
+    /* Bak-only seen history restores whole before append/read. */
+    {
+        const char *path = "/tmp/picco_seen_headlines.txt";
+        const char *bak = "/tmp/picco_seen_headlines.txt.bak";
+        char buf[64];
+        remove(path); remove(bak);
+        FILE *f = fopen(bak, "wb");
+        fputs("Orcas return to Richmond\nCanada wins gold\n", f);
+        fclose(f);
+        CHECK(picco_bak_restore(path));
+        f = fopen(path, "rb"); CHECK(f != NULL);
+        if (f) { CHECK(fgets(buf, sizeof(buf), f) != NULL &&
+                       strcmp(buf, "Orcas return to Richmond\n") == 0);
+                 fclose(f); }
+        f = fopen(bak, "rb"); CHECK(f == NULL); if (f) fclose(f);
+        remove(path); remove(bak);
+    }
+
     if (failures) printf("%d failures\n", failures);
     else printf("all store-text tests passed\n");
     return failures ? 1 : 0;
