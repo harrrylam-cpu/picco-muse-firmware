@@ -283,6 +283,17 @@ int main(void)
     assert(picco_zip_cd_cap(5, 4600) == 5);
     assert(picco_zip_cd_cap(3, 10) == 1);
 
+    /* Zip-open feasibility: CD buffer + entry table held at once.
+     * Entry is 280 B on device; a directory whose pair passes the
+     * 2 MiB feasible cap can never open, so it must refuse as
+     * deterministic, not NO_MEM (evict/retry/cover-rescan loop). */
+    assert(picco_zip_open_feasible(330000u, 5000, 280u));
+    assert(!picco_zip_open_feasible(528000u, 8000, 280u));
+    assert(!picco_zip_open_feasible(4u * 1024u * 1024u, 10, 280u));
+    assert(picco_zip_open_feasible(1024u * 1024u, 3744, 280u));
+    assert(!picco_zip_open_feasible(1024u * 1024u, 3745, 280u));
+    assert(!picco_zip_open_feasible(0u, -1, 280u));
+
     /* Multi-disk EOCD rejected; single-disk accepted. */
     assert(picco_zip_eocd_ok(0, 0, 12, 12));
     assert(!picco_zip_eocd_ok(1, 0, 12, 12));

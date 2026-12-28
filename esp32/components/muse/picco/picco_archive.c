@@ -162,13 +162,20 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
         shift = 0;
     }
 
-    uint8_t *cd = (uint8_t *)heap_caps_malloc(cd_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int total_eocd = total;
     total = picco_zip_cd_cap(total, cd_size);   /* EOCD count can lie huge */
-    if (total != total_eocd) {   /* more entries claimed than records can fit: corrupt */
-        free(cd);
+    if (total != total_eocd)   /* more entries claimed than records can fit: corrupt */
+        goto fail;
+    /* CD + entry table past the feasible heap cap can never open:
+     * deterministic refusal, so callers don't evict/retry (book,
+     * manga) or rescan covers forever on a NO_MEM that never clears. */
+    if (!picco_zip_open_feasible(cd_size, total,
+                                 (uint32_t)sizeof(picco_zip_entry_t))) {
+        ESP_LOGW(TAG, "%s: directory too big to open (%u bytes, %d entries)",
+                 path, (unsigned)cd_size, total);
         goto fail;
     }
+    uint8_t *cd = (uint8_t *)heap_caps_malloc(cd_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     z->ents = (picco_zip_entry_t *)heap_caps_calloc((size_t)total, sizeof(picco_zip_entry_t),
                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!cd || !z->ents) {

@@ -848,6 +848,20 @@ static inline bool picco_zip_extract_feasible(uint16_t method,
     return total <= PICCO_ZIP_EXTRACT_FEASIBLE_BYTES;
 }
 
+/* Opening a zip holds the whole central directory plus the parsed
+ * entry table at once (entry ~280 B): a directory whose pair passes
+ * the same feasible cap can never open, however often the caller
+ * evicts and retries or a cover scan re-probes it. Deterministic
+ * refusal, not NO_MEM. The table alone also stays resident for the
+ * session, so this bound is generous, not tight. */
+static inline bool picco_zip_open_feasible(uint32_t cd_size, int total,
+                                           uint32_t entry_bytes)
+{
+    if (total < 0) return false;
+    uint64_t held = (uint64_t)cd_size + (uint64_t)(uint32_t)total * entry_bytes;
+    return held <= PICCO_ZIP_EXTRACT_FEASIBLE_BYTES;
+}
+
 /* A kept CBZ page can actually show: JPEG/PNG/GIF/BMP (GIF via the
  * Comics LZW decoder, capped at 4 MiB whole-entry; BMP decoded from
  * the extracted entry like a folder BMP, 54-byte header minimum;
