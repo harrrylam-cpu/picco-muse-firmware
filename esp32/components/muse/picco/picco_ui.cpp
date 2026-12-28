@@ -3087,6 +3087,7 @@ static bool s_app_flag = false;             /* card flipped, timer running */
 static uint64_t s_app_checks = 0;           /* checklist marks, 64 items */
 static int64_t s_timer_end_us = 0;
 static int64_t s_clk_preserved_timer_end;   /* deadline kept across invalid-epoch boot */
+static bool s_clk_no_save;   /* restore NVS hiccup: RAM clocks are a stand-in */
 static int s_timer_min = 25;            /* the timer's length, minutes (slider, presets, Up/Down) */
 static int64_t s_sw_start_us = 0;       /* stopwatch: running since (0: stopped) */
 static int64_t s_sw_accum_us = 0;       /* stopwatch: time before the last start */
@@ -20089,6 +20090,11 @@ static int64_t pomo_left_s(void)
 
 static void clocks_save(void)
 {
+    /* Restore hit a transient NVS error: RAM state never read
+     * the stored clocks, and this save runs unconditionally at
+     * sleep -- writing the zeroed stand-in would wipe Harry's
+     * Timer/Stopwatch/Focus. */
+    if (s_clk_no_save) return;
     int64_t now = (int64_t)time(nullptr);
     bool valid = epoch_valid(now);
     int64_t timer_end = 0;
@@ -20176,7 +20182,15 @@ static bool clocks_restore(void)
 {
     pomo_load();   /* streak + pomo init first; phase applied below */
     nvs_handle_t h;
-    if (nvs_open("picco_cfg", NVS_READONLY, &h) != ESP_OK) return false;
+    esp_err_t open_err = nvs_open("picco_cfg", NVS_READONLY, &h);
+    if (open_err != ESP_OK) {
+        s_clk_no_save = picco_clock_restore_blocks_save(
+            false, open_err == ESP_ERR_NVS_NOT_FOUND);
+        if (s_clk_no_save)
+            ESP_LOGW("picco.hub", "clocks restore error: not saving "
+                                  "over the stored clocks");
+        return false;
+    }
     int64_t timer_end = 0, sw_accum_ms = 0, sw_start = 0, pomo_end = 0;
     int32_t timer_min = 0, lap_n = 0, phase = 0, rem = 0, cyc = 0;
     uint8_t pomo_run = 0;
@@ -23048,25 +23062,46 @@ static void news_save_state_flush(void)
     if (!picco_sd_mounted()) return;   /* keep dirty: retry on remount */
     mkdir("/sdcard/.picco_state", 0777);
     bool ok = true;
-    if (s_news_archive && s_news_archive[0])
+    /* Empty RAM removes a stored file only when state was loaded
+     * this boot: this flush also runs at sleep on quiet wakes,
+     * in safe mode, and after a failed first load, where empty
+     * means "never read it" and removing wipes the offline
+     * cache. Non-empty writes always proceed. */
+    switch (picco_news_flush_action(
+                s_news_archive && s_news_archive[0],
+                s_news_state_loaded)) {
+    case PICCO_NEWS_FLUSH_WRITE:
         ok = news_write_file("/sdcard/.picco_state/dash-news-archive.txt",
                              s_news_archive) && ok;
-    else {
+        break;
+    case PICCO_NEWS_FLUSH_REMOVE:
         /* Remove the .bak too: news_read_file falls back to it,
          * so a crash-parked copy would resurrect a cleared batch. */
         ok = news_remove_ok("/sdcard/.picco_state/dash-news-archive.txt") && ok;
         ok = news_remove_ok("/sdcard/.picco_state/dash-news-archive.txt.bak") && ok;
+        break;
+    case PICCO_NEWS_FLUSH_SKIP:
+        break;
     }
     for (int i = 0; i < NEWS_HISTORY_MAX; i++) {
         char path[96];
         news_hist_path(i, path, sizeof(path));
-        if (i < s_news_hist_count && s_news_hist[i].body)
+        switch (picco_news_flush_action(
+                    i < s_news_hist_count && s_news_hist[i].body &&
+                        s_news_hist[i].body[0],
+                    s_news_state_loaded)) {
+        case PICCO_NEWS_FLUSH_WRITE:
             ok = news_write_file(path, s_news_hist[i].body) && ok;
-        else {
+            break;
+        case PICCO_NEWS_FLUSH_REMOVE: {
             ok = news_remove_ok(path) && ok;
             char bak[104];
             snprintf(bak, sizeof(bak), "%s.bak", path);
             ok = news_remove_ok(bak) && ok;
+            break;
+        }
+        case PICCO_NEWS_FLUSH_SKIP:
+            break;
         }
     }
     ok = news_save_pos_flush() && ok;

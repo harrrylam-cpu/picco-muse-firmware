@@ -53,6 +53,18 @@ int main(void)
     assert(picco_news_batch_ready(true, false));
     assert(!picco_news_batch_ready(false, false));
     assert(!picco_news_batch_ready(true, true));
+    /* Sleep flush before any load this boot (battery-preservation
+     * quiet wake, safe mode, failed first load): an empty in-RAM
+     * archive/history must not delete the stored offline cache.
+     * Non-empty writes may proceed; removal needs loaded state. */
+    assert(picco_news_flush_action(true, false) ==
+           PICCO_NEWS_FLUSH_WRITE);
+    assert(picco_news_flush_action(true, true) ==
+           PICCO_NEWS_FLUSH_WRITE);
+    assert(picco_news_flush_action(false, true) ==
+           PICCO_NEWS_FLUSH_REMOVE);
+    assert(picco_news_flush_action(false, false) ==
+           PICCO_NEWS_FLUSH_SKIP);
     assert(picco_news_stale(1800000000LL, 0, 3600));
     assert(!picco_news_stale(0, 1800000000LL, 3600));
     assert(!picco_news_stale(1800000000LL, 1800000000LL - 1800, 3600));

@@ -188,6 +188,16 @@ picco_clock_preserved_action(int64_t preserved_end, bool has_live,
     return PICCO_CLOCK_PRESERVED_KEEP;
 }
 
+/* Restore could not open NVS for a reason other than "namespace
+ * absent" (fresh device): RAM Timer/Stopwatch/Focus is a zeroed
+ * stand-in, so the unconditional sleep save must not write it
+ * over the stored clocks. */
+static inline bool picco_clock_restore_blocks_save(bool open_ok,
+                                                   bool not_found)
+{
+    return !open_ok && !not_found;
+}
+
 /* POSIX TZ string validation for the picco_config ntp_tz override.
  * newlib has no tzdata: an IANA name ("America/Vancouver") or plain
  * garbage parses as a zone name with a zero offset, silently shifting

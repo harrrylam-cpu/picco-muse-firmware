@@ -189,6 +189,14 @@ int main(void)
                                         2000000001LL) ==
            PICCO_CLOCK_PRESERVED_KEEP);
 
+    /* Transient NVS open failure at restore: RAM clock state is a
+     * stand-in, so the sleep save must not wipe the stored
+     * Timer/Stopwatch/Focus. A missing namespace is a fresh
+     * device and stays saveable. */
+    assert(!picco_clock_restore_blocks_save(true, false));
+    assert(!picco_clock_restore_blocks_save(false, true));
+    assert(picco_clock_restore_blocks_save(false, false));
+
     printf("all clock tests passed\n");
     return 0;
 }

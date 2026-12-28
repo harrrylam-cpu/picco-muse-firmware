@@ -41,6 +41,25 @@ static inline bool picco_news_text_changed(const char *before,
     return strcmp(before, after) != 0;
 }
 
+/* What a state flush may do with one stored file (archive or a
+ * history slot). Non-empty RAM content writes. Empty RAM content
+ * removes the stored file only when state was loaded this boot:
+ * the sleep flush also runs on battery-preservation quiet wakes,
+ * in safe mode, and after a failed first load, where empty RAM
+ * means "never read it", and removing then wipes Harry's offline
+ * news cache. */
+enum picco_news_flush_action {
+    PICCO_NEWS_FLUSH_SKIP = 0,
+    PICCO_NEWS_FLUSH_WRITE,
+    PICCO_NEWS_FLUSH_REMOVE,
+};
+static inline enum picco_news_flush_action
+picco_news_flush_action(bool nonempty, bool loaded)
+{
+    if (nonempty) return PICCO_NEWS_FLUSH_WRITE;
+    return loaded ? PICCO_NEWS_FLUSH_REMOVE : PICCO_NEWS_FLUSH_SKIP;
+}
+
 /* One blank/invisible sequence at p[i..len): byte length, 0 if
  * real text. *space_like (when given) distinguishes a Unicode
  * space (renders as a gap, copies out as ' ') from a pure
