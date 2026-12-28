@@ -113,6 +113,17 @@ int main(void)
     assert(picco_sleep_final_wake_us(true, 3600000000ULL, 0) == 0);
     assert(picco_sleep_final_wake_us(true, 0, 600000000ULL) ==
            600000000ULL);
+    /* Planned quiet work that cannot start (news preload start
+     * keeps failing, sync already fresh, sync start refused)
+     * falls back to an OTA-only check instead of sleeping, or a
+     * persistent start failure starves updates every wake. Only
+     * with Wi-Fi up (OTA needs it) and the quiet-OTA bar met. */
+    assert(picco_sleep_quiet_ota_fallback(true, true, 5, 3400, false));
+    assert(picco_sleep_quiet_ota_fallback(true, false, 90, 4000, false));
+    assert(!picco_sleep_quiet_ota_fallback(false, true, 5, 3400, false));
+    assert(!picco_sleep_quiet_ota_fallback(true, false, 55, 3850, false));
+    assert(!picco_sleep_quiet_ota_fallback(true, false, 50, 3760, false));
+    assert(!picco_sleep_quiet_ota_fallback(true, false, 90, 4000, true));
     assert(picco_sleep_quiet_cap_s(false) == 600);
     assert(picco_sleep_quiet_cap_s(true) == 1200);
     puts("sleep policy ok");

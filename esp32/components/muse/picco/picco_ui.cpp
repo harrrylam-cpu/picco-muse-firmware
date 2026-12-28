@@ -55733,6 +55733,16 @@ static bool quiet_sync_step(void)
         if (!picco_sleep_quiet_work_ok(plugged, pw.battery_pct,
                                        pw.battery_mv) ||
             !news_preload_due()) {
+            /* News no longer due / policy dropped: OTA still gets
+             * its check instead of sleeping unchecked. */
+            if (picco_sleep_quiet_ota_fallback(
+                    wifi_online(nullptr, 0), plugged, pw.battery_pct,
+                    pw.battery_mv, night_blocks_quiet())) {
+                s_quiet_news_only = false;
+                s_quiet_ota_only = true;
+                s_deadline = 0;
+                return true;
+            }
             s_state = 2;
             return false;
         }
@@ -55742,7 +55752,24 @@ static bool quiet_sync_step(void)
             s_quiet_news_deadline = now + 300000000LL;
             return true;
         }
-        if (now > s_deadline) { s_state = 2; return false; }
+        if (now > s_deadline) {
+            /* Wi-Fi up but the preload start kept failing (heavy
+             * slot, dash busy, archive): a persistent failure
+             * here starved OTA on every hourly wake. Fall back
+             * to the OTA-only check; no Wi-Fi still sleeps. */
+            if (picco_sleep_quiet_ota_fallback(
+                    wifi_online(nullptr, 0), plugged, pw.battery_pct,
+                    pw.battery_mv, night_blocks_quiet())) {
+                ESP_LOGI("picco.hub",
+                         "quiet wake: news start failed, OTA check only");
+                s_quiet_news_only = false;
+                s_quiet_ota_only = true;
+                s_deadline = 0;
+                return true;
+            }
+            s_state = 2;
+            return false;
+        }
         return true;   /* Wi-Fi joining / heavy slot freeing */
     }
     if (s_state == 0) {
@@ -55759,7 +55786,20 @@ static bool quiet_sync_step(void)
             if (t > 1700000000 && last && (uint32_t)t >= last && (uint32_t)t - last < 600) {
                 /* Sync is fresh, but Dash News may still need its
                  * preload (Harry slept right after a sync). */
-                if (!news_preload_due()) { s_state = 2; return false; }
+                if (!news_preload_due()) {
+                    /* Fresh sync + fresh news still owes OTA its
+                     * check; sleeping here unchecked starved it
+                     * whenever Harry synced awake then slept. */
+                    if (picco_sleep_quiet_ota_fallback(
+                            true, plugged, pw.battery_pct,
+                            pw.battery_mv, night_blocks_quiet())) {
+                        s_quiet_ota_only = true;
+                        s_deadline = 0;
+                        return true;
+                    }
+                    s_state = 2;
+                    return false;
+                }
                 s_state = 1; s_deadline = now;
                 return true;
             }
@@ -55769,8 +55809,14 @@ static bool quiet_sync_step(void)
                  * check is the point; a huge first sync finishes
                  * plugged in or awake. Plugged keeps 1 h. */
                 s_deadline = now + (plugged ? 900000000LL : 420000000LL);   /* inside quiet cap */
-            }
-            else s_state = 2;
+            } else if (picco_sleep_quiet_ota_fallback(
+                           true, plugged, pw.battery_pct, pw.battery_mv,
+                           night_blocks_quiet())) {
+                /* Sync start refused (busy/unconfigured race):
+                 * OTA check only instead of sleeping unchecked. */
+                s_quiet_ota_only = true;
+                s_deadline = 0;
+            } else s_state = 2;
         } else if (now > s_deadline) {
             s_state = 2;
         }

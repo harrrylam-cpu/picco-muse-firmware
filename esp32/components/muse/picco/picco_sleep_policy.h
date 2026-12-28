@@ -96,6 +96,22 @@ static inline bool picco_sleep_quiet_ota_ok(bool plugged, int pct, int mv,
     return mv > 3850;   /* no pct: voltage clearly above the band */
 }
 
+/* Planned quiet work that cannot start this wake (Dash News
+ * preload start keeps failing, sync already fresh with news
+ * fresh, sync start refused) falls back to an OTA-only check
+ * instead of sleeping: a persistent start failure otherwise
+ * starves updates on every wake, the same trap quiet_ota_ok
+ * was decoupled to close. Only with Wi-Fi up (OTA needs it)
+ * and the quiet-OTA bar met. */
+static inline bool picco_sleep_quiet_ota_fallback(bool wifi_up,
+                                                  bool plugged,
+                                                  int pct, int mv,
+                                                  bool night_blocked)
+{
+    return wifi_up &&
+           picco_sleep_quiet_ota_ok(plugged, pct, mv, night_blocked);
+}
+
 /* May a quiet wake run the FULL sequence (sync/briefing/cards/OTA)
  * rather than news-only? Plugged in, or charge clearly above the
  * 51-55% band. Unknown pct must prove it from voltage (mv > 3850,
