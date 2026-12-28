@@ -249,6 +249,37 @@ int main(void)
         assert(strcmp(want, "latest") == 0);
     }
 
+    /* Automatic trial rollback records the failed build: the next
+     * check must not offer/auto-install that exact latest again
+     * (rollback/reinstall loop), but a newer latest, the running
+     * build, and no record all pass. "?" = unreadable record:
+     * hold like the pin sentinel. */
+    assert(picco_update_failed_blocks("2026-12-28-312+cd0c906",
+                                      "2026-12-28-312+cd0c906",
+                                      "2026-12-28-241+d4cf5db"));
+    assert(!picco_update_failed_blocks("2026-12-28-312+cd0c906",
+                                       "2026-12-28-400+abcdef0",
+                                       "2026-12-28-241+d4cf5db"));
+    assert(!picco_update_failed_blocks("2026-12-28-312+cd0c906",
+                                       "2026-12-28-312+cd0c906",
+                                       "2026-12-28-312+cd0c906"));
+    assert(!picco_update_failed_blocks("", "2026-12-28-312+cd0c906",
+                                       "2026-12-28-241+d4cf5db"));
+    assert(!picco_update_failed_blocks(NULL, "2026-12-28-312+cd0c906",
+                                       "2026-12-28-241+d4cf5db"));
+    assert(picco_update_failed_blocks("?", "2026-12-28-312+cd0c906",
+                                      "2026-12-28-241+d4cf5db"));
+    assert(!picco_update_failed_blocks("?", "2026-12-28-312+cd0c906",
+                                       "2026-12-28-312+cd0c906"));
+    /* Same build under a different date string is still exact. */
+    assert(picco_update_failed_blocks("2026-12-28-312+cd0c906",
+                                      "2026-12-28-999+cd0c906",
+                                      "2026-12-28-241+d4cf5db"));
+    assert(!picco_update_failed_blocks("2026-12-28-312+cd0c906", NULL,
+                                       "2026-12-28-241+d4cf5db"));
+    assert(!picco_update_failed_blocks("2026-12-28-312+cd0c906", "",
+                                       "2026-12-28-241+d4cf5db"));
+
     puts("update ok");
     return 0;
 }

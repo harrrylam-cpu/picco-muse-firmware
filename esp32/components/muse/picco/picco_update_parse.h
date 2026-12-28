@@ -168,6 +168,25 @@ static inline bool picco_update_same_build(const char *latest, const char *runni
     return false;
 }
 
+/* A build that failed its trial boots and was rolled back from
+ * must not be offered/auto-installed again while it is still
+ * latest: the quiet wake would reinstall the crash-looping build,
+ * roll back, and repeat until a newer build publishes. Only that
+ * exact build is held (a newer latest passes, and the caller
+ * clears the record then); manual install-by-version/pin is the
+ * deliberate way back onto it. "?" is the unreadable-record
+ * sentinel (cf. pin): hold any non-running latest rather than
+ * risk the loop, manual install still works. */
+static inline bool picco_update_failed_blocks(const char *failed,
+                                              const char *latest,
+                                              const char *running)
+{
+    if (!failed || !failed[0] || !latest || !latest[0]) return false;
+    if (picco_update_same_build(latest, running)) return false;
+    if (strcmp(failed, "?") == 0) return true;
+    return picco_update_same_build(latest, failed);
+}
+
 /* The flashed image's own descriptor must name the build the
  * manifest promised, from our project. The SHA proves the bytes are
  * the manifest's bytes; only the descriptor proves those bytes are

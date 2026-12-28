@@ -45,6 +45,11 @@ static size_t s_size;
  * it before the slot switch (picco_update_desc_ok). Set wherever the
  * download target is set, cleared wherever s_url is. */
 static char s_target_version[40];
+/* Build that failed its trial boots and was rolled back from (NVS
+ * "picco_ota"/"failed", "?" = unreadable): held back from offer/
+ * auto-install while it is still latest (picco_update_failed_blocks),
+ * cleared when a newer latest appears or it later proves healthy. */
+static char s_failed_version[40];
 /* Downloadable builds from versions.json (newest first), kept beside the
  * public list in s_st.versions so an install-by-index needs no refetch. */
 static struct { char url[256]; char sha[65]; size_t size; } s_ver_dl[PICCO_UPDATE_VERSIONS_MAX];
@@ -246,6 +251,71 @@ static void prev_slot_probe(void)
     s_st.prev_available = true;
 }
 
+/* ─── Failed-build record (NVS "picco_ota"/"failed") ─────────────────────── */
+
+static esp_err_t nvs_failed_set(const char *version)
+{
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("picco_ota", NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = version ? nvs_set_str(h, "failed", version)
+                : nvs_erase_key(h, "failed");
+    if (e == ESP_ERR_NVS_TYPE_MISMATCH) {
+        e = nvs_erase_key(h, "failed");
+        if (e == ESP_OK && version) e = nvs_set_str(h, "failed", version);
+    }
+    if (e == ESP_ERR_NVS_NOT_FOUND && !version) e = ESP_OK;
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
+typedef struct { char version[40]; esp_err_t err; } failed_arg_t;
+static void failed_write_cb(void *a)
+{
+    failed_arg_t *t = (failed_arg_t *)a;
+    t->err = nvs_failed_set(t->version[0] ? t->version : NULL);
+}
+
+/* Persist/clear where flash is safe; RAM follows only on success. */
+static bool failed_write(const char *version)
+{
+    failed_arg_t t = {.err = ESP_FAIL};
+    if (version) strlcpy(t.version, version, sizeof(t.version));
+    if (!picco_on_internal_stack(failed_write_cb, &t) || t.err != ESP_OK) {
+        ESP_LOGW(TAG, "failed-build record write failed");
+        return false;
+    }
+    strlcpy(s_failed_version, t.version, sizeof(s_failed_version));
+    return true;
+}
+
+static void failed_load(void)
+{
+    s_failed_version[0] = '\0';
+    nvs_handle_t h;
+    esp_err_t open_err = nvs_open("picco_ota", NVS_READONLY, &h);
+    if (open_err == ESP_ERR_NVS_NOT_FOUND) return;
+    if (open_err != ESP_OK) {
+        strlcpy(s_failed_version, "?", sizeof(s_failed_version));
+        ESP_LOGW(TAG, "failed-build store unreadable; holding auto-update");
+        return;
+    }
+    size_t len = sizeof(s_failed_version);
+    esp_err_t e = nvs_get_str(h, "failed", s_failed_version, &len);
+    nvs_close(h);
+    if (e == ESP_ERR_NVS_NOT_FOUND) {
+        s_failed_version[0] = '\0';
+    } else if (e != ESP_OK ||
+               !picco_update_version_ok(s_failed_version,
+                                        sizeof(s_failed_version))) {
+        /* Unreadable must not read as "nothing failed": that is the
+         * rollback/reinstall loop this record exists to stop. */
+        strlcpy(s_failed_version, "?", sizeof(s_failed_version));
+        ESP_LOGW(TAG, "stored failed build unreadable; holding auto-update");
+    }
+}
+
 /* ─── Trial boots and rollback (NVS "picco_ota") ──────────────────────────── */
 
 static esp_err_t nvs_trial_set(uint8_t boots, const char *prev_label)
@@ -298,6 +368,7 @@ void picco_update_boot_check(void)
     s_st.ota_ready = ota_ready();
     prev_slot_probe();
     pin_load();
+    failed_load();
     nvs_handle_t h;
     uint8_t boots = 0;
     char prev[17] = {0};
@@ -326,6 +397,26 @@ void picco_update_boot_check(void)
         return;
     }
     if (!boots) return;
+    const esp_partition_t *run_part = esp_ota_get_running_partition();
+    if (prev[0] && run_part && strcmp(prev, run_part->label) == 0) {
+        /* A trial is open but we are running the recorded previous
+         * slot: the bootloader reverted an unblessed trial (e.g. it
+         * slept before proving itself and the bless never landed).
+         * The failed build sits in the other slot, which
+         * prev_slot_probe already named. Record it and close the
+         * trial, or the next quiet wake reinstalls that same build
+         * and the loop starts over. */
+        if (s_st.prev_available && s_st.prev_version[0]) {
+            if (nvs_failed_set(s_st.prev_version) == ESP_OK)
+                strlcpy(s_failed_version, s_st.prev_version, sizeof(s_failed_version));
+            else
+                ESP_LOGE(TAG, "couldn't record reverted build %s; it may reinstall",
+                         s_st.prev_version);
+        }
+        nvs_trial_set(0, NULL);
+        ESP_LOGW(TAG, "trial build reverted before proving healthy; held back");
+        return;
+    }
     if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
         /* A sleep wake is neutral: it neither counts as a failed start-up
          * nor proves the new build healthy. Keep the trial open (and
@@ -344,6 +435,25 @@ void picco_update_boot_check(void)
          * prev label stranded the device on the bad build with no retry.
          * Keeping it re-attempts next boot; mark_healthy (60 s up) still
          * clears it if this build proves itself after all. */
+        if (p && p != esp_ota_get_running_partition()) {
+            /* Record this build as failed BEFORE switching away:
+             * clearing the trial alone left nothing stopping the
+             * next quiet wake from auto-installing the same
+             * crash-looping latest again (manual Revert pins and
+             * was protected; automatic rollback was not). A write
+             * failure must not strand Harry on the bad build, so
+             * log and roll back anyway. An unnameable descriptor
+             * records "?", which holds auto-update until a manual
+             * install-by-version. */
+            const char *running_ver = esp_app_get_description()->version;
+            if (!picco_update_version_ok(running_ver, sizeof(s_failed_version)))
+                running_ver = "?";
+            if (nvs_failed_set(running_ver) != ESP_OK)
+                ESP_LOGE(TAG, "could not record failed build %s", running_ver);
+            else
+                strlcpy(s_failed_version, running_ver,
+                        sizeof(s_failed_version));
+        }
         if (p && p != esp_ota_get_running_partition() &&
             esp_ota_set_boot_partition(p) == ESP_OK) {
             nvs_trial_set(0, NULL);
@@ -388,6 +498,14 @@ static void mark_healthy_impl(bool force)
     }
     trial_arg_t t = {0, NULL, ESP_FAIL};
     if (!trial_write(&t)) return;   /* keep s_on_trial: retry next call */
+    /* This build proved healthy: if it was the recorded failed
+     * build (manual reinstall), the hold is obsolete. Best-effort
+     * only - a clear failure must not keep the trial open. */
+    if (s_failed_version[0] &&
+        (strcmp(s_failed_version, "?") == 0 ||
+         picco_update_same_build(s_failed_version,
+                                 esp_app_get_description()->version)))
+        (void)failed_write(NULL);
     s_on_trial = false;
     ESP_LOGI(TAG, "new firmware works: trial over");
 }
@@ -676,6 +794,14 @@ static esp_err_t do_check(void)
                 sizeof(s_target_version));
         const char *running = esp_app_get_description()->version;
         strlcpy(s_st.current_version, running, sizeof(s_st.current_version));
+        /* A newer latest supersedes the failed-build hold: clear
+         * the record so it can never block a future build. The
+         * "?" sentinel names no build, so only a healthy trial or
+         * manual install clears it. Best-effort: the predicate
+         * already passes a different latest if the clear fails. */
+        if (s_failed_version[0] && strcmp(s_failed_version, "?") != 0 &&
+            !same_build(s_st.latest_version, s_failed_version))
+            (void)failed_write(NULL);
         if (s_st.pin_version[0] && same_build(s_st.pin_version, running)) {
             /* Pinned and already there: never offer/auto-install newer. */
             s_st.update_available = false;
@@ -705,6 +831,14 @@ static esp_err_t do_check(void)
             else if (s_st.prev_available && same_build(s_st.prev_version, s_st.pin_version))
                 set_status("Pinned build is in the other slot: Revert to previous");
             else set_status("Pinned build isn't downloadable anymore");
+        } else if (picco_update_failed_blocks(s_failed_version,
+                                              s_st.latest_version, running)) {
+            /* Latest is the build that already failed its trial:
+             * never offer/auto-install it again. A newer build
+             * clears the hold above; install-by-version/pin stays
+             * the deliberate manual way back onto it. */
+            s_st.update_available = false;
+            set_status("Latest build failed its trial; held back");
         } else {
             s_st.update_available = !same_build(s_st.latest_version, running);
             if (!s_st.update_available) set_status("Up to date");
