@@ -4356,7 +4356,7 @@ static RTC_NOINIT_ATTR uint32_t s_app_guard_magic;
 static RTC_NOINIT_ATTR uint32_t s_app_guard_hash;
 static EXT_RAM_BSS_ATTR uint32_t s_app_crashed_hash;  /* this boot */
 static EXT_RAM_BSS_ATTR char s_app_crash_toast[64];
-static void suspect_mark(const char *kind, const char *id);
+static bool suspect_mark(const char *kind, const char *id);
 static void app_guard_arm(uint32_t hash, const char *id)
 {
     s_app_guard_hash = hash;
@@ -5201,24 +5201,37 @@ static void open_display_job(OpenJob *job)
  * that counter never unquarantines. Pure decisions/format in
  * picco_quarantine.h. */
 static EXT_RAM_BSS_ATTR char s_suspect_kind[8];  /* this boot's record */
-static void suspect_mark(const char *kind, const char *id)
+static bool suspect_mark(const char *kind, const char *id)
 {
     char line[256];
-    if (picco_q_format_line(line, sizeof(line), kind, "crash", id) < 0)
-        return;   /* unrecordable id: guard still blocks resume */
+    int len = picco_q_format_line(line, sizeof(line), kind, "crash", id);
+    if (len < 0) return false;   /* unrecordable: guard blocks resume */
     mkdir("/sdcard/.picco_state", 0775);
-    FILE *f = fopen("/sdcard/.picco_state/opening.txt", "w");
-    if (f) {
-        fprintf(f, "%s\n", line);
-        if (fclose(f) == 0)
-            strlcpy(s_suspect_kind, kind, sizeof(s_suspect_kind));
+    /* Tmp + checked swap: in-place "w" truncated the sole suspect
+     * record before the new line was durable; a crash there lost
+     * both old and new suspects and nothing was quarantined. */
+    FILE *f = fopen("/sdcard/.picco_state/opening.txt.tmp", "w");
+    if (!f) return false;
+    bool ok = fprintf(f, "%s\n", line) == len + 1;
+    if (ok && fflush(f) != 0) ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (ok)
+        ok = picco_store_swap_in("/sdcard/.picco_state/opening.txt.tmp",
+                                 "/sdcard/.picco_state/opening.txt",
+                                 "/sdcard/.picco_state/opening.txt.bak");
+    if (!ok) {
+        remove("/sdcard/.picco_state/opening.txt.tmp");
+        return false;
     }
+    strlcpy(s_suspect_kind, kind, sizeof(s_suspect_kind));
+    return true;
 }
 static void suspect_clear_all(void)
 {
     if (s_suspect_kind[0]) {
-        remove("/sdcard/.picco_state/opening.txt");
-        s_suspect_kind[0] = '\0';
+        if (remove("/sdcard/.picco_state/opening.txt") == 0 ||
+            errno == ENOENT)
+            s_suspect_kind[0] = '\0';
     }
 }
 static void suspect_clear_kind(const char *kind)
@@ -5230,24 +5243,38 @@ static void suspect_clear_kind(const char *kind)
 /* Crash mid-forgive-swap parks the list in .bak; restore it
  * before any read or the quarantine silently vanishes and a
  * crasher auto-resumes. */
-static void quarantine_restore_bak(void)
+static bool quarantine_restore_bak(void)
 {
     struct stat st;
-    if (stat("/sdcard/.picco_state/opening_bad.txt", &st) != 0)
-        rename("/sdcard/.picco_state/opening_bad.txt.bak",
-               "/sdcard/.picco_state/opening_bad.txt");
+    if (stat("/sdcard/.picco_state/opening_bad.txt", &st) == 0)
+        return S_ISREG(st.st_mode);
+    if (errno != ENOENT) return false;
+    struct stat bst;
+    if (stat("/sdcard/.picco_state/opening_bad.txt.bak", &bst) != 0)
+        return errno == ENOENT;
+    if (!S_ISREG(bst.st_mode)) return false;
+    return rename("/sdcard/.picco_state/opening_bad.txt.bak",
+                  "/sdcard/.picco_state/opening_bad.txt") == 0;
 }
-static bool quarantined_id(const char *kind, const char *id)
+static picco_q_lookup_t quarantine_lookup(const char *kind,
+                                          const char *id)
 {
-    quarantine_restore_bak();
+    if (!quarantine_restore_bak()) return PICCO_Q_LOOKUP_UNKNOWN;
+    errno = 0;
     FILE *f = fopen("/sdcard/.picco_state/opening_bad.txt", "r");
-    if (!f) return false;
+    if (!f)
+        return picco_q_lookup_decide(false, errno == ENOENT, false);
     char line[256];
     bool bad = false;
     while (fgets(line, sizeof(line), f))
         if (picco_q_line_matches(line, kind, id)) bad = true;
+    bool read_error = ferror(f) != 0;
     fclose(f);
-    return bad;
+    return picco_q_lookup_decide(bad, true, read_error);
+}
+static bool quarantined_id(const char *kind, const char *id)
+{
+    return quarantine_lookup(kind, id) != PICCO_Q_LOOKUP_NO;
 }
 /* Harry explicitly tapping a quarantined item retries it: the
  * quarantine stops an auto-resume crash loop, it does not brick
@@ -5301,14 +5328,15 @@ static bool quarantine_boot_apply(bool guard_armed)
                                     id, sizeof(id));
     picco_q_boot_t act = picco_q_boot_decide(
         picco_safemode_crash_reset(), known, guard_armed);
-    if (line[0]) remove("/sdcard/.picco_state/opening.txt");
     if (act != PICCO_Q_QUARANTINE) {
+        if (line[0]) remove("/sdcard/.picco_state/opening.txt");
         if (act == PICCO_Q_RESUME_ONLY)
             ESP_LOGW("picco.hub",
                      "crash with unknown suspect: resume state only");
         return false;
     }
-    if (!quarantined_id(kind, id)) {
+    bool appended = quarantine_lookup(kind, id) == PICCO_Q_LOOKUP_YES;
+    if (!appended) {
         FILE *b = fopen("/sdcard/.picco_state/opening_bad.txt", "ab+");
         if (b) {
             /* Torn tail (crash/power loss mid-append in a crash
@@ -5322,10 +5350,15 @@ static bool quarantine_boot_apply(bool guard_armed)
                 ok = fputc('\n', b) != EOF;
             if (ok) ok = fprintf(b, "%s\n", line) >= 0;
             if (fclose(b) != 0) ok = false;
+            appended = ok;
             if (!ok)
                 ESP_LOGW("picco.hub", "quarantine append failed: %s", id);
         }
     }
+    /* Suspect removed only after the bad entry is durable (or
+     * already present); on failure it stays for next-boot retry. */
+    if (!appended) return false;
+    remove("/sdcard/.picco_state/opening.txt");
     ESP_LOGW("picco.hub", "quarantined %s after crash: %s", kind, id);
     return true;
 }

@@ -51,6 +51,25 @@ static inline bool picco_q_open_allowed(bool quarantined, bool manual_tap)
     return !quarantined || manual_tap;
 }
 
+/* Lookup verdict: absent (ENOENT) is the only proof of not
+ * quarantined. Any other open/read failure is UNKNOWN and must
+ * fail closed for auto-open — conflating it with absent let a
+ * crasher auto-resume on a transient SD error. */
+typedef enum {
+    PICCO_Q_LOOKUP_NO = 0,
+    PICCO_Q_LOOKUP_YES,
+    PICCO_Q_LOOKUP_UNKNOWN,
+} picco_q_lookup_t;
+
+static inline picco_q_lookup_t picco_q_lookup_decide(bool matched,
+                                                      bool absent,
+                                                      bool read_error)
+{
+    if (matched) return PICCO_Q_LOOKUP_YES;
+    if (read_error || !absent) return PICCO_Q_LOOKUP_UNKNOWN;
+    return PICCO_Q_LOOKUP_NO;
+}
+
 static inline bool picco_q_copy(char *dst, size_t cap,
                                 const char *src, size_t len)
 {

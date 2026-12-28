@@ -176,6 +176,16 @@ int main(void)
     assert(!picco_q_forgive_keep("\n", "book", book));
     assert(picco_q_forgive_keep("app\tcrash\t", "book", book));
 
+    /* Lookup: only ENOENT proves not-quarantined. */
+    assert(picco_q_lookup_decide(true, false, false) ==
+           PICCO_Q_LOOKUP_YES);
+    assert(picco_q_lookup_decide(false, true, false) ==
+           PICCO_Q_LOOKUP_NO);
+    assert(picco_q_lookup_decide(false, false, false) ==
+           PICCO_Q_LOOKUP_UNKNOWN);
+    assert(picco_q_lookup_decide(false, true, true) ==
+           PICCO_Q_LOOKUP_UNKNOWN);
+
     printf("test_picco_quarantine OK\n");
     return 0;
 }
