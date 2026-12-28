@@ -120,6 +120,28 @@ enum picco_draw_draft_action picco_draw_draft_action(bool draft_dirty,
                                                      int ink_count);
 bool picco_draw_draft_dirty_after(bool draft_dirty, bool action_ok);
 
+/* Draft restore pick from the canonical/.bak file states at open:
+ * the first parse-ok file with ink wins (canonical first); absent
+ * or readable-blank files hold nothing to protect, so they never
+ * block saving the next drawing; unknown (saving latched off to
+ * protect the file) only when a file is unreadable and neither
+ * copy restored. */
+enum picco_draw_draft_file_state {
+    PICCO_DRAW_DRAFT_FILE_ABSENT,
+    PICCO_DRAW_DRAFT_FILE_BLANK,
+    PICCO_DRAW_DRAFT_FILE_INK,
+    PICCO_DRAW_DRAFT_FILE_UNREADABLE,
+};
+enum picco_draw_draft_pick {
+    PICCO_DRAW_DRAFT_PICK_NONE,
+    PICCO_DRAW_DRAFT_PICK_CANONICAL,
+    PICCO_DRAW_DRAFT_PICK_BAK,
+    PICCO_DRAW_DRAFT_PICK_UNKNOWN,
+};
+enum picco_draw_draft_pick picco_draw_draft_pick(
+    enum picco_draw_draft_file_state canonical,
+    enum picco_draw_draft_file_state bak);
+
 #ifdef __cplusplus
 }
 #endif

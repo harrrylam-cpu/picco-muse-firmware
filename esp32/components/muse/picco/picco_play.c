@@ -442,3 +442,17 @@ bool picco_draw_draft_dirty_after(bool draft_dirty, bool action_ok)
 {
     return action_ok ? false : draft_dirty;
 }
+
+enum picco_draw_draft_pick picco_draw_draft_pick(
+    enum picco_draw_draft_file_state canonical,
+    enum picco_draw_draft_file_state bak)
+{
+    if (canonical == PICCO_DRAW_DRAFT_FILE_INK)
+        return PICCO_DRAW_DRAFT_PICK_CANONICAL;
+    if (bak == PICCO_DRAW_DRAFT_FILE_INK)
+        return PICCO_DRAW_DRAFT_PICK_BAK;
+    if (canonical == PICCO_DRAW_DRAFT_FILE_UNREADABLE ||
+        bak == PICCO_DRAW_DRAFT_FILE_UNREADABLE)
+        return PICCO_DRAW_DRAFT_PICK_UNKNOWN;
+    return PICCO_DRAW_DRAFT_PICK_NONE;
+}

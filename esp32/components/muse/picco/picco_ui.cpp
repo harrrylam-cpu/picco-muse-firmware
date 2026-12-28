@@ -19103,41 +19103,69 @@ static void open_draw(void)
     if (!s_draw_dirty && !s_draw_draft_dirty &&
         picco_draw_ink_count(s_draw_bits) == 0 && picco_sd_mounted()) {
         /* Canonical first, .bak second: a crash mid-swap can park
-         * the only draft copy in .bak. */
-        FILE *f = fopen("/sdcard/drawings/.draft.pdr", "rb");
-        bool from_bak = false;
-        if (!f) {
-            f = fopen("/sdcard/drawings/.draft.pdr.bak", "rb");
-            from_bak = f != nullptr;
-        }
-        if (f) {
+         * the only draft copy in .bak. Try BOTH (parse only writes
+         * the canvas on success, so a failed canonical leaves the
+         * blank canvas for .bak): the old fopen-only fallback
+         * latched saving off forever on a readable blank draft or
+         * a damaged canonical with a good .bak, losing the next
+         * unsaved drawing on reboot and never restoring .bak. */
+        static const char *const draft_paths[2] = {
+            "/sdcard/drawings/.draft.pdr",
+            "/sdcard/drawings/.draft.pdr.bak",
+        };
+        enum picco_draw_draft_file_state draft_state[2] = {
+            PICCO_DRAW_DRAFT_FILE_ABSENT, PICCO_DRAW_DRAFT_FILE_ABSENT};
+        for (int i = 0; i < 2; i++) {
+            if (draft_state[0] == PICCO_DRAW_DRAFT_FILE_INK) break;
+            FILE *f = fopen(draft_paths[i], "rb");
+            if (!f) {
+                struct stat st;
+                if (stat(draft_paths[i], &st) == 0 && st.st_size > 0)
+                    draft_state[i] = PICCO_DRAW_DRAFT_FILE_UNREADABLE;
+                continue;
+            }
             uint8_t *buf = (uint8_t *)heap_caps_malloc(
                 PICCO_DRAW_HEADER + PICCO_DRAW_BYTES + 1,
                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (buf) {
+            if (!buf) {
+                draft_state[i] = PICCO_DRAW_DRAFT_FILE_UNREADABLE;
+            } else {
                 size_t got = fread(buf, 1,
                     PICCO_DRAW_HEADER + PICCO_DRAW_BYTES + 1, f);
-                if (!ferror(f) && picco_draw_parse(buf, got, s_draw_bits) &&
-                    picco_draw_ink_count(s_draw_bits) > 0) {
-                    s_draw_dirty = true;   /* restored, still unsaved */
-                    /* Canonical restore already matches the file;
-                     * a .bak restore re-lands it next pause. */
-                    s_draw_draft_dirty = from_bak;
-                    toast("Draft restored");
-                }
+                if (!ferror(f) && picco_draw_parse(buf, got, s_draw_bits))
+                    draft_state[i] = picco_draw_ink_count(s_draw_bits) > 0
+                        ? PICCO_DRAW_DRAFT_FILE_INK
+                        : PICCO_DRAW_DRAFT_FILE_BLANK;
+                else
+                    draft_state[i] = PICCO_DRAW_DRAFT_FILE_UNREADABLE;
                 free(buf);
-            } else {
-                s_draw_draft_unknown = true;
             }
             fclose(f);
-            if (!s_draw_dirty) s_draw_draft_unknown = true;
-        } else {
-            struct stat st;
-            s_draw_draft_unknown =
-                (stat("/sdcard/drawings/.draft.pdr", &st) == 0 &&
-                 st.st_size > 0) ||
-                (stat("/sdcard/drawings/.draft.pdr.bak", &st) == 0 &&
-                 st.st_size > 0);
+        }
+        switch (picco_draw_draft_pick(draft_state[0], draft_state[1])) {
+        case PICCO_DRAW_DRAFT_PICK_CANONICAL:
+        case PICCO_DRAW_DRAFT_PICK_BAK:
+            s_draw_dirty = true;   /* restored, still unsaved */
+            /* Canonical restore already matches the file; a .bak
+             * restore re-lands it next pause. */
+            s_draw_draft_dirty =
+                draft_state[0] != PICCO_DRAW_DRAFT_FILE_INK;
+            s_draw_draft_unknown = false;
+            toast("Draft restored");
+            break;
+        case PICCO_DRAW_DRAFT_PICK_NONE:
+            /* Absent/readable-blank: nothing to protect, saving
+             * stays on; mark dirty so blank files are cleaned on
+             * the next pause instead of lingering. */
+            s_draw_draft_unknown = false;
+            s_draw_draft_dirty =
+                draft_state[0] == PICCO_DRAW_DRAFT_FILE_BLANK ||
+                draft_state[1] == PICCO_DRAW_DRAFT_FILE_BLANK;
+            break;
+        case PICCO_DRAW_DRAFT_PICK_UNKNOWN:
+            /* Unreadable and neither copy restored: protect it. */
+            s_draw_draft_unknown = true;
+            break;
         }
     }
     s_draw_gallery = false;

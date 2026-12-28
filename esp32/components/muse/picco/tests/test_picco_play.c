@@ -240,6 +240,43 @@ int main(void)
     assert(picco_draw_draft_dirty_after(true, false));
     assert(!picco_draw_draft_dirty_after(false, false));
 
+    /* Draft restore pick: a readable blank canonical (nothing to
+     * protect) or a damaged canonical with a good .bak must not
+     * latch draft saving off forever — the old open tried .bak
+     * only when canonical fopen failed and marked any non-restored
+     * draft unknown, so the next unsaved drawing was RAM-only and
+     * lost on reboot, and the good .bak was never restored. */
+    assert(picco_draw_draft_pick(PICCO_DRAW_DRAFT_FILE_INK,
+                                 PICCO_DRAW_DRAFT_FILE_INK) ==
+           PICCO_DRAW_DRAFT_PICK_CANONICAL);
+    assert(picco_draw_draft_pick(PICCO_DRAW_DRAFT_FILE_BLANK,
+                                 PICCO_DRAW_DRAFT_FILE_INK) ==
+           PICCO_DRAW_DRAFT_PICK_BAK);
+    assert(picco_draw_draft_pick(PICCO_DRAW_DRAFT_FILE_UNREADABLE,
+                                 PICCO_DRAW_DRAFT_FILE_INK) ==
+           PICCO_DRAW_DRAFT_PICK_BAK);
+    assert(picco_draw_draft_pick(PICCO_DRAW_DRAFT_FILE_ABSENT,
+                                 PICCO_DRAW_DRAFT_FILE_INK) ==
+           PICCO_DRAW_DRAFT_PICK_BAK);
+    assert(picco_draw_draft_pick(PICCO_DRAW_DRAFT_FILE_BLANK,
+                                 PICCO_DRAW_DRAFT_FILE_ABSENT) ==
+           PICCO_DRAW_DRAFT_PICK_NONE);
+    assert(picco_draw_draft_pick(PICCO_DRAW_DRAFT_FILE_ABSENT,
+                                 PICCO_DRAW_DRAFT_FILE_BLANK) ==
+           PICCO_DRAW_DRAFT_PICK_NONE);
+    assert(picco_draw_draft_pick(PICCO_DRAW_DRAFT_FILE_ABSENT,
+                                 PICCO_DRAW_DRAFT_FILE_ABSENT) ==
+           PICCO_DRAW_DRAFT_PICK_NONE);
+    assert(picco_draw_draft_pick(PICCO_DRAW_DRAFT_FILE_UNREADABLE,
+                                 PICCO_DRAW_DRAFT_FILE_BLANK) ==
+           PICCO_DRAW_DRAFT_PICK_UNKNOWN);
+    assert(picco_draw_draft_pick(PICCO_DRAW_DRAFT_FILE_BLANK,
+                                 PICCO_DRAW_DRAFT_FILE_UNREADABLE) ==
+           PICCO_DRAW_DRAFT_PICK_UNKNOWN);
+    assert(picco_draw_draft_pick(PICCO_DRAW_DRAFT_FILE_UNREADABLE,
+                                 PICCO_DRAW_DRAFT_FILE_ABSENT) ==
+           PICCO_DRAW_DRAFT_PICK_UNKNOWN);
+
     printf("picco_play: all tests pass\n");
     return 0;
 }
