@@ -2520,10 +2520,21 @@ static void reddit_segs_release(void)
     s_reddit_segs = nullptr;
     s_reddit_segs_cap = 0;
 }
-static int reddit_build_segs(int *n_segs)
+/* store=false is a count-only scan for the worker task: it must
+ * never touch s_reddit_segs, which the UI task reallocs and
+ * iterates while rendering detail — both tasks reallocing the
+ * same pointer corrupts the heap. The scan mimics the stored
+ * build's 512-seg cap and can report the last comment index
+ * (+1) landing on want_page via want_cend. Stored builds stay
+ * UI-task-only (render/turn). */
+static int reddit_build_segs(int *n_segs, bool store = true,
+                             int want_page = -1,
+                             int *want_cend = nullptr)
 {
     *n_segs = 0;
+    if (want_cend) *want_cend = 0;
     if (s_reddit_detail_count <= 0) return 1;
+    int last_page = 0;
     const int lh = line_height(FONT_M20) + 4;
     int first = reddit_first_budget();
     int page = first >= 80 ? 0 : 1;   /* page 0 body-only */
@@ -2546,11 +2557,24 @@ static int reddit_build_segs(int *n_segs)
             if (avail < 1) avail = 1;
             int take = total - line0;
             if (take > avail) take = avail;
-            if (!reddit_seg_push(n_segs, {ci, line0, take, page})) {
-                /* PSRAM exhausted: stop at the last stored page
-                 * rather than advertising blank pages beyond it. */
-                return *n_segs ? s_reddit_segs[*n_segs - 1].page + 1 : 1;
+            if (store) {
+                if (!reddit_seg_push(n_segs,
+                                     {ci, line0, take, page})) {
+                    /* PSRAM exhausted: stop at the last stored
+                     * page rather than advertising blank pages
+                     * beyond it. */
+                    return *n_segs
+                               ? s_reddit_segs[*n_segs - 1].page + 1
+                               : 1;
+                }
+            } else {
+                if (*n_segs >= 512)
+                    return *n_segs ? last_page + 1 : 1;
+                (*n_segs)++;
             }
+            last_page = page;
+            if (want_cend && page == want_page)
+                *want_cend = ci + 1;
             used += 26 + take * lh + 16;
             line0 += take;
             if (line0 < total) {
@@ -2563,11 +2587,12 @@ static int reddit_build_segs(int *n_segs)
     return page + 1;
 }
 
-/* Total detail pages incl. page 0 (post + first comments). */
-static int reddit_comment_pages(void)
+/* Total detail pages incl. page 0 (post + first comments).
+ * Worker task passes store=false (count-only scan, see above). */
+static int reddit_comment_pages(bool store = true)
 {
     int n = 0;
-    return reddit_build_segs(&n);
+    return reddit_build_segs(&n, store);
 }
 
 /* Start of wrapped line `skip` in text (word-boundary wrap at
@@ -8002,7 +8027,7 @@ static void reddit_worker(void *arg)
         /* Comments in 32 batches (Harry: 8 was too few). Old
          * Code.gs returns 8 per call, so loop offset batches
          * until 32 new comments land or the thread ends. */
-        int pages_before = reddit_comment_pages();
+        int pages_before = reddit_comment_pages(false);
         int added = 0, offset = comments_offset;
         bool more = false, failed = false, dup_batch = false;
         bool pool_full = false;
@@ -8846,12 +8871,11 @@ static void reddit_maybe_prefetch_comments(void)
         !reddit_comments_view() || !s_reddit_detail_more ||
         s_reddit_detail_count >= REDDIT_DETAIL_MAX_COMMENTS)
         return;
-    int n_segs = 0;
-    reddit_build_segs(&n_segs);
-    int cend = 0;
-    for (int i = 0; i < n_segs; i++)
-        if (s_reddit_segs[i].page == s_reddit_sub)
-            cend = s_reddit_segs[i].ci + 1;
+    /* Count-only scan: also called from the worker tail, where
+     * a stored build would realloc s_reddit_segs under the UI
+     * task's render. */
+    int n_segs = 0, cend = 0;
+    reddit_build_segs(&n_segs, false, s_reddit_sub, &cend);
     if (cend <= 4) return;   /* not past comment 4 yet */
     start_reddit_job(false, false,
                      s_reddit_detail_offset > s_reddit_detail_count
