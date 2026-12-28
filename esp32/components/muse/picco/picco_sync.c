@@ -22,6 +22,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1110,23 +1111,32 @@ static void libidx_feed(const char *rel_path, off_t size, const cJSON *added)
  * (page/book seen checks), so Drive items count once. Bounded
  * walk, sleep-sync only; local overflow past the record cap is
  * logged and does not freeze the manifest index. */
-static void libidx_scan_local_dir(const char *dir, int depth, int *budget)
+/* Returns false when the walk may have missed local files
+ * (depth/budget/cancel/opendir/stat/path truncation): the total
+ * shrink guard then still refuses replacement. A missing shelf
+ * root is complete -- there are no local files to miss. */
+static bool libidx_scan_local_dir(const char *dir, int depth, int *budget)
 {
-    if (depth > 6 || *budget <= 0 || s_cancel) return;
+    if (depth > 6 || *budget <= 0 || s_cancel) return false;
     DIR *d = opendir(dir);
-    if (!d) return;
+    if (!d) return depth == 0 && errno == ENOENT;
+    bool complete = true;
     struct dirent *e;
-    while ((e = readdir(d)) != NULL && *budget > 0 && !s_cancel) {
+    while ((e = readdir(d)) != NULL) {
+        if (*budget <= 0 || s_cancel) { complete = false; break; }
         if (e->d_name[0] == '.') continue;
         (*budget)--;
         char path[320];
         if (snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >=
-                (int)sizeof(path))
+                (int)sizeof(path)) {
+            complete = false;
             continue;
+        }
         struct stat st;
-        if (stat(path, &st) != 0) continue;
+        if (stat(path, &st) != 0) { complete = false; continue; }
         if (S_ISDIR(st.st_mode)) {
-            libidx_scan_local_dir(path, depth + 1, budget);
+            if (!libidx_scan_local_dir(path, depth + 1, budget))
+                complete = false;
         } else if (S_ISREG(st.st_mode) &&
                    picco_libidx_local_scan_path(path + 8)) {
             picco_libidx_entry_t en = {
@@ -1140,6 +1150,7 @@ static void libidx_scan_local_dir(const char *dir, int depth, int *budget)
         }
     }
     closedir(d);
+    return complete;
 }
 
 static bool s_manifest_shrink;
@@ -1177,11 +1188,13 @@ static void libidx_finish(bool complete)
     if (complete && picco_libidx_shrink_refused(manifest_count,
                                                 prev_manifest))
         s_manifest_shrink = true;
+    bool local_complete = false;
     if (complete && !s_manifest_shrink) {
         size_t dropped_before = s_libidx.dropped;
         int budget = 32768;
-        libidx_scan_local_dir("/sdcard/books", 0, &budget);
-        libidx_scan_local_dir("/sdcard/manga", 0, &budget);
+        local_complete = libidx_scan_local_dir("/sdcard/books", 0, &budget);
+        local_complete = libidx_scan_local_dir("/sdcard/manga", 0, &budget) &&
+                         local_complete;
         if (s_libidx.dropped > dropped_before) {
             ESP_LOGW(TAG, "library index: %u local records past cap, "
                           "manifest index still replaces",
@@ -1192,8 +1205,10 @@ static void libidx_finish(bool complete)
                  (unsigned)manifest_count,
                  (unsigned)(s_libidx.rec_count - manifest_count));
     }
-    if (!picco_libidx_replace_ok(complete, s_libidx.rec_count,
-                                 s_libidx.dropped, prev_count)) {
+    if (!picco_libidx_replace_ok(complete && !s_manifest_shrink,
+                                 s_libidx.rec_count,
+                                 s_libidx.dropped, prev_count,
+                                 local_complete)) {
         /* A partial pass (cancel/abort/item-only/no items array), a
          * capacity overflow, or an empty-but-valid manifest must not
          * replace a good complete index: counts, search and the

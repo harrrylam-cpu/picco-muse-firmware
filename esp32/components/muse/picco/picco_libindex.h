@@ -128,8 +128,15 @@ size_t picco_libidx_series_count(const picco_libidx_builder_t *b);
  * is far more likely a script/account mismatch than a wiped library,
  * and a 0-record index zeroes counts/search/lanes. With no previous
  * index an empty write is harmless (first sync, empty Drive). */
+/* local_complete: the shelf walk saw every local file. Total
+ * shrink refuses only without it -- with a complete walk a big
+ * total drop is Harry deleting local-only files, and refusing
+ * would freeze the index (deleted locals in Search/counts, new
+ * Drive books never indexed) on every later sync. Manifest
+ * shrink is guarded separately on manifest counts. */
 bool picco_libidx_replace_ok(bool complete, size_t rec_count,
-                             size_t dropped, size_t prev_count);
+                             size_t dropped, size_t prev_count,
+                             bool local_complete);
 /* A complete manifest listing under half the previous library
  * (prev > 20) is a partial reply (cache-walk/permission error),
  * not a mass deletion: refuse index/mirror/sizes rewrites. */

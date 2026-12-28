@@ -782,13 +782,15 @@ bool picco_libidx_local_scan_path(const char *rel_path)
 }
 
 bool picco_libidx_replace_ok(bool complete, size_t rec_count,
-                             size_t dropped, size_t prev_count)
+                             size_t dropped, size_t prev_count,
+                             bool local_complete)
 {
     if (!complete || dropped > 0)
         return false;
     if (rec_count == 0 && prev_count > 0)
         return false;
-    if (picco_libidx_shrink_refused(rec_count, prev_count))
+    if (!local_complete &&
+        picco_libidx_shrink_refused(rec_count, prev_count))
         return false;
     return true;
 }
