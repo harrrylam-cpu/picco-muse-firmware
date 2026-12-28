@@ -1502,6 +1502,30 @@ int main(void)
         assert(picco_news_present_read_count(NULL, 0, read_h, 3) == 0);
     }
 
+    /* Load-time date stamping must mark state dirty when it
+     * changes the archive: the pos file hashes the in-memory
+     * (stamped) archive, so a pos-only flush over the unstamped
+     * on-card archive mismatched on next boot and salvage reset
+     * resume to page 1 / epoch 0. Already-dated: no rewrite. */
+    {
+        const char *undated =
+            "Undated story headline\n- a\n- b\n\n"
+            "Second story headline\n- c\n";
+        char out[2048];
+        assert(picco_news_stamp_dates(out, sizeof(out), undated,
+                                      "Sun Dec 27") == 2);
+        assert(picco_news_text_changed(undated, out));
+        assert(picco_news_hash(undated) != picco_news_hash(out));
+        char out2[2048];
+        assert(picco_news_stamp_dates(out2, sizeof(out2), out,
+                                      "Mon Dec 28") == 2);
+        assert(!picco_news_text_changed(out, out2));
+        assert(!picco_news_text_changed(NULL, NULL));
+        assert(!picco_news_text_changed("", NULL));
+        assert(picco_news_text_changed(NULL, "x"));
+        assert(picco_news_text_changed("x", NULL));
+    }
+
     puts("newsresume ok");
     return 0;
 }

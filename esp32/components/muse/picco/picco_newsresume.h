@@ -26,6 +26,21 @@ static inline uint32_t picco_news_hash(const char *s)
     return h ? h : 1;
 }
 
+/* Did load-time date stamping change the text? A batch adopted
+ * with the clock unset is saved undated; the next boot stamps it
+ * in memory only, and a pos-only flush then writes the stamped
+ * archive's hash over the unstamped on-card archive -- next boot
+ * the hash mismatches and salvage resets resume to page 1 and
+ * epoch 0. Changed text must mark the full state dirty so the
+ * stamped archive lands beside its pos hash. */
+static inline bool picco_news_text_changed(const char *before,
+                                           const char *after)
+{
+    if (!before) before = "";
+    if (!after) after = "";
+    return strcmp(before, after) != 0;
+}
+
 /* One blank/invisible sequence at p[i..len): byte length, 0 if
  * real text. *space_like (when given) distinguishes a Unicode
  * space (renders as a gap, copies out as ' ') from a pure

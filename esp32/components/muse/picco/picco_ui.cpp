@@ -23265,13 +23265,20 @@ static void news_load_state(void)
     s_news_archive_epoch = saved_epoch;
     /* Pre-date archives: stamp undated articles with the saved
      * batch epoch (best known date), else today. Already-dated
-     * articles keep theirs; overflow keeps the raw archive. */
+     * articles keep theirs; overflow keeps the raw archive.
+     * Stamping changes the archive hash, so a changed archive or
+     * history must mark the full state dirty: a pos-only flush
+     * would write the stamped hash over the unstamped on-card
+     * archive and the next boot would salvage-reset resume. */
     {
         int64_t when = saved_epoch > 1700000000LL
                            ? saved_epoch
                            : (int64_t)time(nullptr);
+        bool stamp_changed = false;
         char *stamped = news_stamped_copy(s_news_archive, when);
         if (stamped) {
+            stamp_changed =
+                picco_news_text_changed(s_news_archive, stamped);
             strlcpy(s_news_archive, stamped, NEWS_ARCHIVE_MAX);
             free(stamped);
         }
@@ -23281,11 +23288,17 @@ static void news_load_state(void)
             char *body = news_read_file(path);
             if (!body) continue;   /* one torn hist file, keep rest */
             char *hs = news_stamped_copy(body, when);
-            if (hs) { free(body); body = hs; }
+            if (hs) {
+                if (picco_news_text_changed(body, hs))
+                    stamp_changed = true;
+                free(body);
+                body = hs;
+            }
             s_news_hist[s_news_hist_count].body = body;
             s_news_hist[s_news_hist_count].page = hist_pages[i];
             s_news_hist_count++;
         }
+        if (stamp_changed) news_save_state_deferred();
     }
 }
 
