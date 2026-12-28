@@ -4352,13 +4352,18 @@ static RTC_NOINIT_ATTR uint32_t s_app_guard_hash;
 static EXT_RAM_BSS_ATTR uint32_t s_app_crashed_hash;  /* this boot */
 static EXT_RAM_BSS_ATTR char s_app_crash_toast[64];
 static bool suspect_mark(const char *kind, const char *id);
-static void app_guard_arm(uint32_t hash, const char *id)
+static bool app_guard_arm(uint32_t hash, const char *id)
 {
     s_app_guard_hash = hash;
     s_app_guard_magic = APP_GUARD_MAGIC;
-    /* Record the suspect before the risky open: one crash boot
-     * quarantines this app (manual tap forgives). */
-    if (id && id[0]) suspect_mark("app", id);
+    /* Fail closed when SD is present but suspect record cannot
+     * land; no-SD builtin manual opens still work (RTC guard). */
+    if (id && id[0] && picco_sd_mounted() && !suspect_mark("app", id)) {
+        s_app_guard_magic = 0;
+        s_app_guard_hash = 0;
+        return false;
+    }
+    return true;
 }
 static void app_guard_clear_after_render(void)
 {
@@ -5450,8 +5455,12 @@ static void open_job_run(OpenJob *job)
     s_open_guard = OPEN_GUARD_MAGIC;
     /* Suspect recorded BEFORE the risky open/decode, kept while
      * the reader is up; graceful failure clears it below. */
-    suspect_mark(job->manga ? "manga" : "book", job->path);
-    const char *marked_id = job->path;   /* last suspect recorded */
+    if (!suspect_mark(job->manga ? "manga" : "book", job->path)) {
+        job->err = ESP_FAIL;
+        s_open_guard = 0;
+        return;
+    }
+    const char *marked_id = job->path;
     if (job->sibling_dir != 0) {
         /* Next/prev chapter: probe candidates in order, skipping
          * empty/damaged chapters; if none opens, restore the
@@ -5462,7 +5471,10 @@ static void open_job_run(OpenJob *job)
         job->err = ESP_ERR_NOT_FOUND;
         for (int i = 0; i < job->cand_n; i++) {
             if (open_superseded(job)) break;
-            suspect_mark("manga", job->cands[i].path);
+            if (!suspect_mark("manga", job->cands[i].path)) {
+                job->err = ESP_FAIL;
+                continue;
+            }
             marked_id = job->cands[i].path;
             esp_err_t err = manga_open_and_decode(
                 job, job->cands[i].path, job->cands[i].is_dir,
@@ -5488,7 +5500,11 @@ static void open_job_run(OpenJob *job)
              * The restore decode is risky too, and a restored
              * chapter stays up: its suspect must be the restore
              * path, not the failed target. */
-            suspect_mark("manga", job->restore_path);
+            if (!suspect_mark("manga", job->restore_path)) {
+                job->restored = false;
+                s_open_guard = 0;
+                return;
+            }
             marked_id = job->restore_path;
             job->restored = manga_open_and_decode(
                 job, job->restore_path, !job->restore_cbz,
@@ -5678,7 +5694,11 @@ static bool open_document_ex(const char *path, bool manga_dir,
         /* Worker spawn failed with nothing busy: synchronous open. */
     }
     s_open_guard = OPEN_GUARD_MAGIC;
-    suspect_mark(qkind, path);   /* synchronous open: same record */
+    if (!suspect_mark(qkind, path)) {
+        s_open_guard = 0;
+        toast("Card error - not opening that yet");
+        return false;
+    }
     bool ok = open_document_inner(path, manga_dir, manga_page, show_now);
     if (!ok) suspect_clear_id(qkind, path);
     s_open_guard = 0;
@@ -11631,8 +11651,11 @@ static bool open_app_inner(int i)
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     leave_current_page();
-    app_guard_arm(app_identity_hash(s_apps[i]),
-                  s_apps[i].path[0] ? s_apps[i].path : s_apps[i].type);
+    if (!app_guard_arm(app_identity_hash(s_apps[i]),
+                  s_apps[i].path[0] ? s_apps[i].path : s_apps[i].type)) {
+        toast("Card error - not opening that yet");
+        return false;
+    }
     if (s_page == HUB_HOME || s_page == HUB_APPS) s_app_return = s_page;
     s_apps_focus = i;   /* resume records the app actually opened */
     /* Builtin tiles have no file; a JSON app that happens to use a
@@ -19645,7 +19668,10 @@ static bool hub_open_child(const char *type, bool manual)
     if (manual && quarantined_id("app", type))
         quarantine_forgive("app", type);
     leave_current_page();
-    app_guard_arm(hub_type_hash(type), type);
+    if (!app_guard_arm(hub_type_hash(type), type)) {
+        toast("Card error - not opening that yet");
+        return false;
+    }
     if (strcmp(type, "tetris") == 0) {
         hub_child_used(type, "Tetris", HUB_PLAY, "play", "Play");
         open_tetris(); return true;
@@ -52457,8 +52483,11 @@ static void activate_tile(int idx)
         recent_push(d);
     }
     leave_current_page();
-    if (idx != HI_SLEEP) app_guard_arm(home_tile_hash(idx),
-                                       HOME_LABELS[idx]);
+    if (idx != HI_SLEEP &&
+        !app_guard_arm(home_tile_hash(idx), HOME_LABELS[idx])) {
+        toast("Card error - not opening that yet");
+        return;
+    }
     switch (idx) {
     case HI_CONTINUE: {
         if (s_doc_path[0] && !picco_sd_mounted()) {
