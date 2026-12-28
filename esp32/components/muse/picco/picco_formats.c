@@ -3699,6 +3699,13 @@ esp_err_t picco_fmt_jpeg_file_bw1(const char *path, uint8_t *bw1)
         while (scale < 3 && (jd.width >> scale) > 2048) scale++;
         ctx.gw = jd.width >> scale;
         ctx.gh = jd.height >> scale;
+        if (picco_strip_refuses_landscape(ctx.gw, ctx.gh)) {
+            /* Scaled truncation crossed 1.2: gray path, not OOM. */
+            err = ESP_ERR_NOT_SUPPORTED;
+            free(pool);
+            fclose(f);
+            return err;
+        }
         ctx.rows = (uint8_t *)heap_caps_malloc((size_t)ctx.gw * 16,
                                                MALLOC_CAP_SPIRAM);
         if (!ctx.rows || ctx.gw <= 0 || ctx.gh <= 0) {

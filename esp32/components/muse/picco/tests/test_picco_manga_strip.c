@@ -24,6 +24,11 @@ int main(void)
     /* 960x1600 page (2x screen), top half black, bottom white,
      * fed in 16-row strips like tjpgd MCU rows. */
     static uint8_t bw1[60 * 800];
+    /* Scaled truncation crossing 1.2: unscaled passes, scaled
+     * refuses — caller maps that to NOT_SUPPORTED (gray path). */
+    assert(!picco_strip_refuses_landscape(1472, 1227));
+    assert(picco_strip_refuses_landscape(736, 613));
+    assert(!picco_strip_refuses_landscape(480, 800));
     picco_strip_t s;
     assert(picco_strip_init(&s, bw1, 960, 1600));
     uint8_t *strip = malloc(960 * 16);

@@ -32,12 +32,21 @@ typedef struct {
     int16_t *e0, *e1;      /* dither error rows, 482 each */
 } picco_strip_t;
 
+/* Landscape refusal shared by init and callers: callers must
+ * check the SCALED dims they will pass — truncation can cross
+ * the 1.2 threshold (1472x1227 passes, scaled 736x613 refuses)
+ * and a refusal mapped to NO_MEM never falls back to gray. */
+static inline bool picco_strip_refuses_landscape(int sw, int sh)
+{
+    return sw > 0 && sh > 0 && sw > sh * 12 / 10;
+}
+
 static inline bool picco_strip_init(picco_strip_t *s, uint8_t *bw1,
                                     int sw, int sh)
 {
     memset(s, 0, sizeof(*s));
     if (!bw1 || sw <= 0 || sh <= 0) return false;
-    if (sw > sh * 12 / 10) return false;   /* landscape: rotate path */
+    if (picco_strip_refuses_landscape(sw, sh)) return false;
     s->bw1 = bw1;
     s->sw = sw;
     s->sh = sh;
