@@ -2432,13 +2432,12 @@ esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t c
                ? ESP_OK : ESP_FAIL;
 }
 
-void picco_fmt_forget(const char *src_path)
+void picco_fmt_forget_stat(const char *src_path, size_t size, long mtime)
 {
-    struct stat st;
-    if (!src_path || stat(src_path, &st) != 0 || S_ISDIR(st.st_mode)) return;
+    if (!src_path) return;
     if (!picco_fmt_is_epub(src_path) && !picco_fmt_is_pdf(src_path)) return;
     char cache[96];
-    cache_path_for(src_path, (size_t)st.st_size, (long)st.st_mtime, cache, sizeof(cache));
+    cache_path_for(src_path, size, mtime, cache, sizeof(cache));
     remove(cache);
     char extra[112];
     snprintf(extra, sizeof(extra), "%s.part", cache);
@@ -2462,6 +2461,13 @@ void picco_fmt_forget(const char *src_path)
         snprintf(pim, sizeof(pim), "%s_%d.pim", cache, i);
         remove(pim);   /* no break: a gap must not orphan the rest */
     }
+}
+
+void picco_fmt_forget(const char *src_path)
+{
+    struct stat st;
+    if (!src_path || stat(src_path, &st) != 0 || S_ISDIR(st.st_mode)) return;
+    picco_fmt_forget_stat(src_path, (size_t)st.st_size, (long)st.st_mtime);
 }
 
 /* One book's cache set, keyed by the 8-hex hash cache_path_for

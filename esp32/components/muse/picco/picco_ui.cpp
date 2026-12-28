@@ -15182,6 +15182,9 @@ static void delete_library_item(int idx)
 }
 static void delete_library_item_now(const picco_item_t &it)
 {
+    /* Cache key needs size+mtime: capture before removal, forget after. */
+    struct stat fst;
+    bool have_stat = !it.is_dir && stat(it.path, &fst) == 0;
     bool ok = it.is_dir ? remove_tree(it.path) : remove(it.path) == 0;
     if (picco_reader_forget_after_delete(ok)) {
         /* The Continue card mustn't point at it (or into it). Forget
@@ -15190,7 +15193,9 @@ static void delete_library_item_now(const picco_item_t &it)
         size_t pl = strlen(it.path);
         if (s_doc_path[0] && strncmp(s_doc_path, it.path, pl) == 0 && (s_doc_path[pl] == '\0' || s_doc_path[pl] == '/'))
             forget_continue_doc();
-        picco_fmt_forget(it.path);
+        if (have_stat)
+            picco_fmt_forget_stat(it.path, (size_t)fst.st_size,
+                                  (long)fst.st_mtime);
         picco_reader_forget(it.path);
         picco_lib_note_deleted(it.path, it.is_dir);
         lib_local_changed();
@@ -56507,11 +56512,16 @@ static bool hub_tick_inner(void)
         for (int k = 0; k < 4 && s_del_job.at < s_del_job.n; k++, s_del_job.at++) {
             const char *path = s_del_job.paths[s_del_job.at];
             if (s_del_job.kind != 0) {
+                struct stat fst;
+                bool have_stat = !s_del_job.dirs[s_del_job.at] &&
+                                 stat(path, &fst) == 0;
                 bool removed = s_del_job.dirs[s_del_job.at]
                                    ? remove_tree(path)
                                    : remove(path) == 0;
                 if (picco_reader_forget_after_delete(removed)) {
-                    picco_fmt_forget(path);
+                    if (have_stat)
+                        picco_fmt_forget_stat(path, (size_t)fst.st_size,
+                                              (long)fst.st_mtime);
                     picco_reader_forget(path);
                     picco_lib_note_deleted(path, s_del_job.dirs[s_del_job.at]);
                     s_del_job.done++;

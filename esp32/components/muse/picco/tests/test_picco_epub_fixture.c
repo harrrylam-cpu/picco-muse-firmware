@@ -366,8 +366,19 @@ int main(void)
                                 &info) != ESP_OK);
     assert(!picco_fmt_prog_info(DRM_BOOK, &info, cache, sizeof(cache)));
 
-    /* Forget removes txt + meta (+ prog/staging when present). */
-    picco_fmt_forget(BOOK);
+    /* Forget after delete: the UI captures size+mtime before
+     * removing the book, then forgets with them. Statting after
+     * removal (plain picco_fmt_forget) no-ops, stranding the cache
+     * set to evict live books' caches in prune. */
+    {
+        struct stat bst;
+        assert(stat(BOOK, &bst) == 0);
+        assert(remove(BOOK) == 0);
+        picco_fmt_forget(BOOK);   /* gone: must not crash, cannot key */
+        assert(exists(txt));
+        picco_fmt_forget_stat(BOOK, (size_t)bst.st_size,
+                              (long)bst.st_mtime);
+    }
     assert(!exists(txt));
     assert(!exists(meta));
 

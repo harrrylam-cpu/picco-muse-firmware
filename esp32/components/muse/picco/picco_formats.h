@@ -77,8 +77,13 @@ int picco_fmt_prog_chapters(const char *src_path, uint32_t *chaps, int cap);
  * in PSRAM (caller free()s it). */
 bool picco_fmt_load_picture(const char *path, uint8_t **bw1, int *w, int *h);
 
-/* Removes an EPUB/PDF's text cache and its picture pages (before deleting the book). */
+/* Removes an EPUB/PDF's text cache and its picture pages. The cache
+ * key folds in the source size+mtime, so a caller deleting the book
+ * must capture those BEFORE removal and pass them to
+ * picco_fmt_forget_stat after it lands; picco_fmt_forget stats the
+ * source itself and no-ops once the book is gone. */
 void picco_fmt_forget(const char *src_path);
+void picco_fmt_forget_stat(const char *src_path, size_t size, long mtime);
 
 /* Bound the text cache: keep the newest keep_sets book sets
  * (.txt/.prog + sidecars + picture pages, deleted whole so no
