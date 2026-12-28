@@ -298,6 +298,12 @@ int main(void)
     assert(picco_bmp_palette_entries(1, 0, 40, 62) == 2);
     assert(picco_bmp_palette_entries(8, 0, 40, 54) == 0);
     assert(picco_bmp_palette_entries(24, 0, 40, 54) == 0);
+    /* A dib_size near 2^32 wraps 14 + dib_size small: the header
+     * used to pass and the palette read wrapped to the file
+     * header, rendering garbage colours as a good page. */
+    assert(!picco_bmp_header_ok(8, 8, 8, 1, 0, 0xFFFFFFF2u, 54, 54 + 8));
+    assert(picco_bmp_palette_entries(8, 0, 0xFFFFFFF2u, 54) == 0);
+    assert(!picco_bmp_header_ok(8, 8, 8, 1, 0, 124, 54, 54 + 8));
     /* Sub-byte pixel unpack: MSB first within each byte. */
     {
         const uint8_t row1[] = {0xB2};        /* 10110010 */

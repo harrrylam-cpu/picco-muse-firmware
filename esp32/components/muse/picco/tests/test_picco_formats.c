@@ -202,6 +202,9 @@ int main(void)
     assert(picco_manga_bytes_decodable(bmp1, sizeof(bmp1)));
     bmp1[28] = 15;                                  /* unsupported bpp */
     assert(!picco_manga_bytes_decodable(bmp1, sizeof(bmp1)));
+    bmp1[28] = 24;                                  /* dib_size wraps */
+    bmp1[14] = 0xF2; bmp1[15] = 0xFF; bmp1[16] = 0xFF; bmp1[17] = 0xFF;
+    assert(!picco_manga_bytes_decodable(bmp1, sizeof(bmp1)));
     assert(!picco_manga_bytes_decodable(NULL, 0));
 
     /* Duplicate first pages: sync conversion renames a progressive

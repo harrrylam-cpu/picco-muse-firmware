@@ -355,7 +355,8 @@ static inline bool picco_manga_bytes_decodable(const uint8_t *img,
                  (bpp == 1 || bpp == 4 || bpp == 8 || bpp == 24 ||
                   bpp == 32);
     if (!direct && !plain) return false;
-    if (dib < 40 || data_off < 14u + dib) return false;
+    if (dib < 40 || data_off < 14u || dib > data_off - 14u)
+        return false;   /* 14 + dib wraps for dib near 2^32 */
     if (compression == 3) {
         if (data_off < 66 || len < 66) return false;
         uint32_t m[3];

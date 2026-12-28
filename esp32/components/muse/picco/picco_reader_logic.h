@@ -267,7 +267,11 @@ static inline int picco_bmp_palette_entries(int bpp, uint32_t colors_used,
                                             uint32_t dib_size,
                                             uint32_t data_off)
 {
-    if (bpp > 8 || dib_size < 40 || data_off < 14u + dib_size) return 0;
+    /* Overflow-safe: a dib_size near 2^32 wraps 14 + dib_size
+     * small, and the palette then reads from the file header. */
+    if (bpp > 8 || dib_size < 40 || data_off < 14u ||
+        dib_size > data_off - 14u)
+        return 0;
     int max_entries = 1 << bpp;
     /* Clamp before the cast: colors_used past 2^31 wrapped
      * negative and skipped the palette entirely. */
@@ -351,7 +355,8 @@ static inline bool picco_bmp_header_ok(int32_t w, int32_t h, int bpp,
                  (bpp == 1 || bpp == 4 || bpp == 8 || bpp == 24 ||
                   bpp == 32);
     if (!direct && !plain) return false;
-    if (dib_size < 40 || data_off < 14u + dib_size) return false;
+    if (dib_size < 40 || data_off < 14u || dib_size > data_off - 14u)
+        return false;   /* 14 + dib_size wraps for dib_size near 2^32 */
     /* BI_BITFIELDS masks live at 54..65: pixels must start past
      * them, and the file must hold them. */
     if (compression == 3 && (data_off < 66 || file_size < 66))
