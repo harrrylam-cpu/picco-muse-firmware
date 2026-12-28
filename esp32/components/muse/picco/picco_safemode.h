@@ -38,6 +38,11 @@ bool picco_safemode_active(void);
  * Crash quarantine keys off this, independent of the counter:
  * a clean reboot mid-open must never quarantine good content. */
 bool picco_safemode_crash_reset(void);
+/* UI watchdog only: mark this restart as a wedge crash before
+ * esp_restart(), so the next boot counts it toward safe mode and
+ * quarantines the suspect like a panic. RTC memory: survives the
+ * software reset, not a power loss (which breaks the loop anyway). */
+void picco_safemode_note_ui_wedge(void);
 /* Consecutive unproven start-ups, including this one. */
 int picco_safemode_bad_boots(void);
 /* "3 unhealthy boots" / "side button held" / "" when not in safe mode. */

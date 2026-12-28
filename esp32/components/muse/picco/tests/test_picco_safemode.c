@@ -78,6 +78,30 @@ int main(void)
         assert(bad == LIMIT);
     }
 
+    /* UI-watchdog restart is a software reset (ESP_RST_SW), which
+     * used to classify clean: a wedge loop never counted toward
+     * safe mode and its suspect was cleared, not quarantined.
+     * The wedge marker must classify as a crash. */
+    assert(picco_safemode_classify(false, false, true) ==
+           PICCO_SAFE_RESET_CRASH);
+    assert(picco_safemode_classify(false, true, true) ==
+           PICCO_SAFE_RESET_CRASH);
+    assert(picco_safemode_classify(true, false, false) ==
+           PICCO_SAFE_RESET_CRASH);
+    assert(picco_safemode_classify(false, true, false) ==
+           PICCO_SAFE_RESET_BROWNOUT);
+    assert(picco_safemode_classify(false, false, false) ==
+           PICCO_SAFE_RESET_CLEAN);
+    /* Simulated wedge loop reaches the limit like a panic loop. */
+    {
+        uint8_t bad = 0;
+        for (int i = 0; i < LIMIT; i++)
+            bad = picco_safemode_next_bad(PICCO_SAFE_STORED_OK, bad,
+                    picco_safemode_classify(false, false, true),
+                    LIMIT, &store);
+        assert(bad == LIMIT);
+    }
+
     printf("safemode ok\n");
     return 0;
 }

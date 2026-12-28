@@ -14,6 +14,19 @@ typedef enum {
     PICCO_SAFE_RESET_BROWNOUT,    /* power problem: neutral */
 } picco_safe_reset_t;
 
+/* Classify this boot. ui_wedge: the UI watchdog restarted a wedged
+ * UI task -- esp_restart() reports ESP_RST_SW, indistinguishable
+ * from a clean restart, so without the marker a wedge loop never
+ * counted toward safe mode and its suspect was cleared instead of
+ * quarantined. A wedge is a crash whatever the reset reason says. */
+static inline picco_safe_reset_t picco_safemode_classify(
+    bool crash_reason, bool brownout, bool ui_wedge)
+{
+    if (crash_reason || ui_wedge) return PICCO_SAFE_RESET_CRASH;
+    if (brownout) return PICCO_SAFE_RESET_BROWNOUT;
+    return PICCO_SAFE_RESET_CLEAN;
+}
+
 typedef enum {
     PICCO_SAFE_STORED_OK = 0,     /* counter read back fine */
     PICCO_SAFE_STORED_ABSENT,     /* first boot / cleared: counter is 0 */

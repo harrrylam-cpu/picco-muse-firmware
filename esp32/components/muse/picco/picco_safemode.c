@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "driver/gpio.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -29,6 +30,10 @@ static bool s_cleared;        /* counter already cleared this boot */
 static uint8_t s_bad;
 static bool s_unreadable;
 static char s_reason[48];
+#define UI_WEDGE_MAGIC 0x55495744u   /* "UIWD" */
+static RTC_NOINIT_ATTR uint32_t s_ui_wedge_magic;
+
+void picco_safemode_note_ui_wedge(void) { s_ui_wedge_magic = UI_WEDGE_MAGIC; }
 
 static bool bad_store(uint8_t bad)
 {
@@ -94,13 +99,18 @@ bool picco_safemode_boot_check(void)
      * power problem safe mode cannot fix, so it is neutral: it neither
      * counts toward safe mode nor clears a prior crash count. */
     esp_reset_reason_t rr = esp_reset_reason();
-    bool crash = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
-                 rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
+    bool crash_reason = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
+                        rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
+    /* Consume the wedge marker either way: it describes the boot
+     * that just ended, never a later clean restart. */
+    bool ui_wedge = s_ui_wedge_magic == UI_WEDGE_MAGIC;
+    s_ui_wedge_magic = 0;
+    if (ui_wedge)
+        ESP_LOGE(TAG, "previous boot ended in a UI watchdog restart");
+    picco_safe_reset_t reset = picco_safemode_classify(
+        crash_reason, rr == ESP_RST_BROWNOUT, ui_wedge);
+    bool crash = reset == PICCO_SAFE_RESET_CRASH;
     s_crash_reset = crash;
-    picco_safe_reset_t reset = crash ? PICCO_SAFE_RESET_CRASH
-                               : rr == ESP_RST_BROWNOUT
-                                   ? PICCO_SAFE_RESET_BROWNOUT
-                                   : PICCO_SAFE_RESET_CLEAN;
     bool store_needed = false;
     s_bad = picco_safemode_next_bad(stored, s_bad, reset,
                                     PICCO_SAFEMODE_BAD_LIMIT,

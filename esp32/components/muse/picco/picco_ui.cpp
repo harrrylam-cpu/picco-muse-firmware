@@ -15738,6 +15738,10 @@ static void ui_wdt_cb(void *)
     if (!hb || s_sleeping || s_ui_wdt_exempt) return;
     if (esp_timer_get_time() - hb > 30000000LL) {
         ESP_LOGE("picco.ui", "UI watchdog: no hub tick for 30s, restarting");
+        /* esp_restart() alone reads as a clean reset next boot:
+         * mark the wedge so it counts toward safe mode and the
+         * suspect quarantines instead of auto-resuming forever. */
+        picco_safemode_note_ui_wedge();
         esp_restart();
     }
 }
