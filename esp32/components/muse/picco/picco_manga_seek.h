@@ -308,7 +308,10 @@ static inline bool picco_manga_render_unseen(int err)
     return err != 0 && err != 0x101 && err != 0x102;
 }
 
-/* Folder JPEG whole-file load outcome. A page over the 8 MiB cap
+/* Folder JPEG whole-file load outcome. A page over the 2 MiB
+ * feasible cap (whole file beside gray+decode in ~2.7 MB heap;
+ * strip decoder streams larger pages fine, this is only its
+ * refused-page fallback)
  * (landscape spread / progressive / EXIF-rotated scanlation pages
  * the strip decoder refused) is a deterministic refusal, not OOM:
  * labelling it NO_MEM made the caller drop its prefetch cache and
@@ -319,7 +322,7 @@ static inline bool picco_manga_render_unseen(int err)
 static inline int picco_manga_jpeg_load_err(long sz, bool alloc_ok)
 {
     if (sz <= 0) return -1;
-    if (sz > 8L * 1024L * 1024L) return 0x106;
+    if (sz > 2L * 1024L * 1024L) return 0x106;
     if (!alloc_ok) return 0x101;
     return 0;
 }

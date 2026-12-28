@@ -3714,7 +3714,9 @@ esp_err_t picco_fmt_jpeg_file_bw1(const char *path, uint8_t *bw1)
         }
         ctx.rows = (uint8_t *)heap_caps_malloc((size_t)ctx.gw * 16,
                                                MALLOC_CAP_SPIRAM);
-        if (!ctx.rows || ctx.gw <= 0 || ctx.gh <= 0) {
+        if (ctx.gw <= 0 || ctx.gh <= 0) {
+            err = ESP_ERR_NOT_SUPPORTED;   /* deterministic dims, gray fallback */
+        } else if (!ctx.rows) {
             err = ESP_ERR_NO_MEM;
         } else if (!picco_strip_init(&ctx.strip, bw1, ctx.gw, ctx.gh)) {
             err = ESP_ERR_NO_MEM;
