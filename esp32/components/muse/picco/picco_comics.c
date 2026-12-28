@@ -2800,7 +2800,12 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
         }
     }
     const bool zoom = cx >= 0 && cy >= 0;
-    const int dw = zoom ? w * 2 : w, dh = zoom ? h * 2 : h;
+    /* GIF box-average scratch is 6 B/px: at zoom 2x it alone can
+     * pass feasible heap and fail NO_MEM deterministically.
+     * Decode GIF at fit size; zoom crop then shows the full strip
+     * instead of a blank retry. */
+    const int dw = (zoom && !is_gif) ? w * 2 : w;
+    const int dh = (zoom && !is_gif) ? h * 2 : h;
     uint8_t *gray = heap_caps_malloc((size_t)dw * dh,
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int16_t *e0 = heap_caps_calloc(w + 2, sizeof(int16_t),
@@ -2813,17 +2818,21 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
         if (is_png) {
             derr = picco_fmt_png_file_sized(img_path, gray, dw, dh);
         } else if (is_gif) {
-            /* GIF bytes + box-average scratch, PSRAM. A strip past
-             * 2 MB is not a strip: undecodable, not OOM-blank. */
+            /* GIF bytes + box-average scratch, PSRAM. Decode
+             * reduced so file+scratch fits heap (a big strip
+             * alloc-failed NO_MEM and retried forever); past the
+             * feasible cap is undecodable, not OOM-blank. */
             derr = ESP_FAIL;
-            if (size <= 2 * 1024 * 1024) {
+            int rdw = 0, rdh = 0;
+            if (picco_comics_gif_fit((size_t)size, dw, dh,
+                                     &rdw, &rdh)) {
                 uint8_t *img = heap_caps_malloc(
                     (size_t)size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
                 uint32_t *sums = heap_caps_malloc(
-                    (size_t)dw * dh * sizeof(uint32_t),
+                    (size_t)rdw * rdh * sizeof(uint32_t),
                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
                 uint16_t *counts = heap_caps_malloc(
-                    (size_t)dw * dh * sizeof(uint16_t),
+                    (size_t)rdw * rdh * sizeof(uint16_t),
                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
                 uint8_t *lzw = heap_caps_malloc(
                     PICCO_COMICS_GIF_LZW_BYTES,
@@ -2835,11 +2844,20 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
                     bool read_ok = f &&
                         fread(img, 1, (size_t)size, f) == (size_t)size;
                     if (f) fclose(f);
-                    if (!read_ok) derr = ESP_ERR_NO_MEM;
+                    if (!read_ok) derr = ESP_ERR_TIMEOUT;   /* SD hiccup: transient, not OOM/.bad */
                     else if (picco_comics_gif_gray(img, (size_t)size,
-                                                   gray, dw, dh,
-                                                   sums, counts, lzw))
+                                                   gray, rdw, rdh,
+                                                   sums, counts, lzw)) {
+                        /* Nearest-neighbour upscale in place,
+                         * descending: src index <= dst index. */
+                        if (rdw != dw || rdh != dh)
+                            for (int y = dh - 1; y >= 0; y--)
+                                for (int x = dw - 1; x >= 0; x--)
+                                    gray[y * dw + x] =
+                                        gray[(y * rdh / dh) * rdw +
+                                             x * rdw / dw];
                         derr = ESP_OK;
+                    }
                 }
                 free(img);
                 free(sums);
@@ -2849,7 +2867,7 @@ static picco_comic_render_t render_bw1_impl(const char *img_path,
         } else {
             derr = picco_fmt_jpeg_file_sized(img_path, gray, dw, dh);
         }
-        if (derr == ESP_ERR_NO_MEM) {
+        if (derr == ESP_ERR_NO_MEM || derr == ESP_ERR_TIMEOUT) {
             rc = PICCO_COMIC_RENDER_TRANSIENT;   /* retry, never .bad */
         } else if (derr != ESP_OK) {
             rc = PICCO_COMIC_RENDER_UNDECODABLE;

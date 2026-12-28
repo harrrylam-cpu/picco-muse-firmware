@@ -1300,6 +1300,23 @@ int main(void)
                                                3, NULL));
     }
 
+    /* GIF fit: file + 6 B/px scratch + LZW must stay feasible.
+     * A 1.5 MB strip at 480x500 used to alloc-fail NO_MEM and
+     * retry forever; decode reduced instead. Past the cap is a
+     * deterministic reject (.bad), never a retry. */
+    {
+        int rdw = 0, rdh = 0;
+        CHECK(picco_comics_gif_fit(100 * 1024, 480, 500, &rdw, &rdh) &&
+              rdw == 480 && rdh == 500);
+        CHECK(picco_comics_gif_fit(1536 * 1024, 480, 500, &rdw, &rdh) &&
+              rdw > 0 && rdw < 480 && rdh > 0 && rdh < 500 &&
+              1536u * 1024u + 6u * (unsigned)(rdw * rdh) +
+                  PICCO_COMICS_GIF_LZW_BYTES <= 1792u * 1024u);
+        CHECK(!picco_comics_gif_fit(2 * 1024 * 1024, 480, 500,
+                                    &rdw, &rdh));
+        CHECK(!picco_comics_gif_fit(0, 480, 500, &rdw, &rdh));
+    }
+
     /* Garfield-like GIF strip (720x206, left black right white):
      * decodes fitted, never OOM-blank. Harry 2026-12-22.
      * Rotated to fit 480x500: left half lands in the top band,

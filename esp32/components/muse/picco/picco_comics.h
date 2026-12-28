@@ -246,6 +246,35 @@ bool picco_comics_sniff_decodable(picco_md_img_t kind, bool gif,
  * runs on a 10-16 KB worker stack — a GIF comic/manga page wrote
  * below its task stack. Pure, host-tested. */
 #define PICCO_COMICS_GIF_LZW_BYTES (4096 * 4)
+
+/* Comics GIF decode dims: whole file + box-average scratch
+ * (6 B/px) + LZW held beside gray and retained caches. At
+ * 480x500 scratch alone is 1.44 MB, so a strip past ~300 KB
+ * alloc-failed NO_MEM and retried forever, never earning .bad.
+ * Decode reduced as the file grows so file+scratch+LZW stays
+ * under the feasible budget; past it is deterministic. Pure. */
+#define PICCO_COMICS_GIF_BUDGET_BYTES (1792u * 1024u)
+static inline bool picco_comics_gif_fit(size_t size, int dw, int dh,
+                                        int *rdw, int *rdh)
+{
+    if (size == 0 || dw <= 0 || dh <= 0 || !rdw || !rdh) return false;
+    if (size + PICCO_COMICS_GIF_LZW_BYTES >=
+        PICCO_COMICS_GIF_BUDGET_BYTES)
+        return false;
+    size_t avail = PICCO_COMICS_GIF_BUDGET_BYTES - size -
+                   PICCO_COMICS_GIF_LZW_BYTES;
+    int rw = dw, rh = dh;
+    while (6u * (size_t)rw * (size_t)rh > avail) {
+        if (rw <= 60) return false;
+        rw = rw * 3 / 4;
+        rh = dh * rw / dw;
+        if (rh < 1) rh = 1;
+    }
+    *rdw = rw;
+    *rdh = rh;
+    return true;
+}
+
 bool picco_comics_gif_gray(const uint8_t *data, size_t len,
                            uint8_t *gray, int W, int H,
                            uint32_t *sums, uint16_t *counts,
