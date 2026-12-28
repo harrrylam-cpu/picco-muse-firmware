@@ -18440,6 +18440,18 @@ static int s_draw_page;            /* gallery page, 9 per page */
 static int s_draw_last_x = -1, s_draw_last_y = -1;
 static bool s_draw_dirty;       /* canvas changed since save/load */
 static bool s_draw_draft_dirty; /* canvas differs from draft file */
+static bool s_draw_draft_unknown; /* draft exists, unreadable */
+static bool draw_draft_remove_checked(void)
+{
+    remove("/sdcard/drawings/.draft.pdr");
+    remove("/sdcard/drawings/.draft.pdr.bak");
+    struct stat st;
+    bool gone = stat("/sdcard/drawings/.draft.pdr", &st) != 0 &&
+                stat("/sdcard/drawings/.draft.pdr.bak", &st) != 0;
+    s_draw_draft_dirty = !gone;
+    if (gone) s_draw_draft_unknown = false;
+    return gone;
+}
 static int64_t s_draw_clear_armed_until_us;
 static char s_draw_load_armed[64];
 static int64_t s_draw_load_armed_until_us;
@@ -18791,7 +18803,7 @@ static void draw_draft_save(void)
 {
     /* Unsaved canvas survives sleep/Home/reboot: draft file is
      * hidden from the gallery scan (name is not draw-*.pdr). */
-    if (!s_draw_bits || !picco_sd_mounted() ||
+    if (!s_draw_bits || !picco_sd_mounted() || s_draw_draft_unknown ||
         picco_usbdrive_state() != PICCO_USBDRIVE_OFF)
         return;
     enum picco_draw_draft_action act = picco_draw_draft_action(
@@ -18861,8 +18873,18 @@ static void open_draw(void)
                     toast("Draft restored");
                 }
                 free(buf);
+            } else {
+                s_draw_draft_unknown = true;
             }
             fclose(f);
+            if (!s_draw_dirty) s_draw_draft_unknown = true;
+        } else {
+            struct stat st;
+            s_draw_draft_unknown =
+                (stat("/sdcard/drawings/.draft.pdr", &st) == 0 &&
+                 st.st_size > 0) ||
+                (stat("/sdcard/drawings/.draft.pdr.bak", &st) == 0 &&
+                 st.st_size > 0);
         }
     }
     s_draw_gallery = false;
@@ -18923,9 +18945,7 @@ static void draw_save(void)
     free(out);
     if (ok && rename(part, path) == 0) {
         s_draw_dirty = false;
-        s_draw_draft_dirty = false;
-        remove("/sdcard/drawings/.draft.pdr");
-        remove("/sdcard/drawings/.draft.pdr.bak");
+        draw_draft_remove_checked();
         toast("Saved! Dash loves it");
     } else { remove(part); toast("Couldn't save the drawing"); }
 }
@@ -18953,9 +18973,7 @@ static void draw_load(const char *name)
         /* Loaded drawing replaces the draft: stale draft must not
          * resurrect over it later. */
         if (picco_usbdrive_state() == PICCO_USBDRIVE_OFF) {
-            remove("/sdcard/drawings/.draft.pdr");
-            remove("/sdcard/drawings/.draft.pdr.bak");
-            s_draw_draft_dirty = false;
+            draw_draft_remove_checked();
         } else s_draw_draft_dirty = true;
         s_draw_last_x = -1;
         s_draw_load_armed[0] = '\0';
@@ -19025,9 +19043,7 @@ static void draw_action(int row)
             s_draw_clear_armed_until_us = 0;
             picco_draw_clear(s_draw_bits);
             s_draw_dirty = false;
-            s_draw_draft_dirty = false;
-            remove("/sdcard/drawings/.draft.pdr");
-            remove("/sdcard/drawings/.draft.pdr.bak");
+            draw_draft_remove_checked();
             s_draw_last_x = -1;
             toast("Fresh page!");
         }
@@ -19246,6 +19262,7 @@ static void hub_drag_impl(int x, int y, bool down)
     s_draw_last_y = cy;
     s_draw_dirty = true;
     s_draw_draft_dirty = true;
+    s_draw_draft_unknown = false;  /* user chose a new canvas */
     s_draw_clear_armed_until_us = 0;
     request_draw();
 }
