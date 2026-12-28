@@ -4050,7 +4050,7 @@ static uint8_t *dir_first_jpeg(const char *dir, size_t *out_len, int depth, bool
         if (snprintf(path, sizeof(path), "%s/%s", dir, c->images[i]) >= (int)sizeof(path))
             continue;
         size_t len = 0;
-        img = file_bytes(path, 4 * 1024 * 1024, &len, oom);
+        img = file_bytes(path, PICCO_COVER_FILE_MAX_BYTES, &len, oom);
         if (!img && oom && *oom) break;
         if (img && !picco_fmt_image_decodable(img, len)) {
             free(img);
@@ -4187,7 +4187,7 @@ static esp_err_t cover_bw1_locked(const char *path, bool is_dir, uint8_t *bw1, i
     if (is_dir) jpg = dir_first_jpeg(path, &len, 0, &extract_oom);
     else if (picco_fmt_is_epub(path)) jpg = epub_cover_jpeg(path, &len, &extract_oom);
     else if (picco_fmt_is_cbz(path)) jpg = cbz_first_jpeg(path, &len, &extract_oom);
-    else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".jfif") || has_ext(path, ".jpe") || has_ext(path, ".png")) jpg = file_bytes(path, 4 * 1024 * 1024, &len, &extract_oom);
+    else if (has_ext(path, ".jpg") || has_ext(path, ".jpeg") || has_ext(path, ".jfif") || has_ext(path, ".jpe") || has_ext(path, ".png")) jpg = file_bytes(path, PICCO_COVER_FILE_MAX_BYTES, &len, &extract_oom);
     if (!jpg) {
         /* Extraction OOM is transient: no 15-min negative cache
          * (same policy as decode OOM below). Only a source that

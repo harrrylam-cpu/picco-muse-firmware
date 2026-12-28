@@ -304,6 +304,15 @@ int main(void)
     assert(!picco_pdf_feasible(6u * 1024u * 1024u));
     assert(!picco_pdf_feasible(0));
 
+    /* Cover-file feasibility: standalone/dir covers hold the whole
+     * image in PSRAM, so past 2 MiB they must refuse as oversize
+     * (next candidate, negative cache), never as transient OOM. */
+    assert(picco_cover_file_feasible(1));
+    assert(picco_cover_file_feasible(2u * 1024u * 1024u));
+    assert(!picco_cover_file_feasible(2u * 1024u * 1024u + 1u));
+    assert(!picco_cover_file_feasible(4u * 1024u * 1024u));
+    assert(!picco_cover_file_feasible(0));
+
     /* Multi-disk EOCD rejected; single-disk accepted. */
     assert(picco_zip_eocd_ok(0, 0, 12, 12));
     assert(!picco_zip_eocd_ok(1, 0, 12, 12));
