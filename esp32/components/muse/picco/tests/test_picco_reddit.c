@@ -1400,6 +1400,17 @@ int main(void)
         CHECK(strcmp(posts[3].body, "whole spoiler") == 0);
     }
 
+    /* Hung-worker abandonment: a stale generation must never
+     * apply results, and the detail arena may only be freed
+     * once no worker (stale included) is alive. */
+    CHECK(picco_reddit_gen_current(3, 3));
+    CHECK(!picco_reddit_gen_current(3, 4));
+    CHECK(picco_reddit_arena_may_free(0, true, false));
+    CHECK(!picco_reddit_arena_may_free(1, true, false));
+    CHECK(!picco_reddit_arena_may_free(2, true, false));
+    CHECK(!picco_reddit_arena_may_free(0, false, false));
+    CHECK(!picco_reddit_arena_may_free(0, true, true));
+
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");
     return failures ? 1 : 0;

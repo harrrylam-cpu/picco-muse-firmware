@@ -26,6 +26,19 @@ enum { PICCO_REDDIT_ASK = 0, PICCO_REDDIT_PICS = 1 };
                                        * too few; device loops offset
                                        * batches on old Code.gs) */
 #define PICCO_REDDIT_TOP_CACHE 4      /* per-post cached top comments */
+/* Hung-worker abandonment (gen bumped, replacement spawned):
+ * the stale worker must apply nothing to shared state, and the
+ * detail arena is freed only when no worker at all is alive. */
+static inline bool picco_reddit_gen_current(int job_gen, int cur_gen)
+{
+    return job_gen == cur_gen;
+}
+static inline bool picco_reddit_arena_may_free(int workers_alive,
+                                               bool pending_free,
+                                               bool detail_open)
+{
+    return workers_alive <= 0 && pending_free && !detail_open;
+}
 typedef struct {
     char text[1536];  /* exact comment text (wording untouched;
                        * longer than the old 640 cap that cut

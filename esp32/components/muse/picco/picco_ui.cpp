@@ -1170,11 +1170,15 @@ static int s_reddit_pending_turn = 0;  /* Next/Prev during fetch */
 /* Packed detail arena: heap transient (57,344B), allocated on
  * detail open, freed on Back/exit. Was 159,600B static forever.
  * Posts stay resident: scroll preserved, Back instant. */
+static volatile int s_reddit_workers = 0;  /* incl. abandoned */
 static unsigned char *s_reddit_detail_arena = nullptr;
 static bool s_reddit_arena_pending_free = false;
 static bool reddit_detail_arena_ensure(void)
 {
-    if (s_reddit_detail_arena) return true;
+    if (s_reddit_detail_arena) {
+        s_reddit_arena_pending_free = false;  /* reused, not freed */
+        return true;
+    }
     s_reddit_detail_arena = (unsigned char *)heap_caps_malloc(
         PICCO_REDDIT_DETAIL_ARENA, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_reddit_detail_arena) return false;
@@ -1191,7 +1195,9 @@ static void reddit_detail_arena_reset(void)
 }
 static void reddit_detail_arena_release(bool worker_busy)
 {
-    if (worker_busy) { s_reddit_arena_pending_free = true; return; }
+    if (worker_busy || s_reddit_workers > 0) {
+        s_reddit_arena_pending_free = true; return;
+    }
     free(s_reddit_detail_arena);
     s_reddit_detail_arena = nullptr;
     s_reddit_arena_pending_free = false;
@@ -7938,6 +7944,13 @@ static void reddit_worker(void *arg)
     int comments_offset = job->comments_offset;
     bool auto_comments = job->auto_comments;
     delete job;
+    /* Abandoned after a >120s hang: gen no longer current means
+     * a replacement owns all shared Reddit state; this worker
+     * must apply nothing (posts/arena/top-cache/status/turns)
+     * and free only its own staging. Checked after every fetch. */
+    auto stale = [&]() {
+        return !picco_reddit_gen_current(gen, s_reddit_gen);
+    };
     char err[128] = {0};
     /* Fetch staging: heap transient, freed at job end (was 20
      * posts static EXT_RAM forever). */
@@ -7950,7 +7963,8 @@ static void reddit_worker(void *arg)
                 sizeof(err));
     ESP_LOGI("picco.reddit", "worker mode=%d fetch_list=%d", mode,
              (int)fetch_list);
-    if (comments_offset >= 0 && s_reddit_at < s_reddit_count &&
+    if (!stale() && comments_offset >= 0 &&
+        s_reddit_at < s_reddit_count &&
         s_reddit_detail_at == s_reddit_at) {
         /* Comments in 32 batches (Harry: 8 was too few). Old
          * Code.gs returns 8 per call, so loop offset batches
@@ -7968,7 +7982,8 @@ static void reddit_worker(void *arg)
                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!stage || !reddit_detail_arena_ensure())
             failed = true;
-        while (!failed && added < PICCO_REDDIT_MAX_COMMENTS &&
+        while (!failed && !stale() &&
+               added < PICCO_REDDIT_MAX_COMMENTS &&
                s_reddit_detail_count + added <
                    REDDIT_DETAIL_MAX_COMMENTS) {
             int room = PICCO_REDDIT_MAX_COMMENTS - added;
@@ -7982,12 +7997,13 @@ static void reddit_worker(void *arg)
             int n = picco_reddit_fetch_comments_page(
                 &s_reddit_posts[s_reddit_at], stage, room, offset,
                 &batch_more, &consumed);
+            if (stale()) break;  /* apply nothing */
             if (n < 0) { failed = true; break; }
             if (consumed > 0) offset += consumed;
             else if (n > 0) offset += n;
             more = batch_more;
             int w = 0;
-            for (int i = 0; i < n; i++) {
+            for (int i = 0; i < n && !stale(); i++) {
                 bool dup = false;
                 for (int j = 0; j < base + w && !dup; j++)
                     dup = strcmp(stage[i].author,
@@ -8012,6 +8028,7 @@ static void reddit_worker(void *arg)
             if (!more || consumed == 0) break;
         }
         free(stage);
+        if (!stale()) {
         if (pool_full) more = false;
         s_reddit_detail_offset = offset;
         if (added > 0) {
@@ -8076,7 +8093,8 @@ static void reddit_worker(void *arg)
                     sizeof(s_reddit_status));
             err[0] = '\0';
         }
-    } else if (fetch_list && append && more) {
+        }
+    } else if (!stale() && fetch_list && append && more) {
         /* Endless: next page appended, read/dupes never repeat. */
         bool from_reddit = false;
         char next_after[24] = "";
@@ -8084,6 +8102,7 @@ static void reddit_worker(void *arg)
                                         sizeof(err), &from_reddit,
                                         s_reddit_after, next_after,
                                         sizeof(next_after));
+        if (stale()) n = 0, err[0] = '\0', next_after[0] = '\0';
         if (n != 0 && next_after[0])
             /* Valid page (even no usable posts): advance cursor.
              * A failed page (n==0, no cursor) keeps the old one. */
@@ -8138,7 +8157,7 @@ static void reddit_worker(void *arg)
                     }
                 }
             }
-            for (int i = 0; i < n &&
+            for (int i = 0; i < n && !stale() &&
                             s_reddit_count < PICCO_REDDIT_MAX_POSTS; i++) {
                 if (reddit_is_read(more[i])) continue;
                 bool dup = false;
@@ -8160,13 +8179,13 @@ static void reddit_worker(void *arg)
                  * honest status instead of claiming a live feed. */
                 strlcpy(s_reddit_status, err, sizeof(s_reddit_status));
             err[0] = '\0';
-        } else {
+        } else if (!stale()) {
             s_reddit_list_advance = false;
             if (n < 0 && s_reddit_after[0]) err[0] = '\0';
             else if (err[0])
                 strlcpy(s_reddit_status, err, sizeof(s_reddit_status));
         }
-    } else if (fetch_list && more) {
+    } else if (!stale() && fetch_list && more) {
         strlcpy(s_reddit_status, "Loading posts...",
                 sizeof(s_reddit_status));
         request_draw();
@@ -8177,10 +8196,12 @@ static void reddit_worker(void *arg)
             char next_after[24] = "";
             /* Accumulate unread across pages: fetching page 2 over
              * page 1 threw its unread headlines away. */
+            if (stale()) break;
             int got = picco_reddit_fetch_page(
                 mode, more, 20, err, sizeof(err),
                 &from_reddit, s_reddit_after, next_after,
                 sizeof(next_after));
+            if (stale()) { n = 0; err[0] = '\0'; break; }
             if (got < 0) {
                 /* Valid reply, nothing usable (empty / all-video
                  * pics page): advance and try the next page. */
@@ -8194,7 +8215,7 @@ static void reddit_worker(void *arg)
             strlcpy(s_reddit_after, next_after,
                     sizeof(s_reddit_after));
             err[0] = '\0';
-            for (int i = 0; i < got && n < 20; i++) {
+            for (int i = 0; i < got && n < 20 && !stale(); i++) {
                 if (reddit_is_read(more[i])) continue;
                 char k1[24], k2[24];
                 reddit_post_key(more[i], k1, sizeof(k1));
@@ -8208,6 +8229,7 @@ static void reddit_worker(void *arg)
             if (n >= 5 || !s_reddit_after[0]) break;
             /* mostly read already: pull the next page at once */
         }
+        if (stale()) { n = 0; err[0] = '\0'; }
         if (n > 0) s_reddit_from_reddit = from_reddit;
         if (n > 0) {
             s_reddit_count = n;
@@ -8222,8 +8244,8 @@ static void reddit_worker(void *arg)
         }
         if (err[0]) strlcpy(s_reddit_status, err, sizeof(s_reddit_status));
     }
-    if (comments_offset < 0) s_reddit_img_ok = false;
-    if (comments_offset < 0 && s_reddit_detail &&
+    if (comments_offset < 0 && !stale()) s_reddit_img_ok = false;
+    if (!stale() && comments_offset < 0 && s_reddit_detail &&
         mode == PICCO_REDDIT_ASK && s_reddit_count > 0 &&
         s_reddit_at < s_reddit_count) {
         char key[24];
@@ -8232,19 +8254,33 @@ static void reddit_worker(void *arg)
         if (!s_reddit_top_loaded ||
             strcmp(key, s_reddit_top_key) != 0) {
             bool loaded = false;
-            int c = picco_reddit_fetch_comments(
-                &s_reddit_posts[s_reddit_at], s_reddit_top,
-                PICCO_REDDIT_TOP_CACHE, &loaded);
-            strlcpy(s_reddit_top_key, key,
-                    sizeof(s_reddit_top_key));
-            s_reddit_top_count = c;
-            s_reddit_top_loaded = loaded;
-            if (!c && !err[0])
+            /* Stage locally: fetching straight into the shared
+             * cache let an abandoned worker overwrite the
+             * replacement's top comments mid-fetch. */
+            picco_reddit_comment_t *stage =
+                (picco_reddit_comment_t *)heap_caps_malloc(
+                    PICCO_REDDIT_TOP_CACHE *
+                        sizeof(picco_reddit_comment_t),
+                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            int c = stage ? picco_reddit_fetch_comments(
+                &s_reddit_posts[s_reddit_at], stage,
+                PICCO_REDDIT_TOP_CACHE, &loaded) : 0;
+            if (stage && !stale()) {
+                memcpy(s_reddit_top, stage,
+                       PICCO_REDDIT_TOP_CACHE *
+                           sizeof(picco_reddit_comment_t));
+                strlcpy(s_reddit_top_key, key,
+                        sizeof(s_reddit_top_key));
+                s_reddit_top_count = c;
+                s_reddit_top_loaded = loaded;
+            }
+            free(stage);
+            if (!stale() && !c && !err[0])
                 strlcpy(err, "Top comments didn't load - Next >",
                         sizeof(err));
         }
     }
-    if (comments_offset < 0 && s_reddit_detail &&
+    if (!stale() && comments_offset < 0 && s_reddit_detail &&
         mode == PICCO_REDDIT_PICS && s_reddit_count > 0) {
         /* Hard budget (Harry: over a minute, doesn't work): 20 s
          * total across auto-skips, visible skip count. Detail pic
@@ -8253,7 +8289,8 @@ static void reddit_worker(void *arg)
          * before the post itself is skipped. */
         int64_t img_t0 = esp_timer_get_time();
         int skipped = 0;
-        for (int tries = 0; tries < 20 && !s_reddit_img_ok &&
+        for (int tries = 0; tries < 20 && !stale() &&
+                            !s_reddit_img_ok &&
                             s_reddit_detail &&
                             !s_reddit_pending_turn &&
                             s_reddit_at < s_reddit_count; tries++) {
@@ -8304,6 +8341,7 @@ static void reddit_worker(void *arg)
                 }
                 s_reddit_img_ok = rc == PICCO_COMIC_RENDER_OK;
             }
+            if (stale()) break;  /* apply nothing */
             if (s_reddit_img_ok) {
                 post.img_failed = false;
                 /* Prefetch the next gallery pic (download only,
@@ -8332,16 +8370,17 @@ static void reddit_worker(void *arg)
             } else
                 break;
         }
-        if (!s_reddit_img_ok && !err[0])
+        if (!stale() && !s_reddit_img_ok && !err[0])
             strlcpy(s_reddit_status,
                     "Images didn't load - Next > or Refresh",
                     sizeof(s_reddit_status));
     }
-    if (append && s_reddit_list_advance) {
+    if (!stale() && append && s_reddit_list_advance) {
         s_reddit_list_advance = false;
         s_reddit_list_page++;
     }
-    if (comments_offset < 0 && !err[0] && s_reddit_count > 0)
+    if (!stale() && comments_offset < 0 && !err[0] &&
+        s_reddit_count > 0)
         snprintf(s_reddit_status, sizeof(s_reddit_status),
                  "r/%.23s via %s - %d/%d%s",
                  reddit_sub_name(),
@@ -8355,13 +8394,14 @@ static void reddit_worker(void *arg)
     request_draw();
     /* Harry left Reddit mid-fetch (Back to picker / Home): the
      * queued turn/advance must not open posts behind his back. */
-    bool on_reddit = s_page == HUB_REDDIT && !s_reddit_pick;
-    if (!on_reddit) {
+    bool on_reddit = !stale() && s_page == HUB_REDDIT &&
+                     !s_reddit_pick;
+    if (!stale() && !on_reddit) {
         s_reddit_pending_turn = 0;
         s_reddit_doom_advance = false;
         s_reddit_detail_advance = false;
     }
-    if (s_reddit_pending_turn) {
+    if (!stale() && s_reddit_pending_turn) {
         int dir = s_reddit_pending_turn;
         s_reddit_pending_turn = 0;
         /* The turn supersedes a queued advance: running both
@@ -8407,8 +8447,11 @@ static void reddit_worker(void *arg)
             request_draw();
         }
     }
-    reddit_maybe_prefetch_comments();   /* keep auto-loading */
-    if (s_reddit_arena_pending_free && !s_reddit_detail) {
+    if (!stale()) reddit_maybe_prefetch_comments();
+    s_reddit_workers = s_reddit_workers - 1;
+    if (picco_reddit_arena_may_free(s_reddit_workers,
+                                    s_reddit_arena_pending_free,
+                                    s_reddit_detail)) {
         reddit_detail_arena_release(false);
         reddit_segs_release();
     }
@@ -8456,6 +8499,7 @@ static void start_reddit_job(bool fetch_list, bool append,
                               comments_offset, auto_comments,
                               s_reddit_gen};
     s_reddit_busy = true;
+    s_reddit_workers = s_reddit_workers + 1;
     s_reddit_started_us = esp_timer_get_time();
     if (!auto_comments)
     strlcpy(s_reddit_status,
@@ -8465,6 +8509,7 @@ static void start_reddit_job(bool fetch_list, bool append,
     request_draw();
     if (!picco_task_spawn(reddit_worker, "picco_reddit", 10240, job, 3)) {
         delete job;
+        s_reddit_workers = s_reddit_workers - 1;
         picco_heavy_release(PICCO_HEAVY_REDDIT);
         s_reddit_busy = false;
         strlcpy(s_reddit_status, "Out of memory", sizeof(s_reddit_status));
