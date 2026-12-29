@@ -299,7 +299,27 @@ static inline int picco_recent_sanitize(int kind, int tile,
         if (picco_recent_id_is(app_id, "askdash") ||
             picco_recent_id_is(app_id, "words") ||
             picco_recent_id_is(app_id, "toddler") ||
-            picco_recent_id_is(app_id, "pentomino"))
+            picco_recent_id_is(app_id, "pentomino") ||
+            picco_recent_id_is(app_id, "ttt") ||
+            picco_recent_id_is(app_id, "memory") ||
+            picco_recent_id_is(app_id, "climb") ||
+            picco_recent_id_is(app_id, "bubble") ||
+            picco_recent_id_is(app_id, "bomber") ||
+            picco_recent_id_is(app_id, "estates") ||
+            picco_recent_id_is(app_id, "reversi") ||
+            picco_recent_id_is(app_id, "piano") ||
+            picco_recent_id_is(app_id, "corners") ||
+            picco_recent_id_is(app_id, "slide") ||
+            picco_recent_id_is(app_id, "spire") ||
+            picco_recent_id_is(app_id, "pipe") ||
+            picco_recent_id_is(app_id, "flow") ||
+            picco_recent_id_is(app_id, "wordtiles") ||
+            picco_recent_id_is(app_id, "brain") ||
+            picco_recent_id_is(app_id, "hex") ||
+            picco_recent_id_is(app_id, "factory") ||
+            picco_recent_id_is(app_id, "street") ||
+            picco_recent_id_is(app_id, "court") ||
+            picco_recent_id_is(app_id, "packs"))
             return PICCO_RECENT_DROP;   /* deleted games, 2026-12-29 */
         if (picco_recent_id_is(app_id, "stocks"))
             return PICCO_RECENT_TO_STOCKS;

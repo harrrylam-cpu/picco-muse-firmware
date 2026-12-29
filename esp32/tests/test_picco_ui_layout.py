@@ -2413,7 +2413,7 @@ class WeatherGraphTest(unittest.TestCase):
 class PlayGridTest(unittest.TestCase):
     def test_play_icon_grid_home_pin_light_settings(self):
         self.assertIn("#define PLAY_PER_PAGE 16", UI)
-        self.assertIn("#define PLAY_ROW_COUNT 46", UI)
+        self.assertIn("#define PLAY_ROW_COUNT 26", UI)
         self.assertIn('"pet", "Dash"', UI)
         self.assertIn('"stocks", "Stocks"', UI)
         self.assertIn("HI_PLAY", UI)
@@ -2636,6 +2636,80 @@ class ToddlerExcisionTest(unittest.TestCase):
         self.assertIn('{"casino", "Casino"', UI)
         self.assertIn("HUB_CASINO", UI)
 
+    def test_twenty_games_cut_keep_list_stays(self):
+        # Harry via Boss 2026-12-29: keep the high-quality games
+        # (+ Mahjong, + Heads Up); cut exactly these 20.
+        cut = [("ttt", "HUB_TTT", "picco_ttt.h", "PICCO_ICON_G_TTT", 51),
+               ("memory", "HUB_MM", "picco_mem.h",
+                "PICCO_ICON_G_MEMORY", 67),
+               ("climb", "HUB_CLIMB", "picco_climb.h",
+                "PICCO_ICON_G_CLIMB", 68),
+               ("bubble", "HUB_BUBBLE", "picco_bubble.h",
+                "PICCO_ICON_G_BUBBLE", 69),
+               ("bomber", "HUB_BOMBER", "picco_bomber.h",
+                "PICCO_ICON_G_BOMBER", 70),
+               ("estates", "HUB_EST", "picco_estates.h",
+                "PICCO_ICON_G_ESTATES", 73),
+               ("reversi", "HUB_REV", "picco_reversi.h",
+                "PICCO_ICON_G_REVERSI", 74),
+               ("piano", "HUB_PIANO", "picco_piano.h",
+                "PICCO_ICON_G_PIANO", 76),
+               ("corners", "HUB_BC", "picco_corners.h",
+                "PICCO_ICON_G_CORNERS", 77),
+               ("slide", "HUB_SLIDE", "picco_slide.h",
+                "PICCO_ICON_G_SLIDE", 79),
+               ("spire", "HUB_SPIRE", "picco_spire.h",
+                "PICCO_ICON_G_SPIRE", 83),
+               ("pipe", "HUB_PIPE", "picco_pipe.h",
+                "PICCO_ICON_G_PIPE", 84),
+               ("flow", "HUB_FLOW", "picco_flow.h",
+                "PICCO_ICON_G_FLOW", 85),
+               ("wordtiles", "HUB_WT", "picco_wordtiles.h",
+                "PICCO_ICON_G_WORDTILES", 86),
+               ("brain", "HUB_BRAIN", "picco_brain.h",
+                "PICCO_ICON_G_BRAIN", 87),
+               ("hex", "HUB_HEX", "picco_hex.h", "PICCO_ICON_G_HEX", 88),
+               ("factory", "HUB_FACTORY", "picco_factory.h",
+                "PICCO_ICON_G_FACTORY", 89),
+               ("street", "HUB_STREET", "picco_street.h",
+                "PICCO_ICON_G_STREET", 90),
+               ("court", "HUB_COURT", "picco_court.h",
+                "PICCO_ICON_G_COURT", 91),
+               ("packs", "HUB_PACKS", "picco_packs.h",
+                "PICCO_ICON_G_PACKS", 92)]
+        icons = (ROOT / "components/muse/picco/picco_icons.h").read_text()
+        home = (ROOT / "components/muse/picco/picco_home.h").read_text()
+        for typ, hub, hdr, icon, slot in cut:
+            self.assertNotIn(hub, UI, hub)
+            self.assertNotIn(hdr, UI, hdr)
+            self.assertNotIn(icon, UI, icon)
+            self.assertNotIn(icon, icons, icon)
+            self.assertNotIn('{"%s",' % typ, UI, typ)
+            self.assertFalse((ROOT / "components/muse/picco" /
+                              hdr).exists(), hdr)
+            self.assertIn("HUB_RETIRED_%d" % slot, UI)
+            self.assertIn("case HUB_RETIRED_%d:" % slot, UI)
+            self.assertIn('picco_recent_id_is(app_id, "%s")' % typ, home)
+        self.assertFalse((ROOT / "components/muse/picco" /
+                          "picco_wordtiles_words.h").exists())
+        self.assertIn("#define PLAY_ROW_COUNT 26", UI)
+        for keep in ('{"casino", "Casino"', '{"tetris", "Tetris"',
+                     '{"mahjong", "Mahjong"', '{"chess", "Chess"',
+                     '{"worddash", "Word Dash"',
+                     '{"crossword", "Crossword"',
+                     '{"sudoku", "Sudoku"', '{"puzzle", "Daily Puzzle"',
+                     '{"hangman", "Hangman"', '{"big2", "Big 2"',
+                     '{"checkers", "Checkers"', '{"c4", "Connect 4"',
+                     '{"mine", "Minesweeper"', '{"hop", "Hop Frog"',
+                     '{"2048", "2048"', '{"says", "Dash Says"',
+                     '{"cantonese", "Cantonese"', '{"pet", "Dash"',
+                     '{"daily", "Daily"', '{"calc", "Calculator"',
+                     '{"wifistats", "Wi-Fi"', '{"sol", "Solitaire"',
+                     '{"match3", "Match 3"',
+                     '{"blockpuzzle", "Block Puzzle"',
+                     '{"tangram", "Tangram"', '{"headsup", "Heads Up"'):
+            self.assertIn(keep, UI, keep)
+
 
 class BasicsTrioWatchdogTest(unittest.TestCase):
     """Harry 2026-12-22 21:39: Reddit + Books + manga all broken.
@@ -2697,7 +2771,7 @@ class DirtyCommitSsidAppsTest(unittest.TestCase):
     def test_dirty_clears_only_after_commit(self):
         import re
         for fn in ("g2048_save", "sol_save", "chess_save",
-                   "checkers_save", "c4_save", "rev_save", "ttt_save"):
+                   "checkers_save", "c4_save"):
             body = UI.split(f"static void {fn}(void)")[1].split("\n}\n")[0]
             self.assertIn("only once committed", body, fn)
             self.assertLess(body.index("nvs_commit"),
@@ -3138,13 +3212,9 @@ class HomeAppsUiBundleTest(unittest.TestCase):
     loading."""
 
     GAME_TYPES = ["hop", "mine", "2048", "sol", "chess", "checkers",
-                  "c4", "ttt", "worddash", "crossword", "sudoku",
-                  "casino", "hangman", "memory", "climb", "bubble",
-                  "bomber", "big2", "mahjong", "estates", "reversi",
-                  "match3", "piano", "corners", "tangram", "slide",
-                  "blockpuzzle", "headsup", "spire",
-                  "pipe", "flow", "wordtiles", "brain", "hex",
-                  "factory", "street", "court", "packs"]
+                  "c4", "worddash", "crossword", "sudoku",
+                  "casino", "hangman", "big2", "mahjong",
+                  "match3", "tangram", "blockpuzzle", "headsup"]
 
     def test_no_game_tiles_in_apps_scan(self):
         scan = UI.split("static void scan_apps_inner(void)\n{")[1]
