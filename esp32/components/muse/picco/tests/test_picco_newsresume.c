@@ -1407,6 +1407,45 @@ int main(void)
         char merged[2048]; int fi = 0;
         assert(picco_news_merge(merged, sizeof(merged), loose, NULL,
                                 100, &fi) == 2);
+        /* Streaming merge safety: mid-stream, the last span may
+         * still be growing -- a loose-list blank between bullets
+         * is not a separator. Merging that truncated article
+         * into an append top-up dedupe-blocked the finished
+         * version (first copy wins), losing bullets 2-3 and
+         * SUGGESTIONS for good. Only articles followed by
+         * another article may stream-merge. */
+        {
+            const char *partial =
+                "SkyTrain service restored after fault\n"
+                "Date: Sat Dec 26 - Global\n"
+                "- Signal fault cleared before morning rush hour.\n\n"
+                "- Trains running nor";
+            int safe_n = -1;
+            assert(picco_news_stream_safe_len(partial, &safe_n) == 0);
+            assert(safe_n == 0);
+            /* Second article started: the first is complete,
+             * loose bullets and SUGGESTIONS included. */
+            size_t safe_len = picco_news_stream_safe_len(loose, &safe_n);
+            assert(safe_n == 1);
+            char prefix[1024];
+            assert(safe_len < sizeof(prefix));
+            memcpy(prefix, loose, safe_len);
+            prefix[safe_len] = '\0';
+            assert(strstr(prefix, "TransLink apologized") != NULL);
+            assert(strstr(prefix, "SUGGESTIONS") != NULL);
+            assert(strstr(prefix, "Canucks") == NULL);
+            /* Append top-up end to end: stream-merge the safe
+             * prefix, then the settled batch -- nothing lost. */
+            char archive[2048], settled[2048];
+            assert(picco_news_merge(archive, sizeof(archive), "",
+                                    prefix, 100, NULL) == 1);
+            assert(picco_news_merge(settled, sizeof(settled), archive,
+                                    loose, 100, NULL) == 2);
+            assert(strstr(settled, "Trains running normally") != NULL);
+            assert(strstr(settled, "TransLink apologized") != NULL);
+            assert(picco_news_stream_safe_len(NULL, &safe_n) == 0);
+            assert(safe_n == 0);
+        }
         /* Briefing bullet-first blocks still split on blanks,
          * and an intro before one still drops. */
         const char *brief =

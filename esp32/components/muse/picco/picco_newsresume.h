@@ -1330,6 +1330,34 @@ static inline int picco_news_article_count(const char *text)
     return n;
 }
 
+/* Bytes of a still-streaming batch that are safe to merge now,
+ * and how many complete articles they hold. Only articles
+ * FOLLOWED by another article are complete: the last span may
+ * still be growing, and its terminating blank line can be a
+ * loose-list blank between bullets (or sit before its
+ * SUGGESTIONS line). Merging that truncated span into an
+ * append top-up dedupe-blocked the finished article (merge
+ * keeps the first copy), permanently losing bullets 2-3; the
+ * last article simply lands with the settled batch instead. */
+static inline size_t picco_news_stream_safe_len(const char *body,
+                                                int *count_out)
+{
+    if (count_out) *count_out = 0;
+    if (!body) return 0;
+    const char *cur = body;
+    picco_news_span_t span;
+    size_t safe = 0, prev_end = 0;
+    int n = 0;
+    while (picco_news__next_span(&cur, &span)) {
+        safe = prev_end;
+        prev_end = (size_t)(span.start - body) + span.len;
+        n++;
+        if (n >= 999) break;
+    }
+    if (count_out) *count_out = n > 0 ? n - 1 : 0;
+    return n > 1 ? safe : 0;
+}
+
 static inline bool picco_news__hash_in(const uint32_t *hashes, int n,
                                        uint32_t hash)
 {

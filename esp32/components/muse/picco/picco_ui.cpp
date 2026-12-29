@@ -25434,25 +25434,23 @@ static void render_news_lanes(Screen &screen)
 
 /* Streaming adopt (Harry: news too slow): merge complete articles
  * from a still-streaming batch one by one, so the first new
- * article is readable long before the batch finishes. Only the
- * prefix before the last blank line is complete; the tail article
- * may still be arriving and merging it truncated would dedupe-
- * block its finished version. Throttled by article count so a
- * render loop never re-merges (or re-saves) the same prefix. */
+ * article is readable long before the batch finishes. Only
+ * articles followed by another article are complete: the last
+ * span may still be arriving (a loose-list blank between its
+ * bullets looks like a separator), and merging it truncated
+ * would dedupe-block its finished version. Throttled by article
+ * count so a render loop never re-merges (or re-saves) the same
+ * prefix. */
 static void news_stream_merge(const char *body, bool prepend)
 {
-    const char *last = nullptr;
-    for (const char *p = body; (p = strstr(p, "\n\n")) != nullptr; p += 2)
-        last = p;
-    if (!last || last == body) return;
-    size_t len = (size_t)(last - body);
+    int n = 0;
+    size_t len = picco_news_stream_safe_len(body, &n);
+    if (!len || n <= s_news_stream_merged) return;
     char *prefix = (char *)heap_caps_calloc(1, len + 1,
                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!prefix) return;
     memcpy(prefix, body, len);
-    int n = picco_news_article_count(prefix);
-    if (n > s_news_stream_merged &&
-        news_merge_into_archive(prefix, prepend, s_news_prepend_jump,
+    if (news_merge_into_archive(prefix, prepend, s_news_prepend_jump,
                                 !s_news_prepend_jumped))
         s_news_stream_merged = n;
     free(prefix);
