@@ -15195,19 +15195,32 @@ static bool remove_tree(const char *path)
         return false;
     DIR *d = opendir(path);
     if (!d) return remove(path) == 0;
-    char *child = (char *)heap_caps_malloc(320, MALLOC_CAP_SPIRAM);
-    if (!child) { closedir(d); return false; }
+    /* Child paths are sized exactly: FAT LFN names run to 255 chars
+     * and nested chapter paths past 200, so a fixed %.200s/%.110s
+     * format truncated real page names — remove() missed them (or
+     * hit a same-prefix sibling), leaving a half-deleted chapter
+     * that could never be deleted from the device. Child failures
+     * propagate too, instead of only rmdir's verdict. */
+    bool ok = true;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        snprintf(child, 320, "%.200s/%.110s", path, e->d_name);
+        size_t plen = strlen(path), nlen = strlen(e->d_name);
+        char *child = (char *)heap_caps_malloc(plen + 1 + nlen + 1,
+                                               MALLOC_CAP_SPIRAM);
+        if (!child) { ok = false; continue; }
+        memcpy(child, path, plen);
+        child[plen] = '/';
+        memcpy(child + plen + 1, e->d_name, nlen + 1);
         struct stat st;
-        if (stat(child, &st) == 0 && S_ISDIR(st.st_mode)) remove_tree(child);
-        else remove(child);
+        bool child_ok = (stat(child, &st) == 0 && S_ISDIR(st.st_mode))
+                            ? remove_tree(child)
+                            : remove(child) == 0;
+        if (!child_ok) ok = false;
+        free(child);
     }
     closedir(d);
-    free(child);
-    return rmdir(path) == 0;
+    return rmdir(path) == 0 && ok;
 }
 
 /* After a relist (delete/refresh) keep focus on a visible row and
