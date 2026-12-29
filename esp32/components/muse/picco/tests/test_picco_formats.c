@@ -532,6 +532,27 @@ int main(void)
     assert(!picco_manga_skipped_unseen("notes.txt", false, false));
     assert(!picco_manga_skipped_unseen(NULL, false, false));
 
+    /* Unsupported book formats are indexed/listed as books but have
+     * no converter: opening one must refuse, not raw-load binary
+     * garbage that can page to a false finished mark. Supported
+     * and plain-text names stay openable. */
+    assert(picco_book_unsupported_ext("/sdcard/books/novel.mobi"));
+    assert(picco_book_unsupported_ext("novel.AZW3"));
+    assert(picco_book_unsupported_ext("novel.azw"));
+    assert(picco_book_unsupported_ext("novel.fb2"));
+    assert(picco_book_unsupported_ext("comic.cbr"));
+    assert(picco_book_unsupported_ext("vol.01.mobi"));
+    assert(!picco_book_unsupported_ext("novel.epub"));
+    assert(!picco_book_unsupported_ext("novel.pdf"));
+    assert(!picco_book_unsupported_ext("novel.txt"));
+    assert(!picco_book_unsupported_ext("comic.cbz"));
+    assert(!picco_book_unsupported_ext("notes.md"));
+    assert(!picco_book_unsupported_ext("novel.mobi.txt"));
+    assert(!picco_book_unsupported_ext("novel.mobix"));
+    assert(!picco_book_unsupported_ext("mobi"));
+    assert(!picco_book_unsupported_ext(".mobi"));
+    assert(!picco_book_unsupported_ext(NULL));
+
     /* Cover negative cache: hit until expiry, refresh, clear, and
      * oldest-expiry eviction when full (no duplicate slot for a key
      * re-recorded after a neighbour was cleared). */

@@ -1396,6 +1396,12 @@ esp_err_t picco_reader_open_text(const char *file_path)
      * save/load position under different keys (resume lost). */
     if (!file_path || !file_path[0] || strlen(file_path) >= sizeof(s_doc_path))
         return ESP_ERR_INVALID_ARG;
+    /* Listed but unconvertible (MOBI/AZW/FB2/CBR): refuse before
+     * touching the open book; the UI toasts "Couldn't read that
+     * format". Raw-loading one rendered garbage and could mark
+     * it finished unseen. */
+    if (picco_book_unsupported_ext(file_path))
+        return ESP_ERR_NOT_SUPPORTED;
     picco_reader_close_text();
     size_t saved = load_offset(file_path);
 

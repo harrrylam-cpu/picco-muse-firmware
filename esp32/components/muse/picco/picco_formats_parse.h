@@ -1050,6 +1050,22 @@ static inline bool picco_manga_skipped_unseen(const char *name, bool is_dir,
            picco_manga_archive_unseen(name, sibling_chapter);
 }
 
+/* Book formats the library indexes/lists (picco_libindex
+ * is_book_file) but the reader cannot convert: Kindle MOBI/AZW,
+ * FictionBook FB2, RAR-based CBR. They stay listed so Harry sees
+ * the file, but opening one must refuse instead of falling
+ * through to the raw-text load, which rendered binary garbage
+ * and could page to its end and mark the book finished for
+ * Delete-all-read. */
+static inline bool picco_book_unsupported_ext(const char *name)
+{
+    char ext[6];
+    if (!picco_ext_folded(name, ext, sizeof(ext))) return false;
+    return !strcmp(ext, ".mobi") || !strcmp(ext, ".azw3") ||
+           !strcmp(ext, ".azw") || !strcmp(ext, ".fb2") ||
+           !strcmp(ext, ".cbr");
+}
+
 /* Cover negative cache (RAM, caller-owned slots): a book/chapter with
  * no decodable cover was rescanned on every grid revisit, sleep-cover
  * retry and chapter prefetch. Entries expire so a transient failure
