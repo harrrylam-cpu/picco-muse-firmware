@@ -2694,6 +2694,14 @@ esp_err_t picco_cbz_open(const char *path)
         picco_cbz_close();
         return ESP_ERR_NOT_FOUND;
     }
+    if (s_cbz.blanked_image) {
+        /* A page entry was blanked at zip-open (over-long path,
+         * control bytes, multi-disk, ZIP64 sentinel) and never
+         * reached this list: unseen page, report truncated so
+         * the last kept page cannot mark the chapter finished. */
+        ESP_LOGW(TAG, "%s: blanked page entry, truncated", path);
+        s_cbz_truncated = true;
+    }
     qsort(s_cbz_pages, (size_t)s_cbz_count, sizeof(int), cbz_sort_cmp);
     /* Duplicate first pages inside the archive (01.jpg progressive
      * beside a converted/baseline 01.png): sync conversion never

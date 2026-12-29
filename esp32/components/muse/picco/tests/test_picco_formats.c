@@ -820,6 +820,28 @@ int main(void)
     assert(!picco_cbz_is_image_name("001.jpg.txt"));
     assert(!picco_cbz_is_image_name("noext"));
     assert(!picco_cbz_is_image_name(NULL));
+    /* Length-bounded twin judges raw central-directory names of
+     * entries blanked at zip-open (not NUL-terminated, >= 256
+     * chars, control bytes): a blanked page must still count as a
+     * page so CBZ open reports truncated, a blanked ComicInfo.xml
+     * must not. The slice is not NUL-terminated at len. */
+    {
+        char raw[320];
+        memset(raw, 'a', sizeof(raw));
+        memcpy(raw, "chapter/", 8);
+        memcpy(raw + 300, "/002.JPG", 8);
+        assert(picco_cbz_is_image_name_len(raw, 308));
+        memcpy(raw + 300, "/ComicInfo.xml", 14);
+        assert(!picco_cbz_is_image_name_len(raw, 314));
+        assert(picco_cbz_is_image_name_len("ch/001.jpgXYZ", 10));
+        assert(!picco_cbz_is_image_name_len("ch/.001.jpg", 11));
+        assert(!picco_cbz_is_image_name_len("__MACOSX/._001.jpg", 18));
+        assert(picco_cbz_is_image_name_len("ch/001\x01.jpg", 11));
+        assert(!picco_cbz_is_image_name_len("", 0));
+        assert(!picco_cbz_is_image_name_len(NULL, 3));
+        assert(picco_cbz_is_image_name_len("ch/001．ｊｐｇ",
+                                           strlen("ch/001．ｊｐｇ")));
+    }
 
     /* EPUB srcset-only <img>: first-candidate-only took the
      * smallest of a conventional ascending srcset (240w shown at

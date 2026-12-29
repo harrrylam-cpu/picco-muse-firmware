@@ -206,6 +206,9 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
                                &e->usize, &e->csize, &lh32, &disk_start)) {
             /* Sentinel sizes with no ZIP64 extra to resolve them:
              * unmatchable, like a bad name (extract would refuse). */
+            if (picco_cbz_is_image_name_len((const char *)cd + pos + 46,
+                                            nlen))
+                z->blanked_image = true;
             e->name[0] = '\0';
             pos += rec0;
             n++;
@@ -218,7 +221,12 @@ esp_err_t picco_zip_open(picco_zip_t *z, const char *path)
         if (nlen >= sizeof(e->name) || disk_start != 0 ||
             !picco_zip_name_ok((const char *)cd + pos + 46, nlen)) {
             /* A truncated name is a wrong name: it could match a lookup
-             * it shouldn't, or pose as a page. Leave it unmatchable. */
+             * it shouldn't, or pose as a page. Leave it unmatchable,
+             * but remember if it was a page: dropping it silently
+             * let the chapter finish over a page never listed. */
+            if (picco_cbz_is_image_name_len((const char *)cd + pos + 46,
+                                            nlen))
+                z->blanked_image = true;
             e->name[0] = '\0';
         } else {
             memcpy(e->name, cd + pos + 46, nlen);

@@ -744,6 +744,40 @@ int main(void)
         free(text);
     }
 
+    /* CBZ page entry blanked at zip-open (internal path >= 256
+     * chars): the page never reaches the page list, so the chapter
+     * must report truncated -- otherwise its last kept page marks
+     * it finished and Delete-all-read takes a page never seen.
+     * A blanked non-page entry (long ComicInfo.xml) must not. */
+    {
+        char long_page[320], long_xml[320];
+        memset(long_page, 'a', sizeof(long_page));
+        memcpy(long_page, "chapter/", 8);
+        strcpy(long_page + 300, "/002.jpg");
+        memset(long_xml, 'b', sizeof(long_xml));
+        memcpy(long_xml, "chapter/", 8);
+        strcpy(long_xml + 300, "/ComicInfo.xml");
+        assert(strlen(long_page) >= 256 && strlen(long_xml) >= 256);
+        entry_t cbz[] = {
+            {"001.jpg", "not really a jpeg but stored whole"},
+            {long_page, "blanked page bytes"},
+        };
+        write_zip(ROOT "/longpage.cbz", cbz, 2);
+        assert(picco_cbz_open(ROOT "/longpage.cbz") == ESP_OK);
+        assert(picco_cbz_page_count() == 1);
+        assert(picco_cbz_truncated());
+        picco_cbz_close();
+        entry_t cbz2[] = {
+            {"001.jpg", "not really a jpeg but stored whole"},
+            {long_xml, "<ComicInfo/>"},
+        };
+        write_zip(ROOT "/longxml.cbz", cbz2, 2);
+        assert(picco_cbz_open(ROOT "/longxml.cbz") == ESP_OK);
+        assert(picco_cbz_page_count() == 1);
+        assert(!picco_cbz_truncated());
+        picco_cbz_close();
+    }
+
     puts("all epub fixture tests passed");
     return 0;
 }

@@ -31,6 +31,10 @@ typedef struct {
     FILE *f;
     picco_zip_entry_t *ents; /* PSRAM */
     int count;
+    /* A blanked entry (name dropped at open) whose raw name was a
+     * manga page: CBZ open reports truncated, so the chapter
+     * cannot mark finished over a page it never listed. */
+    bool blanked_image;
 } picco_zip_t;
 
 esp_err_t picco_zip_open(picco_zip_t *z, const char *path);

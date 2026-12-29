@@ -773,28 +773,33 @@ static inline int picco_fmt_block_newlines(const char *name, bool closing,
  * the basename with a stem before it; an extension longer than
  * cap-1 (or trailing junk after it) is no match, never truncated
  * into one. */
-static inline bool picco_ext_folded(const char *name, char *ext,
-                                    size_t cap)
+/* Length-bounded core: a raw central-directory name is not
+ * NUL-terminated, and a blanked entry's page-ness must be judged
+ * from its raw bytes before the name is dropped. */
+static inline bool picco_ext_folded_len(const char *name, size_t len,
+                                        char *ext, size_t cap)
 {
     if (!name || !ext || cap < 3) return false;
-    const char *base = name;
-    for (const char *p = name; *p; p++)
-        if (*p == '/') base = p + 1;
+    size_t base = 0;
+    for (size_t i = 0; i < len; i++)
+        if (name[i] == '/') base = i + 1;
     size_t stem = 0;      /* decoded chars before the current dot */
     size_t stem_at_dot = 0;
     size_t el = 0;        /* folded chars from the dot, 0 = no dot yet */
     bool overflow = false;
-    for (const unsigned char *p = (const unsigned char *)base; *p; ) {
+    for (size_t i = base; i < len; ) {
+        const unsigned char *p = (const unsigned char *)name + i;
         int c = *p, w = 1;
-        if (c == 0xEF && p[1] == 0xBC && p[2] >= 0x81 && p[2] <= 0xBF) {
+        if (c == 0xEF && i + 2 < len && p[1] == 0xBC &&
+            p[2] >= 0x81 && p[2] <= 0xBF) {
             c = 0x21 + (p[2] - 0x81);   /* U+FF01-FF3F */
             w = 3;
-        } else if (c == 0xEF && p[1] == 0xBD &&
+        } else if (c == 0xEF && i + 2 < len && p[1] == 0xBD &&
                    p[2] >= 0x80 && p[2] <= 0x9E) {
             c = 0x60 + (p[2] - 0x80);   /* U+FF40-FF5E */
             w = 3;
         }
-        p += w;
+        i += (size_t)w;
         if (c == '.') {
             stem += el;   /* chars before this dot, prior ext included */
             stem_at_dot = stem;
@@ -813,6 +818,13 @@ static inline bool picco_ext_folded(const char *name, char *ext,
     return ext[0] == '.';
 }
 
+static inline bool picco_ext_folded(const char *name, char *ext,
+                                    size_t cap)
+{
+    if (!name) return false;
+    return picco_ext_folded_len(name, strlen(name), ext, cap);
+}
+
 /* The one manga page-extension set, shared by the folder scan,
  * the chapter page count behind read-state growth protection,
  * the subdir-mtime gate, and CBZ entries. The sites used to keep
@@ -822,10 +834,10 @@ static inline bool picco_ext_folded(const char *name, char *ext,
  * in the Read lane, and Delete-all-read could take pages never
  * seen. Unrenderable formats count as pages on purpose: counted
  * but unshowable sets truncated instead of marking finished. */
-static inline bool picco_manga_page_ext(const char *name)
+static inline bool picco_manga_page_ext_len(const char *name, size_t len)
 {
     char ext[6];
-    if (!picco_ext_folded(name, ext, sizeof(ext))) return false;
+    if (!picco_ext_folded_len(name, len, ext, sizeof(ext))) return false;
     static const char *exts[] = {".jpg", ".jpeg", ".jfif", ".jpe",
                                  ".png", ".bmp", ".raw",
                                  ".webp", ".avif", ".gif", ".tif", ".tiff",
@@ -835,20 +847,40 @@ static inline bool picco_manga_page_ext(const char *name)
     return false;
 }
 
+static inline bool picco_manga_page_ext(const char *name)
+{
+    if (!name) return false;
+    return picco_manga_page_ext_len(name, strlen(name));
+}
+
 /* A CBZ entry that is a page: the shared set above, plus CBZ
  * housekeeping (resource forks, hidden entries). Counting only
  * the renderable exts here silently dropped gif/avif/heic
  * pages, so the last kept page marked the chapter finished and
  * Delete-all-read could take pages never seen; counted but
  * unrenderable pages set truncated via picco_cbz_page_renderable. */
+/* Length-bounded twin for raw central-directory names: an entry
+ * blanked at zip-open (path >= 256 chars, control bytes, multi-disk,
+ * unresolved ZIP64 sentinel) never reaches the CBZ page list, so
+ * its page-ness is judged here, from the raw bytes, and reported
+ * as truncated instead of silently finishing over an unseen page. */
+static inline bool picco_cbz_is_image_name_len(const char *name,
+                                               size_t len)
+{
+    if (!name || len == 0) return false;
+    for (size_t i = 0; i + 8 <= len; i++)
+        if (!memcmp(name + i, "__MACOSX", 8)) return false;
+    size_t base = 0;
+    for (size_t i = 0; i < len; i++)
+        if (name[i] == '/') base = i + 1;
+    if (base >= len || name[base] == '.') return false;   /* hidden */
+    return picco_manga_page_ext_len(name + base, len - base);
+}
+
 static inline bool picco_cbz_is_image_name(const char *name)
 {
-    if (!name || strstr(name, "__MACOSX")) return false;
-    const char *base = name;
-    for (const char *p = name; *p; p++)
-        if (*p == '/') base = p + 1;
-    if (base[0] == '.') return false;   /* hidden file, root included */
-    return picco_manga_page_ext(base);
+    if (!name) return false;
+    return picco_cbz_is_image_name_len(name, strlen(name));
 }
 
 /* CBZ pages kept, mirroring the manga-folder cap: the first 1024 in
