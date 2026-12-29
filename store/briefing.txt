@@ -1,15 +1,14 @@
 dash briefing - Tue Dec 29, 2026,
-6:38 a.m. MST
+7:56 a.m. MST
 
-Hey Harry - dash here: Canada
+Hey Harry - dash here: overnight
+Russian strikes killed at least
+seven in Ukraine and Lavrov ruled
+out a permanent ceasefire, Canada
 tells its airlines to stay out of
 Cuban airspace through Dec. 31,
-Putin apologized to Finland for a
-Russian missile, Russian strikes
-killed four in Ukraine, Singapore
-charged Megaspeed over Nvidia-chip
-servers, and Metro Vancouver's
-flood window runs Tuesday.
+and Metro Vancouver's flood window
+runs Tuesday.
 
 - RICHMOND/B.C.: Environment
   Canada's yellow coastal flooding
@@ -35,19 +34,17 @@ flood window runs Tuesday.
   violating international law
   (Reuters). The UN Security
   Council meets Tuesday 10 a.m.
-  New York time (AFP). The U.S.
-  raised Cuba to Level 3, reconsider
-  travel (U.S. State Department);
+  New York time (AFP).
   American Airlines suspended Cuba
   service through Jan. 1 (Reuters).
-  The FAA barred U.S. airlines from
-  Cuban airspace until 9 a.m.
-  Eastern Tuesday (FAA); Europe's
-  EASA advises avoiding it through
+  The FAA extended its bar on U.S.
+  airlines in Cuban airspace to
+  2 p.m. Eastern Tuesday (FAA);
+  Europe's EASA advises avoiding
+  it through
   Jan. 4 (EASA, EFE), and Canada
   recommended its operators stay
-  out through Dec. 31 (UK NOTAM
-  reporting via TerminAir).
+  out through Dec. 31.
 
 - CANADA: Ottawa's highest
   advisory, avoid all Cuba travel,
@@ -62,13 +59,7 @@ flood window runs Tuesday.
   action (Global Affairs Canada).
   Hundreds protested outside U.S.
   consulates in Toronto and
-  Montreal Monday, demanding Carney
-  condemn the strike (EFE,
-  CityNews). Canadian Blood
-  Services urgently asks donors to
-  walk in after a Dec. 21 cyber
-  incident knocked booking offline
-  (Canadian Press).
+  Montreal Monday (EFE, CityNews).
 
 - WORLD: Two tankers transiting
   Hormuz were struck Monday off
@@ -91,31 +82,39 @@ flood window runs Tuesday.
   mine-laying Monday (CENTCOM,
   Reuters).
 
-- WORLD 2: Putin told Finland's
-  President Stubb Monday a Russian
-  cruise missile entered Finnish
-  airspace due to a technical
-  malfunction and apologized; Finland
-  shot down the Kh-101 on Dec. 23
-  (The Canadian Press, CBC News).
-  Russian strikes killed four people
-  in Ukraine Monday and cut power
-  in Kyiv (AP, The Canadian Press);
+- WORLD 2: Overnight Russian
+  strikes killed at least seven
+  people and injured 14 across
+  Ukraine into Tuesday (regional
+  officials); Ukraine's Air Force
+  says 169 attack drones were
+  launched from Monday evening and
+  130 were downed or suppressed by
+  7:30 a.m. Tuesday. Lavrov ruled
+  out a permanent ceasefire Monday,
+  saying Kyiv would use a pause to
+  regroup (TASS, Reuters).
   Zelenskyy says Russia is preparing
-  a new massive strike this week
-  (Al Jazeera), and a 700-prisoner
-  swap is set for Dec. 30
-  (Reuters). Gaza's health ministry
-  says the war death toll reached
-  75,000 Monday (France 24).
+  a strike of around 70 missiles on
+  energy and water systems this
+  week (Al Jazeera), and a
+  700-prisoner swap is set for
+  Dec. 30 (Reuters). Putin told
+  Finland's President Stubb Monday
+  a Russian cruise missile entered
+  Finnish airspace due to a
+  technical malfunction and
+  apologized; Finland shot down the
+  Kh-101 on Dec. 23 (The Canadian
+  Press, CBC News). Gaza's health
+  ministry says the war death toll
+  reached 75,000 Monday (France 24).
 
 - TECH: Taiwan pushed back Tuesday
   on Trump's suggestions it is part
   of China, calling them "wrongful
   remarks" hurting U.S.-Taiwan chip
-  leadership (AP). Trump wrote
-  Sunday "almost all Chips are made
-  in China (Taiwan!)" while letting
+  leadership (AP). He is letting
   AI-chip export curbs on China
   become law Jan. 1 unsigned (AP,
   Reuters). Singapore charged
@@ -148,4 +147,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Cuba and Canada airspace
-4. Putin, Ukraine and chips
+4. Ukraine overnight and chips
