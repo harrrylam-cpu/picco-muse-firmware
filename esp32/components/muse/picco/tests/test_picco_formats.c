@@ -567,6 +567,20 @@ int main(void)
     assert(picco_book_unsupported_ext("comic.cbz"));
     assert(picco_book_unsupported_ext("comic.zip"));
     assert(picco_book_unsupported_ext("novel.verylongextension"));
+    /* Folded/trailing-dot forms refuse too: an ASCII-dot pre-check
+     * let these raw-load while the EPUB detector folded the same
+     * names. Supported folded forms stay openable, and a trailing
+     * dot no longer hides an EPUB from its converter. */
+    assert(picco_book_unsupported_ext("novel．mobi"));
+    assert(picco_book_unsupported_ext("novel．ｍｏｂｉ"));
+    assert(picco_book_unsupported_ext("novel.mobi."));
+    assert(picco_book_unsupported_ext("novel.mobi.."));
+    assert(picco_book_unsupported_ext("novel.verylongextension."));
+    assert(!picco_book_unsupported_ext("novel．epub"));
+    assert(!picco_book_unsupported_ext("novel.epub."));
+    assert(!picco_book_unsupported_ext("novel.txt."));
+    assert(!picco_book_unsupported_ext("Vol．０１"));
+    assert(picco_manga_page_ext("001.jpg."));
 
     /* Cover negative cache: hit until expiry, refresh, clear, and
      * oldest-expiry eviction when full (no duplicate slot for a key

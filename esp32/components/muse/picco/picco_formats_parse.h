@@ -772,7 +772,9 @@ static inline int picco_fmt_block_newlines(const char *name, bool closing,
  * forms ("001．jpg", "001.ｊｐｇ") fold too. The dot must sit in
  * the basename with a stem before it; an extension longer than
  * cap-1 (or trailing junk after it) is no match, never truncated
- * into one. */
+ * into one. Trailing dots are ignored ("novel.epub." is still an
+ * EPUB; Drive/Linux keep the dot Windows would strip, and without
+ * this it raw-loaded as garbage). */
 /* Length-bounded core: a raw central-directory name is not
  * NUL-terminated, and a blanked entry's page-ness must be judged
  * from its raw bytes before the name is dropped. */
@@ -783,6 +785,13 @@ static inline bool picco_ext_folded_len(const char *name, size_t len,
     size_t base = 0;
     for (size_t i = 0; i < len; i++)
         if (name[i] == '/') base = i + 1;
+    while (len > base) {
+        const unsigned char *p = (const unsigned char *)name;
+        if (p[len - 1] == '.') { len--; continue; }
+        if (len - base >= 3 && p[len - 3] == 0xEF && p[len - 2] == 0xBC &&
+            p[len - 1] == 0x8E) { len -= 3; continue; }   /* U+FF0E */
+        break;
+    }
     size_t stem = 0;      /* decoded chars before the current dot */
     size_t stem_at_dot = 0;
     size_t el = 0;        /* folded chars from the dot, 0 = no dot yet */
@@ -1061,24 +1070,46 @@ static inline bool picco_manga_skipped_unseen(const char *name, bool is_dir,
  * them. Extensionless (and dotfile / all-digit suffix like
  * "Vol.01") names keep the raw load: no format signal to refuse
  * on. CBZ/ZIP refuse here too -- they open via the manga path,
- * never as text. */
+ * never as text. Judge the folded extension only: an ASCII-dot
+ * pre-check let "novel．mobi" (fullwidth dot, which the EPUB
+ * detector folds) and "novel.mobi." (trailing dot) slip past
+ * into the raw load. */
 static inline bool picco_book_unsupported_ext(const char *name)
 {
     if (!name) return false;
-    const char *base = strrchr(name, '/');
-    base = base ? base + 1 : name;
-    const char *dot = strrchr(base, '.');
-    if (!dot || dot == base || !dot[1]) return false;
-    bool digits = true;
-    for (const char *p = dot + 1; *p; p++)
-        if (*p < '0' || *p > '9') digits = false;
-    if (digits) return false;
     char ext[16];
-    if (!picco_ext_folded(name, ext, sizeof(ext))) return true;
-    return strcmp(ext, ".epub") && strcmp(ext, ".pdf") &&
-           strcmp(ext, ".txt") && strcmp(ext, ".md") &&
-           strcmp(ext, ".markdown") && strcmp(ext, ".text") &&
-           strcmp(ext, ".log");
+    if (picco_ext_folded(name, ext, sizeof(ext))) {
+        bool digits = true;
+        for (const char *p = ext + 1; *p; p++)
+            if (*p < '0' || *p > '9') digits = false;
+        if (digits) return false;
+        return strcmp(ext, ".epub") && strcmp(ext, ".pdf") &&
+               strcmp(ext, ".txt") && strcmp(ext, ".md") &&
+               strcmp(ext, ".markdown") && strcmp(ext, ".text") &&
+               strcmp(ext, ".log");
+    }
+    /* No folded extension: extensionless/dotfile/bare-dot names
+     * keep the raw load, but a real suffix too long to fold is an
+     * unknown format and refuses. A dot (ASCII or fullwidth) in
+     * the basename with a stem before it and a non-dot suffix
+     * after it is that case. */
+    const unsigned char *base =
+        (const unsigned char *)strrchr(name, '/');
+    base = base ? base + 1 : (const unsigned char *)name;
+    size_t len = strlen((const char *)base);
+    while (len > 0) {
+        if (base[len - 1] == '.') { len--; continue; }
+        if (len >= 3 && base[len - 3] == 0xEF && base[len - 2] == 0xBC &&
+            base[len - 1] == 0x8E) { len -= 3; continue; }
+        break;
+    }
+    size_t dot_at = (size_t)-1, dot_end = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (base[i] == '.') { dot_at = i; dot_end = i + 1; }
+        else if (base[i] == 0xEF && i + 2 < len && base[i + 1] == 0xBC &&
+                 base[i + 2] == 0x8E) { dot_at = i; dot_end = i + 3; i += 2; }
+    }
+    return dot_at != (size_t)-1 && dot_at > 0 && dot_end < len;
 }
 
 /* Cover negative cache (RAM, caller-owned slots): a book/chapter with
