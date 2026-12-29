@@ -24433,6 +24433,15 @@ static void render_muse_chat(Screen &screen)
             (!live || !body_has_text ||
              picco_news_hash(body) == s_news_old_hash)) {
             s_news_expect_new = false;   /* failed/dup/blank: keep old */
+            /* Arm like the pending settles below: the automatic
+             * empty-archive open feeds this path, and without the
+             * arm every reopen re-prompts landing nothing (the
+             * consult on open was dead for failed/blank turns).
+             * Manual taps never consult the backoff. */
+            if (!news_themed())
+                s_news_prepend_blocked_until_us =
+                    picco_news_zero_added_backoff_until(
+                        esp_timer_get_time(), 0);
         }
         if (!st.busy && !live) s_news_adopting = false;
         if (!st.busy && s_news_append_pending &&
@@ -40457,8 +40466,21 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
                     news_body_and_options(picco_muse_reply(), false);
                 if (partial[0])
                     s_news_live_seen_hash = picco_news_hash(partial);
-                s_news_expect_new = false;
                 s_news_adopting = false;
+                /* Harry stopped the turn: arm the automatic
+                 * backoffs so the awake tick / quiet preload do
+                 * not re-prompt what he just stopped. Manual
+                 * taps never consult them. */
+                if (s_news_append_pending)
+                    s_news_topup_blocked_until_us =
+                        picco_news_zero_added_backoff_until(
+                            esp_timer_get_time(), 0);
+                if ((s_news_prepend_pending || s_news_expect_new) &&
+                    !news_themed())
+                    s_news_prepend_blocked_until_us =
+                        picco_news_zero_added_backoff_until(
+                            esp_timer_get_time(), 0);
+                s_news_expect_new = false;
                 s_news_append_pending = false;
                 s_news_prepend_pending = false;
             }
@@ -42357,6 +42379,10 @@ static bool quiet_sync_step(void)
         if (s_state == 6) {   /* never deep-sleep mid dash turn */
             picco_muse_cancel();
             s_news_prepend_pending = false;
+            /* Zero landed: arm like the state-6 timeout cancel. */
+            s_news_prepend_blocked_until_us =
+                picco_news_zero_added_backoff_until(
+                    esp_timer_get_time(), 0);
         }
         s_state = 2;
         return false;
