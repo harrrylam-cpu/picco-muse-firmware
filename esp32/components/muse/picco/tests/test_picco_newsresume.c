@@ -223,6 +223,22 @@ int main(void)
      * spaced with Unicode blanks went unrecognized. */
     assert(picco_news_blank_line("\u2002", 3));
     assert(picco_news_blank_line("\u3000\u200b", 6));
+    /* Seen-headline recording must treat every separator shape the
+     * archive/pager accept as "headline may follow": empty, CR,
+     * whitespace/NBSP-only and "---" divider lines. It used to
+     * accept only empty/bare-CR, so headlines after the first in
+     * a divider- or NBSP-separated batch were never recorded
+     * seen and could be served to Harry again. */
+    assert(picco_news_seen_separator("", 0));
+    assert(picco_news_seen_separator("\r", 1));
+    assert(picco_news_seen_separator("  \t", 3));
+    assert(picco_news_seen_separator("\xc2\xa0", 2));
+    assert(picco_news_seen_separator("---", 3));
+    assert(picco_news_seen_separator("- - -", 5));
+    assert(picco_news_seen_separator("***\r", 4));
+    assert(!picco_news_seen_separator("- a bullet point", 16));
+    assert(!picco_news_seen_separator("--", 2));
+    assert(!picco_news_seen_separator("Headline here", 13));
     assert(picco_news_bullet_line("-\u2002" "bullet text", 14));
     assert(picco_news_bullet_line("-\u3000" "bullet text", 14));
     assert(picco_news_article_count(

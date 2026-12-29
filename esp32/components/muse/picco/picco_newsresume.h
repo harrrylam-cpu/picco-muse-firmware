@@ -1128,11 +1128,26 @@ static inline bool picco_news__divider_line(const char *p, size_t len)
     int n = 0;
     while (i < len) {
         if (p[i] == mark) { n++; i++; continue; }
+        if (p[i] == '\r') { i++; continue; } /* CRLF divider */
         size_t j = picco_news__skip_blank(p, i, len);
         if (j == i) return false;   /* other text on the line */
         i = j;
     }
     return n >= 3;
+}
+
+/* A line after which a headline may follow, for seen-headline
+ * recording: every separator shape the archive/pager accept —
+ * blank-ish (empty, CR, whitespace/NBSP-only) or a divider.
+ * The recorder used to accept only empty/bare-CR, so in a
+ * divider- or NBSP-separated batch every headline after the
+ * first went unrecorded and could be served again. Date:,
+ * bullet and OPTIONS lines after a separator are still
+ * rejected by picco_news_seen_headline itself. */
+static inline bool picco_news_seen_separator(const char *p, size_t len)
+{
+    return picco_news_blank_line(p, len) ||
+           picco_news__divider_line(p, len);
 }
 
 /* Loose-list continuation: dash sometimes emits markdown with a

@@ -440,9 +440,13 @@ static void save_reply_locked(bool complete)
                             fputc('\n', sf);
                         }
                     }
-                    /* CRLF blank line is "\r", not empty: without
-                     * this every CRLF headline was missed. */
-                    prev_blank = (len == 0 || (len == 1 && p[0] == '\r'));
+                    /* Every separator shape the archive/pager
+                     * accept (blank-ish incl. CRLF/NBSP-only, or
+                     * a "---" divider), not just empty/bare-CR:
+                     * otherwise headlines after the first in
+                     * such a batch were never recorded seen and
+                     * could be served to Harry again. */
+                    prev_blank = picco_news_seen_separator(p, len);
                     line_start = true;
                     if (!eol) break;
                     p = eol + 1;
