@@ -1035,6 +1035,21 @@ static inline bool picco_manga_archive_unseen(const char *name,
     return !strcmp(ext, ".cbz") || !strcmp(ext, ".zip");
 }
 
+/* A scan entry the folder scan had to skip (path too long to hold,
+ * stat failed): unseen when it is a page image, a nested archive,
+ * or a subfolder — a skipped subfolder's pages never listed, so
+ * the chapter must not mark finished over them. Exception mirrors
+ * the archive one: at a loose-pages unit's root a subfolder (or
+ * archive) is a sibling chapter with its own row. Non-page files
+ * (ComicInfo.xml etc.) never truncate. */
+static inline bool picco_manga_skipped_unseen(const char *name, bool is_dir,
+                                              bool sibling_chapter)
+{
+    if (is_dir) return !sibling_chapter;
+    return picco_manga_page_ext(name) ||
+           picco_manga_archive_unseen(name, sibling_chapter);
+}
+
 /* Cover negative cache (RAM, caller-owned slots): a book/chapter with
  * no decodable cover was rescanned on every grid revisit, sleep-cover
  * retry and chapter prefetch. Entries expire so a transient failure

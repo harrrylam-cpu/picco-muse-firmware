@@ -516,6 +516,22 @@ int main(void)
     assert(!picco_manga_archive_unseen(".cbz", false));
     assert(!picco_manga_archive_unseen(NULL, false));
 
+    /* Skipped scan entry (path too long / stat failed): a skipped
+     * subfolder holds pages that never listed, so it truncates
+     * even though its name is neither image nor archive — unless
+     * it sits at a loose-pages unit's root, where it is a sibling
+     * chapter. Non-page files never truncate. */
+    assert(picco_manga_skipped_unseen("Extras", true, false));
+    assert(picco_manga_skipped_unseen("[Group] Long Chapter Name", true, false));
+    assert(!picco_manga_skipped_unseen("Chapter 002", true, true));
+    assert(picco_manga_skipped_unseen("001.jpg", false, false));
+    assert(picco_manga_skipped_unseen("001.jpg", false, true));
+    assert(picco_manga_skipped_unseen("extras.cbz", false, false));
+    assert(!picco_manga_skipped_unseen("extras.cbz", false, true));
+    assert(!picco_manga_skipped_unseen("ComicInfo.xml", false, false));
+    assert(!picco_manga_skipped_unseen("notes.txt", false, false));
+    assert(!picco_manga_skipped_unseen(NULL, false, false));
+
     /* Cover negative cache: hit until expiry, refresh, clear, and
      * oldest-expiry eviction when full (no duplicate slot for a key
      * re-recorded after a neighbour was cleared). */
