@@ -57,7 +57,7 @@ static inline bool picco_search_unicode_sep_tail(unsigned char b)
  * U+2066-U+2069, U+180E, invisible operators U+2061-U+2064,
  * deprecated format controls U+206A-U+206F, Arabic letter mark
  * U+061C, variation selectors U+FE00-U+FE0F and interlinear
- * anchors U+FFF9-U+FFFB (the set Reddit/MangaDex/lock cards/
+ * anchors U+FFF9-U+FFFB (the set Reddit/lock cards/
  * Apps already drop). Unlike the zero-width space these carry
  * no word break, so matching skips them wherever they sit —
  * inside a word included — instead of splitting it. */
@@ -611,7 +611,7 @@ static inline int picco_search_score(const char *name, const char *path,
     return all_word ? 2 : all_name ? 1 : 0;
 }
 
-/* A local add (MangaDex/Catalog download) is not in the sync-built
+/* A local add (phone upload / USB copy) is not in the sync-built
  * index, so index-only search missed the new chapter until the next
  * sync. While the index stamp is the one from add time (or was
  * unknown then, stamp 0), search card-scans instead; once the stamp

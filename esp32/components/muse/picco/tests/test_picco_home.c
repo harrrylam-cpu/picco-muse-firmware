@@ -142,7 +142,7 @@ int main(void)
         /* Excluding something absent keeps everything. */
         assert(picco_home_grid_without(order, 16, 99, out) == 16);
         picco_home_grid_without(order, 16, 9, out);
-        /* Timer pinned last (Harry 2026-12-21): 12 = HI_TIMER-HI_MANGADEX. */
+        /* Timer pinned last (Harry 2026-12-21): 12 = HI_TIMER - 1. */
         assert(picco_home_grid_pin_last(out, 16, 12) == 15);
         assert(out[14] == 12 && out[15] == -1);
         for (int i = 0; i < 14; i++) assert(out[i] != 12);
@@ -180,9 +180,10 @@ int main(void)
         assert(cur == 3 && total == 3);
     }
 
-    {   /* Stale Recent chips after Harry's 2026-12-27 removals:
-         * persisted MangaDex(1)/Fav-Recent(4)/Ask(6)/Catalog(9)/
-         * Apps(10) tiles and askdash app drop; stocks app maps to
+    {   /* Stale Recent chips after Harry's 2026-12-27 removals
+         * (excised 2026-12-29): persisted retired(1)/Fav-Recent(4)/
+         * Ask(6)/retired(9)/Apps(10) tiles and askdash app drop;
+         * stocks app maps to
          * the Home Stocks tile(22); Daily tile(23) maps to its
          * Play app; live entries keep. */
         assert(picco_recent_sanitize(1, 1, "") == PICCO_RECENT_DROP);
@@ -202,7 +203,8 @@ int main(void)
         assert(picco_recent_sanitize(3, 2, "x") == PICCO_RECENT_DROP);
         assert(picco_recent_sanitize(2, 0, "") == PICCO_RECENT_DROP);
         assert(picco_recent_sanitize(2, 0, NULL) == PICCO_RECENT_DROP);
-        assert(picco_home_tile_removed(1) && picco_home_tile_removed(6));
+        assert(picco_home_tile_removed(1) && picco_home_tile_removed(9));
+        assert(picco_home_tile_removed(6));
         assert(!picco_home_tile_removed(2) && !picco_home_tile_removed(22));
         assert(!picco_home_tile_removed(23));
     }
@@ -214,6 +216,8 @@ int main(void)
          * suspect: the doc itself / nothing is the risky open.
          * Tile numbers mirror enum HomeItem in picco_ui.cpp. */
         assert(picco_home_tile_qid(0) == NULL);    /* Continue */
+        assert(picco_home_tile_qid(1) == NULL);    /* retired tile */
+        assert(picco_home_tile_qid(9) == NULL);    /* retired tile */
         assert(picco_home_tile_qid(21) == NULL);   /* Sleep */
         assert(strcmp(picco_home_tile_qid(2), "books") == 0);
         assert(strcmp(picco_home_tile_qid(3), "manga") == 0);

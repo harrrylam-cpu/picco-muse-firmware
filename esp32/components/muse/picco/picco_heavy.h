@@ -26,8 +26,6 @@ typedef enum {
     PICCO_HEAVY_CARDS,
     PICCO_HEAVY_BRIEFING,
     PICCO_HEAVY_REDDIT,
-    PICCO_HEAVY_MANGADEX,
-    PICCO_HEAVY_CATALOG,
     PICCO_HEAVY_COMICS,
     PICCO_HEAVY_SOURCES,
     PICCO_HEAVY_OTA,
@@ -52,9 +50,8 @@ void picco_heavy_release(picco_heavy_t who);
 bool picco_heavy_transfer(picco_heavy_t from, picco_heavy_t to);
 picco_heavy_t picco_heavy_owner(void);
 /* A claim older than 180 s is stale for every owner except the
- * legitimately long jobs: Sync, Update, a MangaDex chapter
- * download (up to 1024 pages at 30 s/page), a Catalog book
- * download, and a Comics load+prefetch — all pass 180 s healthy
+ * legitimately long jobs: Sync, Update, and a Comics
+ * load+prefetch — all pass 180 s healthy
  * on slow Wi-Fi, and expiring them let a second TLS job overlap
  * the running download (the internal-heap crash class this
  * arbiter exists to prevent; each is bounded by per-request
@@ -67,8 +64,7 @@ static inline bool picco_heavy_stale(picco_heavy_t who,
                                      int64_t claimed_us, int64_t now_us)
 {
     if (who == PICCO_HEAVY_NONE || who == PICCO_HEAVY_SYNC ||
-        who == PICCO_HEAVY_OTA || who == PICCO_HEAVY_MANGADEX ||
-        who == PICCO_HEAVY_CATALOG || who == PICCO_HEAVY_COMICS ||
+        who == PICCO_HEAVY_OTA || who == PICCO_HEAVY_COMICS ||
         claimed_us <= 0)
         return false;
     return now_us - claimed_us > 180000000LL;

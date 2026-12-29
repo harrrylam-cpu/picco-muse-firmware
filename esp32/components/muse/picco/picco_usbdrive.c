@@ -205,7 +205,7 @@ static esp_err_t drive_enable(const char **why)
     if (!picco_sd_mounted()) { if (why) *why = "No microSD card"; return ESP_ERR_INVALID_STATE; }
     if (picco_ai_busy()) { if (why) *why = "Ask dash is running: wait for it"; return ESP_ERR_INVALID_STATE; }
     /* Claim the heavy slot for the transition: unmounting /sdcard
-     * under a Reddit/Catalog/Comics/MangaDex/dash job (all SD
+     * under a Reddit/Comics/dash job (all SD
      * writers the checks above miss) corrupts its files, and a job
      * starting between the checks and the unmount would do the
      * same. Holding the slot blocks every heavy starter; released

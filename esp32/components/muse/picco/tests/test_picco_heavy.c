@@ -26,12 +26,6 @@ int main(void)
     assert(picco_heavy_claim(PICCO_HEAVY_REDDIT));
     assert(!picco_heavy_claim(PICCO_HEAVY_DASH));     /* reddit blocks dash */
     picco_heavy_release(PICCO_HEAVY_REDDIT);
-    assert(picco_heavy_claim(PICCO_HEAVY_MANGADEX));
-    assert(!picco_heavy_claim(PICCO_HEAVY_SYNC));     /* mangadex blocks sync */
-    picco_heavy_release(PICCO_HEAVY_MANGADEX);
-    assert(picco_heavy_claim(PICCO_HEAVY_CATALOG));
-    assert(!picco_heavy_claim(PICCO_HEAVY_DASH));     /* catalog blocks dash */
-    picco_heavy_release(PICCO_HEAVY_CATALOG);
     assert(picco_heavy_claim(PICCO_HEAVY_COMICS));
     assert(!picco_heavy_claim(PICCO_HEAVY_CARDS));    /* comics blocks cards */
     picco_heavy_release(PICCO_HEAVY_COMICS);
@@ -51,8 +45,6 @@ int main(void)
     picco_heavy_release(PICCO_HEAVY_SYNC);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_SYNC), "Sync") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_REDDIT), "Reddit") == 0);
-    assert(strcmp(picco_heavy_name(PICCO_HEAVY_MANGADEX), "MangaDex") == 0);
-    assert(strcmp(picco_heavy_name(PICCO_HEAVY_CATALOG), "Catalog") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_COMICS), "Comics") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_SOURCES), "Sources") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_OTA), "Update") == 0);
@@ -71,16 +63,13 @@ int main(void)
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_PAIR), "Sign-in") == 0);
     assert(strcmp(picco_heavy_name(PICCO_HEAVY_LOGS), "Log upload") == 0);
     /* Stale-claim rule: hung TLS owners expire; legitimately long
-     * jobs don't. A MangaDex chapter (up to 1024 pages, 30 s/page),
-     * a Catalog book download, and a Comics load+prefetch all pass
-     * 180 s on slow Wi-Fi while healthy — expiring them let a second
-     * TLS job overlap the running download. */
+     * jobs don't. A Comics load+prefetch passes 180 s on slow
+     * Wi-Fi while healthy — expiring it let a second TLS job
+     * overlap the running download. */
     assert(picco_heavy_stale(PICCO_HEAVY_REDDIT, 1000000, 1000000 + 181000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_REDDIT, 1000000, 1000000 + 179000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_SYNC, 1000000, 1000000 + 999000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_OTA, 1000000, 1000000 + 999000000LL));
-    assert(!picco_heavy_stale(PICCO_HEAVY_MANGADEX, 1000000, 1000000 + 999000000LL));
-    assert(!picco_heavy_stale(PICCO_HEAVY_CATALOG, 1000000, 1000000 + 999000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_COMICS, 1000000, 1000000 + 999000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_NONE, 1000000, 1000000 + 999000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_DASH, 0, 999000000LL));

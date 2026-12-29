@@ -1658,15 +1658,54 @@ bool picco_comics_cache_prune_victim(char (*stems)[32], int ns,
     return rank >= keep_cap;
 }
 
-bool picco_comics_sniff_decodable(picco_md_img_t kind, bool gif,
+picco_img_t picco_img_sniff(const uint8_t *head, size_t len)
+{
+    if (!head) return PICCO_IMG_UNKNOWN;
+    static const uint8_t png_sig[8] = {0x89, 'P', 'N', 'G',
+                                       0x0D, 0x0A, 0x1A, 0x0A};
+    if (len >= 29 && memcmp(head, png_sig, 8) == 0 &&
+        memcmp(head + 12, "IHDR", 4) == 0)
+        return head[28] ? PICCO_IMG_PNG_INTERLACED : PICCO_IMG_PNG;
+    /* Header + logical screen descriptor, as the reader requires. */
+    if (len >= 13 && memcmp(head, "GIF8", 4) == 0 &&
+        (head[4] == '7' || head[4] == '9') && head[5] == 'a')
+        return PICCO_IMG_GIF;
+    if (len < 4 || head[0] != 0xFF || head[1] != 0xD8)
+        return PICCO_IMG_UNKNOWN;
+    /* Walk JPEG segments to the first SOF: tjpgd decodes baseline
+     * (SOF0) only, so progressive (SOF2) and friends are reported
+     * instead of saved as pages that render blank. */
+    size_t i = 2;
+    while (i + 4 <= len) {
+        if (head[i] != 0xFF) return PICCO_IMG_UNKNOWN;
+        uint8_t m = head[i + 1];
+        while (m == 0xFF) { /* padding bytes before the marker */
+            if (++i + 2 > len) return PICCO_IMG_UNKNOWN;
+            m = head[i + 1];
+        }
+        if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) {
+            i += 2; /* standalone markers carry no segment */
+            continue;
+        }
+        if (m == 0xDA || m == 0xD9) break; /* SOS/EOI before any SOF */
+        size_t seg = ((size_t)head[i + 2] << 8) | head[i + 3];
+        if (seg < 2) return PICCO_IMG_UNKNOWN;
+        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)
+            return m == 0xC0 ? PICCO_IMG_JPEG : PICCO_IMG_JPEG_OTHER;
+        i += 2 + seg;
+    }
+    return PICCO_IMG_UNKNOWN;
+}
+
+bool picco_comics_sniff_decodable(picco_img_t kind, bool gif,
                                   const uint8_t *head, size_t len)
 {
-    if (gif || kind == PICCO_MD_IMG_JPEG || kind == PICCO_MD_IMG_PNG ||
-        kind == PICCO_MD_IMG_PNG_INTERLACED)
+    if (gif || kind == PICCO_IMG_JPEG || kind == PICCO_IMG_PNG ||
+        kind == PICCO_IMG_PNG_INTERLACED)
         return true;
     /* Unproven but plausibly baseline: SOF past the sniff head
      * (fat EXIF). Render failure still negative-caches it. */
-    return kind == PICCO_MD_IMG_UNKNOWN && head && len >= 2 &&
+    return kind == PICCO_IMG_UNKNOWN && head && len >= 2 &&
            head[0] == 0xFF && head[1] == 0xD8;
 }
 
@@ -1909,7 +1948,6 @@ bool picco_comics_gif_gray(const uint8_t *data, size_t len,
 #include "freertos/semphr.h"
 #include "picco_formats.h"
 #include "picco_http.h"
-#include "picco_mangadex.h" /* picco_md_sniff_image */
 #include "picco_store_text.h" /* picco_store_swap_in */
 
 static const char *TAG = "picco.comics";
@@ -2171,7 +2209,7 @@ static int download_image(const char *url, const char *label,
      * sniffs UNKNOWN and is kept on SOI magic (see
      * picco_comics_sniff_decodable), not negative-cached. */
     uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    picco_md_img_t img = PICCO_MD_IMG_UNKNOWN;
+    picco_img_t img = PICCO_IMG_UNKNOWN;
     bool gif = false, webp = false;
     bool sniffed = false;
     uint8_t magic[2] = {0, 0};
@@ -2185,7 +2223,7 @@ static int download_image(const char *url, const char *label,
             gif = n >= 4 && memcmp(head, "GIF8", 4) == 0;
             webp = n >= 12 && memcmp(head, "RIFF", 4) == 0 &&
                    memcmp(head + 8, "WEBP", 4) == 0;
-            img = picco_md_sniff_image(head, n);
+            img = picco_img_sniff(head, n);
             magic_len = n < 2 ? n : 2;
             memcpy(magic, head, magic_len);
         }
@@ -2205,9 +2243,9 @@ static int download_image(const char *url, const char *label,
     if (!decodable) {
         remove(part);
         comics_err(err, err_cap,
-                   img == PICCO_MD_IMG_JPEG_OTHER
+                   img == PICCO_IMG_JPEG_OTHER
                        ? "Progressive JPEG - can't show this one"
-                   : img == PICCO_MD_IMG_PNG_INTERLACED
+                   : img == PICCO_IMG_PNG_INTERLACED
                        ? "Interlaced PNG - can't show this one"
                    : webp ? "WebP - can't show this one"
                        : "Image format the Picco can't show");
@@ -2217,8 +2255,8 @@ static int download_image(const char *url, const char *label,
     {
         char *dot = strrchr(dest, '.');
         const char *real_ext = gif ? ".gif"
-                               : (img == PICCO_MD_IMG_PNG ||
-                                  img == PICCO_MD_IMG_PNG_INTERLACED)
+                               : (img == PICCO_IMG_PNG ||
+                                  img == PICCO_IMG_PNG_INTERLACED)
                                    ? ".png" : ".jpg";
         if (!dot || strlcpy(dot, real_ext, dest_cap - (size_t)(dot - dest)) >=
                         dest_cap - (size_t)(dot - dest)) {

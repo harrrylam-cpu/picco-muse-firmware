@@ -1,5 +1,6 @@
 /*
- * Picco sources: the news feeds and book catalogs you read from.
+ * Picco sources: the news feeds you read from. Stale catalog-kind
+ * entries in a saved list are ignored (no catalog surface).
  *
  * The list lives in your Apps Script (it fetches the feeds), with a copy on the
  * card at /sdcard/.picco_state/sources.json so the Picco knows it offline.
@@ -19,10 +20,10 @@ extern "C" {
 typedef struct {
     char id[24];
     char name[40];
-    char kind[12];      /* "news" or "catalog" */
+    char kind[12];      /* "news"; stale "catalog" entries ignored */
     char note[72];      /* a short line on what it is */
     char url[192];
-    char search[192];   /* catalogs: search URL with {q}, may be empty */
+    char search[192];   /* stale catalog search URL, unused */
     bool on;
     bool fav;           /* starred: shown first */
     bool custom;        /* added by you, not a suggestion */
@@ -41,7 +42,7 @@ void picco_sources_load_cache(void);
 /* Fetch the list from the script and save the card's copy. Blocks: worker tasks only. */
 bool picco_sources_refresh_blocking(void);
 
-/* In the background: fetch the list; switch one on or off; add a feed or catalog by URL. */
+/* In the background: fetch the list; switch one on or off; add a feed by URL. */
 esp_err_t picco_sources_refresh_start(void);
 esp_err_t picco_sources_set_start(const char *id, bool on);
 esp_err_t picco_sources_fav_start(const char *id, bool fav);
@@ -54,9 +55,6 @@ void picco_sources_lock(void);
 void picco_sources_unlock(void);
 int picco_sources_count(void);
 const picco_source_t *picco_sources_get(int idx);
-
-/* Put the catalogs that are on into the OPDS browser (UI task). */
-void picco_sources_apply_catalogs(void);
 
 #ifdef __cplusplus
 }

@@ -1,5 +1,6 @@
 /*
- * Picco sources: news feeds and catalogs, kept in your Apps Script and cached on the card.
+ * Picco sources: news feeds, kept in your Apps Script and cached on the card.
+ * Stale catalog-kind entries in a saved list are ignored (no catalog surface).
  */
 
 #include "picco_sources.h"
@@ -7,7 +8,6 @@
 #include "picco_heavy.h"
 #include "picco_task.h"
 #include "picco_hw.h"
-#include "picco_opds.h"
 #include "picco_sync.h"
 #include "picco_store_text.h" /* picco_store_swap_in */
 
@@ -154,7 +154,7 @@ static bool parse_list(const char *json)
         bool kind_ok = cJSON_IsString(kind) &&
                        picco_src_kind(kind->valuestring, e->kind, sizeof(e->kind));
         /* A search template that doesn't fit or lacks {q} is dropped,
-         * not the catalog: the OPDS default template takes over. */
+         * not the entry: the stale search template is just dropped. */
         if (!copy_str(it, "search", e->search, sizeof(e->search)) ||
             (e->search[0] && !picco_src_url_ok(e->search, true)))
             e->search[0] = '\0';
@@ -456,14 +456,3 @@ esp_err_t picco_sources_add_start(const char *url)
     return err;
 }
 
-void picco_sources_apply_catalogs(void)
-{
-    /* Start again from the built-ins and picco_config.json, then add what's on. */
-    picco_opds_init();
-    picco_sources_lock();
-    for (int i = 0; i < s_count; ++i) {
-        const picco_source_t *s = &s_list[i];
-        if (s->on && strcmp(s->kind, "catalog") == 0) picco_opds_add_server(s->name, s->url, s->search);
-    }
-    picco_sources_unlock();
-}

@@ -189,7 +189,7 @@ int main(void)
         strcmp(out, "Foo BarBaz") == 0);
 
     /* Ogham space + LS/PS were the blanks this table missed
-     * (comics/Reddit/MangaDex already fold them): they drew tofu
+     * (comics/Reddit already fold them): they drew tofu
      * in tile names, an Ogham/LS-only name shadowed the filename
      * fallback, and "timer<Ogham>" missed its hub. Raw and
      * \u-escaped both read as a space. */
@@ -214,7 +214,7 @@ int main(void)
         "{\"type\":\"\xe2\x80\xa9timer\"}", "type", out, sizeof(out)) &&
         picco_app_hub_type(out));
 
-    /* Invisible operators/selectors (lock cards/Reddit/MangaDex
+    /* Invisible operators/selectors (lock cards/Reddit
      * already drop them): U+2061-2064, deprecated U+206A-206F,
      * Arabic mark U+061C, variation selectors U+FE00-FE0F and
      * interlinear anchors U+FFF9-FFFB drew tofu in tile names, an

@@ -1545,24 +1545,42 @@ int main(void)
         static const uint8_t soi[2] = {0xFF, 0xD8};
         static const uint8_t png_magic[2] = {0x89, 'P'};
         static const uint8_t html[2] = {'<', '!'};
-        CHECK(picco_comics_sniff_decodable(PICCO_MD_IMG_JPEG, false,
+        CHECK(picco_comics_sniff_decodable(PICCO_IMG_JPEG, false,
                                            soi, 2));
-        CHECK(picco_comics_sniff_decodable(PICCO_MD_IMG_PNG, false,
+        CHECK(picco_comics_sniff_decodable(PICCO_IMG_PNG, false,
                                            png_magic, 2));
-        CHECK(picco_comics_sniff_decodable(PICCO_MD_IMG_PNG_INTERLACED,
+        CHECK(picco_comics_sniff_decodable(PICCO_IMG_PNG_INTERLACED,
                                            false, png_magic, 2));
-        CHECK(picco_comics_sniff_decodable(PICCO_MD_IMG_UNKNOWN, true,
+        CHECK(picco_comics_sniff_decodable(PICCO_IMG_UNKNOWN, true,
                                            html, 2)); /* GIF */
-        CHECK(picco_comics_sniff_decodable(PICCO_MD_IMG_UNKNOWN, false,
+        CHECK(picco_comics_sniff_decodable(PICCO_IMG_UNKNOWN, false,
                                            soi, 2));
-        CHECK(!picco_comics_sniff_decodable(PICCO_MD_IMG_JPEG_OTHER,
+        CHECK(!picco_comics_sniff_decodable(PICCO_IMG_JPEG_OTHER,
                                             false, soi, 2));
-        CHECK(!picco_comics_sniff_decodable(PICCO_MD_IMG_UNKNOWN, false,
+        CHECK(!picco_comics_sniff_decodable(PICCO_IMG_UNKNOWN, false,
                                             html, 2));
-        CHECK(!picco_comics_sniff_decodable(PICCO_MD_IMG_UNKNOWN, false,
+        CHECK(!picco_comics_sniff_decodable(PICCO_IMG_UNKNOWN, false,
                                             soi, 1));
-        CHECK(!picco_comics_sniff_decodable(PICCO_MD_IMG_UNKNOWN, false,
+        CHECK(!picco_comics_sniff_decodable(PICCO_IMG_UNKNOWN, false,
                                             NULL, 0));
+        /* picco_img_sniff itself (moved from the excised
+         * manga-download module 2026-12-29, behaviour identical):
+         * baseline vs progressive SOF, PNG interlace byte, GIF,
+         * truncated/NULL heads. */
+        static const uint8_t jpg_base[6] = {0xFF, 0xD8, 0xFF, 0xC0, 0, 8};
+        static const uint8_t jpg_prog[6] = {0xFF, 0xD8, 0xFF, 0xC2, 0, 8};
+        uint8_t png[29] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+                           0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+        static const uint8_t gif[13] = "GIF89a\x01\x00\x01\x00\x00\x00\x00";
+        CHECK(picco_img_sniff(jpg_base, 6) == PICCO_IMG_JPEG);
+        CHECK(picco_img_sniff(jpg_prog, 6) == PICCO_IMG_JPEG_OTHER);
+        CHECK(picco_img_sniff(png, 29) == PICCO_IMG_PNG);
+        png[28] = 1;
+        CHECK(picco_img_sniff(png, 29) == PICCO_IMG_PNG_INTERLACED);
+        CHECK(picco_img_sniff(gif, 13) == PICCO_IMG_GIF);
+        CHECK(picco_img_sniff(soi, 2) == PICCO_IMG_UNKNOWN);
+        CHECK(picco_img_sniff(NULL, 0) == PICCO_IMG_UNKNOWN);
+        CHECK(picco_img_sniff(html, 2) == PICCO_IMG_UNKNOWN);
     }
 
     if (failures) {

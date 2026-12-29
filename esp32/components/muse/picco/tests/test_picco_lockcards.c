@@ -234,7 +234,7 @@ int main(void)
     /* Invisible operators (U+2061-2064), deprecated format
      * controls (U+206A-206F), the Arabic letter mark (U+061C),
      * variation selectors (U+FE00-FE0F) and interlinear anchors
-     * (U+FFF9-FFFB) lagged the Reddit/MangaDex tables: tofu on
+     * (U+FFF9-FFFB) lagged the Reddit tables: tofu on
      * the card, and an operator/selector-only note counted as
      * readable. All drop; ZWNJ/ZWJ stay for script joining. */
     CHECK(!picco_lock_clean_note("\xe2\x81\xa1\xef\xb8\x8f\xd8\x9c"

@@ -2,16 +2,15 @@
  * BOOX Picco — FreeInk E-Ink Hub UI
  *
  * Pages:
- *   - HOME:       Large touch tiles (News, Books, Manga, Ask Muse, OPDS Catalog,
- *                 Sync Drive, Frontlight, USB Drive, Settings, Sleep)
+ *   - HOME:       Large touch tiles (News, Books, Manga, Dash, Comics,
+ *                 Reddit, Play, Weather, Stocks, Timer)
  *   - LIST:       File browser for News / Books / Manga
  *   - TEXT_READ:  Clean paginated text/Markdown reader (touch + physical page-turn buttons)
  *   - MANGA_READ: 4-level grayscale manga page viewer
  *   - MUSE_CHAT:  Text-first Muse Agent screen with quick prompts + on-screen keyboard
- *   - OPDS:       OPDS 1.2 catalog browser with on-screen keyboard search + direct download
  *   - SYNC:       Google Drive + Google Apps Script sync status & controls
  *   - FRONTLIGHT: Dual-channel Warm/Cool frontlight sliders
- *   - KEYBOARD:   Shared partial-refresh FreeInk touch keyboard (for Ask Muse & OPDS Search)
+ *   - KEYBOARD:   Shared partial-refresh FreeInk touch keyboard
  */
 
 extern "C" {   /* first, so later includes of it keep C linkage */
@@ -22,8 +21,6 @@ extern "C" {   /* first, so later includes of it keep C linkage */
 #include "picco_settings.h"
 #include "picco_hw.h"
 #include "picco_muse_text.h"
-#include "picco_opds.h"
-#include "picco_mangadex.h"
 #include "picco_comics.h"
 #include "picco_reddit.h"
 #include "picco_manga_seek.h"
@@ -185,7 +182,8 @@ enum HubPage {
     HUB_TEXT_READ,
     HUB_MANGA_READ,
     HUB_MUSE_CHAT,
-    HUB_OPDS,
+    HUB_RETIRED_5,  /* was the book-catalog page; slot kept so persisted
+                       resume/subret bytes keep their meaning (wakes Home) */
     HUB_SYNC,
     HUB_FRONTLIGHT,
     HUB_KEYBOARD,
@@ -202,7 +200,7 @@ enum HubPage {
     HUB_PET,       /* dash the tamagotchi */
     HUB_UPDATES,   /* version, revert, pin, version list */
     HUB_SAFE,      /* safe mode: boot-loop escape page, nothing automatic */
-    HUB_MANGADEX,  /* MangaDex search + English chapter list (from Catalog) */
+    HUB_RETIRED_22, /* was the manga-download page; slot kept, wakes Home */
     HUB_COMICS,    /* standalone xkcd doomscroll (Comics tile) */
     HUB_TETRIS,    /* landscape Tetris (Apps grid, first tile) */
     HUB_WORDS,     /* toddler word game with dash (Apps grid, second tile) */
@@ -281,13 +279,13 @@ enum HubPage {
 enum KbTarget {
     KB_NONE = 0,
     KB_MUSE_PROMPT,
-    KB_OPDS_SEARCH,
+    KB_RETIRED_2,
     KB_AI_ASK,
     KB_AI_FOLLOW,   /* a follow-up to the last answer */
     KB_AI_APP,
-    KB_SOURCE_URL,   /* a feed or catalog link for Sources */
+    KB_SOURCE_URL,   /* a feed link for Sources */
     KB_LIBRARY_SEARCH,   /* filter books + manga by name */
-    KB_MANGADEX_SEARCH,  /* MangaDex title search */
+    KB_RETIRED_8,
     KB_REDDIT_SUB,       /* custom subreddit name */
     KB_REDDIT_SEARCH,    /* search subreddits */
 };
@@ -312,9 +310,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_MUSE_TYPE = 250,
     ACT_PICCO_MUSE_QUICK1 = 251,
     ACT_PICCO_MUSE_QUICK2 = 252,
-    ACT_PICCO_OPDS_SRV_NEXT = 255,
-    ACT_PICCO_OPDS_SEARCH = 256,
-    ACT_PICCO_OPDS_ROW_BASE = 260,  /* up to 8 visible OPDS entries */
+    ACT_PICCO_LIB_SEARCH = 256,    /* Books/Manga menu Search (id kept) */
     ACT_PICCO_SYNC_NOW = 270,   /* Sync page, and Download on Books/Manga */
     ACT_PICCO_LIB_REFRESH = 271,   /* Refresh (rescan) on Books/Manga; was SYNC_RSS, never drawn */
     ACT_PICCO_SYNC_AUTO = 272,
@@ -366,11 +362,8 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_NEWS_DOCK = 686,   /* Dash News selections dock toggle */
     ACT_PICCO_UPD_BASE = 690,      /* Updates rows: check/install, revert, pin, versions[5] */
     ACT_PICCO_SAFE_BASE = 700,     /* Safe-mode rows: revert, pin, check, clear, sync, sleep */
-    ACT_PICCO_MD_OPEN = 710,       /* Catalog -> MangaDex; on the page: back to results */
     ACT_PICCO_RECENT_BASE = 711,   /* 4 Recent strip chips on Home */
     ACT_PICCO_WX_DAY_BASE = 800,   /* 14 weather day bars (ROW+20 hit SRC_BASE) */
-    /* MangaDex reuses OPDS search/row actions and list prev/next (page-
-     * checked in the handlers): handler headroom is precious (367/384). */
 };
 
 static bool s_active = true;
@@ -770,96 +763,9 @@ static void manga_compute_read_states(void)
     }
 }
 
-static int s_opds_srv = 0;
-static EXT_RAM_BSS_ATTR int s_opds_list_srv;  /* displayed list owner +1 (0=none);
-    a failed switch reverts the label to this catalog */
-static picco_opds_entry_t *s_opds_entries;
-static picco_opds_entry_t *s_opds_scratch;  /* worker fills, then swaps:
-    rendering the live list mid-fetch showed torn title/author rows */
-static int s_opds_count = 0;
-static char s_opds_status[96] = "Tap a chip - no typing needed";
-static int s_opds_offset = 0;
-static const int OPDS_PER_PAGE = 5;  /* dense list under the chips */
-/* Catalog tap chips (Harry: no typing). kind 0 = fetch URL in
- * query, 1 = catalog search for query, 2 = fetch server root.
- * srv -1 = genre chip: searches the current catalog when it can
- * search (Gutenberg/Archive/Wikisource), else Gutenberg. Last
- * three chips are the free/community sources. First 10 ride
- * ROW_BASE, last 5 NEWS_OPT_BASE (page-checked, no new handlers). */
-struct OpdsPreset { const char *label; int kind; int srv; const char *query; };
-static const OpdsPreset OPDS_PRESETS[15] = {
-    {"Popular", 0, 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads"},
-    {"Latest", 0, 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=release_date"},
-    {"Random", 0, 0, "https://www.gutenberg.org/ebooks/search.opds/?sort_order=random"},
-    {"Classics", 1, -1, "classic literature"},
-    {"Sci-Fi", 1, -1, "science fiction"},
-    {"Mystery", 1, -1, "mystery detective"},
-    {"Romance", 1, -1, "romance love"},
-    {"Adventure", 1, -1, "adventure"},
-    {"Horror", 1, -1, "horror ghost"},
-    {"History", 1, -1, "history"},
-    {"Philosophy", 1, -1, "philosophy"},
-    {"Children", 1, -1, "children stories"},
-    {"Std New", 2, 1, ""},
-    {"Archive", 1, 2, "classic literature"},
-    {"Wikisource", 2, 3, ""},
-};
-static bool s_opds_busy = false;
 static volatile bool s_counts_dirty = false;   /* a worker added a book/manga the index doesn't know */
 static volatile bool s_lib_local_dirty = false; /* same add: search card-scans until sync */
 static volatile int64_t s_lib_local_stamp = 0;  /* index stamp at add time (0 = unknown) */
-
-/* MangaDex (slices 1c/1d): search results, then one series' English
- * chapters; tapping a downloadable chapter downloads it (data-saver)
- * and opens it in the manga reader. Buffers are PSRAM, allocated
- * lazily and kept for the app lifetime; counts are published by the
- * worker only after a fill, and zeroed before spawning, so a redraw
- * mid-fetch never renders torn rows. */
-static const int MD_PER_PAGE = 8;      /* chapters */
-static const int MD_SERIES_PER_PAGE = 5;  /* series list under chips */
-static int md_per_page();
-static const int MD_SERIES_MAX = 24;
-static const int MD_CHAPTERS_MAX = 512;
-static picco_md_series_t *s_md_series;     /* PSRAM, MD_SERIES_MAX */
-static picco_md_chapter_t *s_md_chapters;  /* PSRAM, MD_CHAPTERS_MAX */
-static int s_md_series_count = 0;
-static int s_md_chapter_count = 0;
-static bool s_md_chapters_mode = false;    /* false: series results */
-static int s_md_offset = 0;
-static int s_md_series_offset = 0;         /* restored on Back to results */
-static char s_md_status[128] = "Tap a chip - no typing needed";
-/* MangaDex tap chips: order/tag browse, or a preset title search
- * (Gantz). Genre tag UUIDs from api.mangadex.org/manga/tag. */
-struct MdPreset { const char *label; const char *order; const char *tag; const char *query; bool follows = false; bool adult = false; };
-static const MdPreset MD_PRESETS[15] = {
-    {"Popular", "followedCount", nullptr, nullptr},
-    {"Latest", "latestUploadedChapter", nullptr, nullptr},
-    {"Top rated", "rating", nullptr, nullptr},
-    {"New", "createdAt", nullptr, nullptr},
-    {"Gantz", nullptr, nullptr, "Gantz"},
-    {"Action", "followedCount", "391b0423-d847-456f-aff0-8b0cfc03066b", nullptr},
-    {"Romance", "followedCount", "423e2eae-a7a2-4a8b-ac03-a8351462d71d", nullptr},
-    {"Comedy", "followedCount", "4d32cc48-9f00-4cca-9b5a-a839f0764984", nullptr},
-    {"Horror", "followedCount", "cdad7e68-1419-41dd-bdce-27753074a640", nullptr},
-    {"Fantasy", "followedCount", "cdc58593-87dd-415e-bbc0-2ec27bf404cc", nullptr},
-    {"Sci-Fi", "followedCount", "256c8bd9-4904-4360-bf4f-508a76d67183", nullptr},
-    {"Isekai", "followedCount", "ace04997-f6bd-436e-b261-779182193d3d", nullptr},
-    {"Advent.", "followedCount", "87cc87cd-a395-47af-b27a-93258283bbc6", nullptr},  /* Adventure truncated in the 86px chip */
-    {"18+ Adult", "followedCount", nullptr, nullptr, false, true},  /* Harry approved; erotica+pornographic only */
-    {"Follows", nullptr, nullptr, nullptr, true},
-};
-static char s_md_series_title[96];
-static EXT_RAM_BSS_ATTR bool s_md_adult;  /* 18+ mode: search/chapters stay adult-rated */
-/* Cached list scope: 0 normal, 1 adult, 2 follows (all ratings).
- * Follows must never pose as a normal list (adult leak) or vice versa. */
-static EXT_RAM_BSS_ATTR int s_md_list_scope;
-static bool s_md_busy = false;
-static volatile bool s_md_downloading = false;  /* a chapter download runs */
-static volatile bool s_md_cancel = false;       /* Back/Home/Cancel asks it to stop */
-static char s_md_dl_label[64];                  /* "Vol.1 Ch.2" for progress */
-static char s_md_open_dir[192];                 /* finished chapter to auto-open */
-static volatile bool s_md_open_pending = false;
-static int md_per_page() { return s_md_chapters_mode ? MD_PER_PAGE : MD_SERIES_PER_PAGE; }
 
 /* Comics (xkcd doomscroll): the worker loads + decodes into the
  * inactive slot, then flips s_comic_slot as the single publish step,
@@ -2709,7 +2615,7 @@ static bool story_tick(void);
 /* 256: a feed link or a real question outgrew the old 160 and the
  * extra keys were silently refused. Per-target limits below match
  * the downstream buffers, so nothing is truncated after OK either
- * (Reddit search kept 47 of 159 typed chars, MangaDex 127). */
+ * (Reddit search kept 47 of 159 typed chars). */
 static char s_kb_buf[256];
 static freeink::ui::KeyboardEntry s_kb_entry;
 static const freeink::ui::KeyboardLayout *s_kb_layout = nullptr;
@@ -2725,7 +2631,6 @@ static size_t kb_limit(KbTarget target)
     switch (target) {
     case KB_REDDIT_SUB: return 25;      /* "/r/" + 21 + "/" (parser forgives both) */
     case KB_REDDIT_SEARCH: return 47;   /* s_reddit_search_query[48] */
-    case KB_MANGADEX_SEARCH: return 127;/* MdJob.query[128] */
     case KB_LIBRARY_SEARCH: return 127;
     default: return sizeof(s_kb_buf) - 1;
     }
@@ -2798,9 +2703,10 @@ static void pending_key_timer_cb(void *) { wake_ui(); }
  * frees up (Ask stays) goes to Updates, previously buried in Connect. */
 enum HomeItem {
     HI_CONTINUE = 0,
-    HI_MANGADEX, HI_BOOKS, HI_MANGA, HI_FAV_RECENT,
+    HI_RETIRED_1, HI_BOOKS, HI_MANGA, HI_FAV_RECENT,  /* 1: retired tile,
+        slot kept so persisted Recent/focus bytes keep their meaning */
     HI_DASH_NEWS, HI_ASK, HI_FACE, HI_COMICS,
-    HI_CATALOG, HI_APPS_STORE, HI_SEARCH, HI_REDDIT,
+    HI_RETIRED_9, HI_APPS_STORE, HI_SEARCH, HI_REDDIT,  /* 9: retired tile */
     HI_ASKREDDIT, HI_TIMER, HI_PLAY, HI_WEATHER,
     /* Bottom strip (Harry): Connect Settings Sync Updates Sleep */
     HI_CONNECT, HI_SETTINGS, HI_SYNC, HI_UPDATES, HI_SLEEP,
@@ -2829,9 +2735,9 @@ static int news_unread_badge(void);
  * pinned last. Apps/Search live on page 2+/the dock; games only
  * behind Play. Empty Books/Manga shelves keep their tile (badge
  * 0) instead of blanking the grid. */
-/* Harry 2026-12-27 removals: MangaDex, Fav/Recent, Ask, Catalog
- * out; Daily moved into Play. 11 tiles + blank slots, no repeats
- * or placeholders; Timer keeps the last slot. */
+/* Harry 2026-12-27 removals (retired tiles 1/4/6/9 out; Daily
+ * into Play). 11 tiles + blank slots, no repeats or
+ * placeholders; Timer keeps the last slot. */
 #define HOME_GRID_N 11
 static const int HOME_GRID_TILES[HOME_GRID_N] = {
     HI_BOOKS, HI_MANGA, HI_DASH_NEWS, HI_FACE,
@@ -2851,12 +2757,12 @@ static void home_grid_order(int out[16])
     int hour = lt.tm_year + 1900 >= 2025 ? lt.tm_hour : -1;
     int picks[4];
     picco_home_dash_picks(hour, news_unread_badge(), picks);
-    /* Dash picks are canonical enum offsets (HI_MANGADEX + pick);
-     * map each to its HOME_GRID_TILES index, skipping any tile
-     * that left the grid. */
+    /* Dash picks are canonical enum offsets (1 + pick, the old
+     * tile numbering picco_home_dash_picks speaks); map each to
+     * its HOME_GRID_TILES index, skipping any tile that left. */
     int n = 0;
     for (int i = 0; i < 4; i++) {
-        int tile = HI_MANGADEX + picks[i];
+        int tile = 1 + picks[i];
         for (int k = 0; k < HOME_GRID_N; k++)
             if (HOME_GRID_TILES[k] == tile) out[n++] = k;
     }
@@ -3134,7 +3040,6 @@ static HubPage s_reddit_return = HUB_APPS;
 static HubPage s_pet_return = HUB_HOME;
 static HubPage s_app_return = HUB_APPS;
 static HubPage s_sub_return = HUB_APPS; /* hub child Back target */
-static HubPage s_md_return = HUB_HOME;   /* MangaDex Back target */
 static HubPage s_stats_return = HUB_APPS;
 static HubPage s_highlights_return = HUB_APPS; /* reader menu / Journal / Apps */
 static picco_store_item_t *s_store_items;   /* PSRAM, PICCO_STORE_MAX */
@@ -3344,10 +3249,10 @@ static bool s_sleep_was_asleep = false;   /* sleep screen began asleep: a later
 /* Toast: a short message at the bottom of any Hub page. */
 static char s_toast[64];
 static int64_t s_toast_until_us = 0;
-/* Heavy network jobs (sync / store / comics / dash / MangaDex) each
- * spin a TLS stack; run together they exhaust internal/DMA RAM
+/* Heavy network jobs (sync / store / comics / dash) each spin a
+ * TLS stack; run together they exhaust internal/DMA RAM
  * (Harry's 1f22d67 log: heap min 2K, DMA under the 16K the link
- * needs, Apps tap rebooted in the catalog refresh). One at a time:
+ * needs). One at a time:
  * user starts get a "busy" toast instead of a concurrent TLS. */
 static void toast(const char *msg);
 static volatile bool s_offline_comics_busy = false;
@@ -3359,8 +3264,6 @@ static const char * heavy_busy_what(void)
     picco_store_status_t st = {};
     picco_store_get_status(&st);
     if (st.busy) return "Store";
-    if (s_md_busy || s_md_downloading) return "MangaDex";
-    if (s_opds_busy) return "Catalog";
     if (s_comic_busy || s_offline_comics_busy) return "Comics";
     if (s_reddit_busy) return "Reddit";
     if (picco_ai_busy()) return "Ask dash";
@@ -3575,7 +3478,6 @@ static void go_home(void);
 static void endcard_action(int row);
 static void endcard_show(bool manga);
 static int build_recent_favorites(void);   /* merged Favorites + Recent list into s_items */
-static bool md_cancel_if_downloading(void);   /* MangaDex download: nav cancels */
 extern "C" bool picco_ui_sleep_blocked(void);
 static void go_back(void);
 static void activate_setting(int row, bool reverse = false);
@@ -3659,9 +3561,11 @@ static void suspect_clear_id(const char *kind, const char *id)
 
 static void enter_page(HubPage p)
 {
-    /* Removed surfaces (Harry 2026-12-27: MangaDex, Ask, Catalog):
-     * no route -- tile, resume state, stale tap -- lands there. */
-    if (p == HUB_MANGADEX || p == HUB_ASSIST || p == HUB_OPDS)
+    /* Removed surfaces (Harry 2026-12-27; excised 2026-12-29):
+     * no route -- tile, resume state, stale tap -- lands on a
+     * retired slot or the Ask page; stale persisted bytes wake
+     * Home instead of a dead page. */
+    if (p == HUB_RETIRED_22 || p == HUB_ASSIST || p == HUB_RETIRED_5)
         p = HUB_HOME;
     /* Clean exit from the reader disarms the session guard;
      * opening/sleep transitions keep it (sleep clears it in
@@ -4120,7 +4024,7 @@ static void books_recent_sort(void)
 
 /* Badge counts: the sync-built index is the fast truth, but it
  * knows nothing about local adds/deletes (delete-all-read, a
- * MangaDex/Catalog download, files changed over USB/phone upload)
+ * a local download, files changed over USB/phone upload)
  * -- Home kept counting ghosts and missing new chapters until the
  * next sync rebuilt it. Those events force a card scan, and the
  * scanned counts stay until the index stamp moves (a sync). */
@@ -5171,7 +5075,6 @@ enum OpenFallback {
     OPEN_FB_NONE = 0,   /* error toast, back to the return page */
     OPEN_FB_LIST_DIR,   /* a folder that isn't a chapter: browse it */
     OPEN_FB_CONTINUE,   /* Continue failed: land on its shelf list */
-    OPEN_FB_MANGADEX,   /* fresh download failed: back to MangaDex */
 };
 struct OpenCand {
     char path[192];
@@ -7075,423 +6978,6 @@ static void open_keyboard_now(KbTarget target, HubPage ret_page)
         search_filter_live();   /* a restored draft filters at once */
     }
     enter_page(HUB_KEYBOARD);
-}
-
-struct OpdsJob {
-    bool is_search;
-    bool is_download;
-    int srv_idx;
-    char query[256];  /* server URLs are 192, entry hrefs 224: a
-                       * 128-char query silently truncated both */
-    picco_opds_entry_t entry;
-};
-
-static void opds_worker(void *arg)
-{
-    OpdsJob *job = static_cast<OpdsJob *>(arg);
-    if (job->is_download) {
-        char saved[160] = {0};
-        bool already = false;
-        if (picco_opds_download(&job->entry, saved, sizeof(saved),
-                                &already) == ESP_OK) {
-            const char *base = strrchr(saved, '/');
-            snprintf(s_opds_status, sizeof(s_opds_status), "%s: %.60s",
-                     already ? "Already have it" : "Saved",
-                     base ? base + 1 : saved);
-            if (!already) {
-                s_counts_dirty = true;
-                lib_local_changed();
-            }
-        } else {
-            strlcpy(s_opds_status, "Download failed (check Wi-Fi/SD)", sizeof(s_opds_status));
-        }
-    } else {
-        int n = 0;
-        picco_opds_entry_t *fill = s_opds_scratch ? s_opds_scratch
-                                                  : s_opds_entries;
-        esp_err_t err = job->is_search
-                            ? picco_opds_search(job->srv_idx, job->query, fill, PICCO_OPDS_MAX_ENTRIES, &n)
-                            : picco_opds_fetch(job->query, fill, PICCO_OPDS_MAX_ENTRIES, &n);
-        if (err == ESP_OK) {
-            if (fill == s_opds_scratch) {   /* publish whole list at once;
-                a failed fetch keeps the previous list on screen */
-                picco_opds_entry_t *tmp = s_opds_entries;
-                s_opds_entries = s_opds_scratch;
-                s_opds_scratch = tmp;
-            }
-            s_opds_count = n;
-            s_opds_list_srv = job->srv_idx + 1;
-            if (n == 0)
-                strlcpy(s_opds_status, "No results - tap a chip or Search",
-                        sizeof(s_opds_status));
-            else if (n >= PICCO_OPDS_MAX_ENTRIES)
-                snprintf(s_opds_status, sizeof(s_opds_status),
-                         "First %d results", n);
-            else
-                snprintf(s_opds_status, sizeof(s_opds_status),
-                         "%d result%s", n, n == 1 ? "" : "s");
-        } else {
-            /* Failed switch: previous list stays, so the label
-             * must revert to its owner - rows under the new name
-             * downloaded from the old catalog. */
-            if (s_opds_list_srv > 0 &&
-                s_opds_list_srv - 1 < picco_opds_server_count())
-                s_opds_srv = s_opds_list_srv - 1;
-            snprintf(s_opds_status, sizeof(s_opds_status),
-                     err == ESP_ERR_NOT_ALLOWED ? "This catalog needs a membership/login"
-                     : err == ESP_ERR_NOT_SUPPORTED ? "No search here - tap a chip"
-                                                : "Catalog fetch failed (check Wi-Fi)");
-        }
-    }
-    delete job;
-    picco_heavy_release(PICCO_HEAVY_CATALOG);
-    s_opds_busy = false;
-    request_draw();
-    picco_task_exit();
-}
-
-static bool start_opds_job(OpdsJob *job, const char *status_msg)
-{
-    if (s_opds_busy) {
-        delete job;
-        return false;
-    }
-    if (!heavy_gate("Catalog")) {
-        delete job;
-        snprintf(s_opds_status, sizeof(s_opds_status),
-                 "Busy: %s running - try again",
-                 heavy_busy_what() ? heavy_busy_what() : "another download");
-        request_draw();
-        return false;
-    }
-    if (!picco_heavy_claim(PICCO_HEAVY_CATALOG)) {
-        delete job;
-        snprintf(s_opds_status, sizeof(s_opds_status),
-                 "Busy: %s running - try again",
-                 heavy_busy_what() ? heavy_busy_what() : "another download");
-        request_draw();
-        return false;
-    }
-    if (!job->is_download) s_opds_offset = 0;  /* new list, first page:
-        a stale offset past a shorter result showed a blank page */
-    s_opds_busy = true;
-    strlcpy(s_opds_status, status_msg, sizeof(s_opds_status));
-    request_draw();
-    if (!picco_task_spawn(opds_worker, "picco_opds", 10240, job, 3)) {   /* PSRAM stack when internal RAM is short */
-        delete job;
-        picco_heavy_release(PICCO_HEAVY_CATALOG);
-        s_opds_busy = false;
-        strlcpy(s_opds_status, "Out of memory", sizeof(s_opds_status));
-        request_draw();
-        return false;
-    }
-    return true;
-}
-
-/* Last-good series list on SD, per scope (0 normal, 1 adult,
- * 2 follows): the RAM cache died with every reboot, so an
- * unreachable MangaDex showed an empty page (Harry 2026-12-22).
- * Fixed-size records + magic/count header; a torn or foreign file
- * is ignored whole, never half-shown. */
-static void md_list_cache_path(int scope, char *out, size_t cap)
-{
-    snprintf(out, cap, "/sdcard/.picco_state/md_list%d.bin", scope);
-}
-static void md_list_cache_save(int scope, const picco_md_series_t *list,
-                               int n)
-{
-    if (scope < 0 || scope > 2 || !list || n <= 0) return;
-    if (n > MD_SERIES_MAX) n = MD_SERIES_MAX;
-    mkdir("/sdcard/.picco_state", 0777);
-    char path[64], tmp[72], bak[72];
-    md_list_cache_path(scope, path, sizeof(path));
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    snprintf(bak, sizeof(bak), "%s.bak", path);
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return;
-    uint32_t hdr[3] = {0x4d444c31u, (uint32_t)scope, (uint32_t)n};
-    bool ok = fwrite(hdr, sizeof(hdr), 1, f) == 1 &&
-              fwrite(list, sizeof(picco_md_series_t), (size_t)n, f) ==
-                  (size_t)n;
-    if (fclose(f) != 0) ok = false;
-    if (!ok) { remove(tmp); return; }
-    /* Shared swap: FAT rename does not overwrite, so a plain
-     * rename(tmp, path) failed silently once the cache existed
-     * and the offline list froze at the first-ever save; a
-     * .bak-only copy also survives until the new list lands. */
-    if (!picco_store_swap_in(tmp, path, bak)) remove(tmp);
-}
-static int md_list_cache_load(int scope, picco_md_series_t *out)
-{
-    if (scope < 0 || scope > 2 || !out) return 0;
-    char path[64];
-    md_list_cache_path(scope, path, sizeof(path));
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    uint32_t hdr[3] = {0, 0, 0};
-    int n = 0;
-    if (fread(hdr, sizeof(hdr), 1, f) == 1 && hdr[0] == 0x4d444c31u &&
-        hdr[1] == (uint32_t)scope && hdr[2] > 0 &&
-        hdr[2] <= (uint32_t)MD_SERIES_MAX &&
-        fread(out, sizeof(picco_md_series_t), hdr[2], f) == hdr[2]) {
-        n = (int)hdr[2];
-        for (int i = 0; i < n; i++) {   /* never trust file strings */
-            out[i].id[PICCO_MD_UUID_LEN] = '\0';
-            out[i].title[sizeof(out[i].title) - 1] = '\0';
-            out[i].status[sizeof(out[i].status) - 1] = '\0';
-            out[i].last_chapter[sizeof(out[i].last_chapter) - 1] = '\0';
-            if (!out[i].title[0]) { n = 0; break; }
-        }
-    }
-    fclose(f);
-    return n;
-}
-
-struct MdJob {
-    bool chapters;          /* false: search, true: one series' feed */
-    bool download;          /* true: download job->chapter, then open it */
-    char query[128];        /* search text */
-    char browse_order[24];  /* preset browse order, "" = search */
-    char browse_tag[PICCO_MD_UUID_LEN + 1];
-    bool follows;
-    bool adult;
-    char series_id[PICCO_MD_UUID_LEN + 1];
-    char series_title[96];  /* chapters mode header / download folder */
-    picco_md_chapter_t chapter;  /* download only (copied at tap time) */
-};
-
-/* Download progress: status line "Downloading Vol.1 Ch.2 - 7/24 pages".
- * Called per chunk (and per resumed page), so redraws are throttled:
- * at most ~1.4/s, plus the final count. */
-static bool md_progress(void *, int done, int total)
-{
-    if (s_md_cancel) return false;
-    static int s_last_done = -1;
-    static int64_t s_last_us = 0;
-    int64_t now = esp_timer_get_time();
-    if (done == total || (done != s_last_done && now - s_last_us > 700000)) {
-        s_last_done = done;
-        s_last_us = now;
-        snprintf(s_md_status, sizeof(s_md_status),
-                 "Downloading %.40s - %d/%d pages", s_md_dl_label, done, total);
-        request_draw();
-    }
-    return true;
-}
-
-static void md_worker(void *arg)
-{
-    MdJob *job = static_cast<MdJob *>(arg);
-    char err[96] = {0};
-    if (job->download) {
-        picco_md_dl_result_t res = {};
-        int rc = picco_md_download_chapter(job->series_title, &job->chapter,
-                                           md_progress, nullptr, &res,
-                                           err, sizeof(err));
-        int have = res.saved + res.resumed;
-        if (have > 0) {   /* even cancelled-partial: pages are on the card */
-            s_counts_dirty = true;
-            lib_local_changed();
-        }
-        if (rc == 0 && have > 0 && !s_md_cancel) {
-            if (res.skipped > 0) {
-                snprintf(s_md_status, sizeof(s_md_status),
-                         "Saved %d pages, skipped %d undecodable - opening",
-                         have, res.skipped);
-                toast(s_md_status);   /* still visible once the reader opens */
-            }
-            else
-                snprintf(s_md_status, sizeof(s_md_status),
-                         "Saved %d pages - opening", have);
-            /* The hub tick opens it (UI work stays off this task). */
-            strlcpy(s_md_open_dir, res.dir, sizeof(s_md_open_dir));
-            s_md_open_pending = true;
-        } else if (res.cancelled || s_md_cancel) {
-            snprintf(s_md_status, sizeof(s_md_status),
-                     "Cancelled - %d/%d pages saved, tap to resume",
-                     have, res.total);
-        } else if (rc == 0) {
-            snprintf(s_md_status, sizeof(s_md_status),
-                     "No readable pages (%d skipped)", res.skipped);
-        } else if (res.total > 0) {
-            snprintf(s_md_status, sizeof(s_md_status), "%.72s (%d/%d saved)",
-                     err[0] ? err : "Download stopped", have, res.total);
-        } else {
-            strlcpy(s_md_status,
-                    err[0] ? err : "Download failed (check Wi-Fi)",
-                    sizeof(s_md_status));
-        }
-        s_md_downloading = false;
-    } else if (job->chapters) {
-        int n = picco_md_chapters(job->series_id, job->adult,
-                                  s_md_chapters,
-                                  MD_CHAPTERS_MAX, err, sizeof(err));
-        if (n < 0) {
-            strlcpy(s_md_status, err[0] ? err : "MangaDex fetch failed (check Wi-Fi)",
-                    sizeof(s_md_status));
-        } else {
-            s_md_chapter_count = n;   /* publish only after the fill */
-            if (err[0]) strlcpy(s_md_status, err, sizeof(s_md_status));
-            else if (n == 0) strlcpy(s_md_status, "No English chapters", sizeof(s_md_status));
-            else snprintf(s_md_status, sizeof(s_md_status),
-                          "%d English chapter%s - tap one to download + read",
-                          n, n == 1 ? "" : "s");
-        }
-    } else {
-        /* Fetch into a temp: on failure the last good list stays
-         * (cached-first like news/weather, Harry) instead of an
-         * empty unreachable page. Same-rating only. */
-        picco_md_series_t *tmp = (picco_md_series_t *)heap_caps_calloc(
-            MD_SERIES_MAX, sizeof(picco_md_series_t),
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        int n = !tmp ? -1 : job->follows
-                    ? picco_md_follows(tmp, MD_SERIES_MAX, err, sizeof(err))
-                    : job->browse_order[0]
-                    ? picco_md_browse(job->browse_order,
-                                      job->browse_tag[0] ? job->browse_tag
-                                                         : nullptr,
-                                      job->adult,
-                                      tmp, MD_SERIES_MAX,
-                                      err, sizeof(err))
-                    : picco_md_search(job->query, job->adult,
-                                      tmp,
-                                      MD_SERIES_MAX, err, sizeof(err));
-        if (n < 0) {
-            int scope = job->follows ? 2 : job->adult ? 1 : 0;
-            if (s_md_series_count == 0 || s_md_list_scope != scope) {
-                int cn = md_list_cache_load(scope, s_md_series);
-                if (cn > 0) {
-                    s_md_series_count = cn;
-                    s_md_list_scope = scope;
-                }
-            }
-            if (s_md_series_count > 0 && s_md_list_scope == scope)
-                snprintf(s_md_status, sizeof(s_md_status),
-                         "Cached list - %.80s",
-                         err[0] ? err : "MangaDex unreachable");
-            else {
-                s_md_series_count = 0;
-                strlcpy(s_md_status, err[0] ? err : "MangaDex search failed (check Wi-Fi)",
-                        sizeof(s_md_status));
-            }
-        } else {
-            memcpy(s_md_series, tmp,
-                   (size_t)n * sizeof(picco_md_series_t));
-            s_md_series_count = n;
-            s_md_list_scope = job->follows ? 2 : job->adult ? 1 : 0;
-            /* Partial list (err set, n>0) shows now but must not
-             * overwrite the last-good SD cache. */
-            if (!err[0] && (job->follows || job->browse_order[0]))
-                md_list_cache_save(s_md_list_scope, tmp, n);
-            if (n == 0)
-                strlcpy(s_md_status,
-                        job->follows
-                            ? "No followed series with recent English chapters"
-                            : "No series found (English chapters only)",
-                        sizeof(s_md_status));
-            else if (err[0]) strlcpy(s_md_status, err, sizeof(s_md_status));
-            else snprintf(s_md_status, sizeof(s_md_status),
-                          "%d series - tap one for its English chapters", n);
-        }
-        free(tmp);
-    }
-    delete job;
-    picco_heavy_release(PICCO_HEAVY_MANGADEX);
-    s_md_busy = false;   /* last: handlers/renders trust count+status once clear */
-    request_draw();
-    picco_task_exit();
-}
-
-/* True only when the worker actually started: callers keep their
- * preset/adult/draft/offset/label mutations behind this, so a
- * refused job (busy gate, OOM, spawn fail) leaves the screen and
- * mode exactly as they were (same contract as start_opds_job). */
-static bool start_md_job(MdJob *job, const char *status_msg)
-{
-    if (s_md_busy) {
-        delete job;
-        return false;
-    }
-    if (!heavy_gate("MangaDex")) {
-        delete job;
-        snprintf(s_md_status, sizeof(s_md_status),
-                 "Busy: %s running - try again",
-                 heavy_busy_what() ? heavy_busy_what() : "another download");
-        request_draw();
-        return false;
-    }
-    if (!s_md_series)
-        s_md_series = (picco_md_series_t *)heap_caps_calloc(
-            MD_SERIES_MAX, sizeof(picco_md_series_t),
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_md_chapters)
-        s_md_chapters = (picco_md_chapter_t *)heap_caps_calloc(
-            MD_CHAPTERS_MAX, sizeof(picco_md_chapter_t),
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    /* Alloc + claim BEFORE touching mode/counts/flags: a refused job
-     * must leave the list on screen exactly as it was. */
-    if (!s_md_series || !s_md_chapters) {
-        delete job;
-        strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
-        request_draw();
-        return false;
-    }
-    if (!picco_heavy_claim(PICCO_HEAVY_MANGADEX)) {
-        delete job;
-        snprintf(s_md_status, sizeof(s_md_status),
-                 "Busy: %s running - try again",
-                 heavy_busy_what() ? heavy_busy_what() : "another download");
-        request_draw();
-        return false;
-    }
-    /* Snapshot for the spawn-fail path below: mode/counts flip
-     * before spawning, and a failed spawn must put them back. */
-    const bool prev_chapters_mode = s_md_chapters_mode;
-    const int prev_offset = s_md_offset;
-    const int prev_series_count = s_md_series_count;
-    const int prev_chapter_count = s_md_chapter_count;
-    char prev_series_title[sizeof(s_md_series_title)];
-    strlcpy(prev_series_title, s_md_series_title,
-            sizeof(prev_series_title));
-    if (job->download) {
-        /* The chapter list stays exactly as it is behind the progress
-         * status; only the cancel/download flags flip. */
-        s_md_cancel = false;
-        s_md_downloading = true;
-        s_md_open_pending = false;
-    } else {
-        /* Mode + zeroed target count BEFORE spawning: a redraw mid-fetch
-         * (clock tick, tap) shows the status, never the previous list
-         * read through the other mode's array. */
-        s_md_chapters_mode = job->chapters;
-        s_md_offset = 0;
-        if (job->chapters) {
-            s_md_chapter_count = 0;
-            strlcpy(s_md_series_title, job->series_title,
-                    sizeof(s_md_series_title));
-        } else if (s_md_list_scope != (job->follows ? 2 : job->adult ? 1 : 0)) {
-            s_md_series_count = 0;  /* never show 18+ under normal */
-        } /* else keep cached list visible while fetching */
-    }
-    s_md_busy = true;
-    strlcpy(s_md_status, status_msg, sizeof(s_md_status));
-    request_draw();
-    if (!picco_task_spawn(md_worker, "picco_mangadex", 10240, job, 3)) {
-        delete job;
-        picco_heavy_release(PICCO_HEAVY_MANGADEX);
-        s_md_busy = false;
-        s_md_downloading = false;
-        s_md_chapters_mode = prev_chapters_mode;
-        s_md_offset = prev_offset;
-        s_md_series_count = prev_series_count;
-        s_md_chapter_count = prev_chapter_count;
-        strlcpy(s_md_series_title, prev_series_title,
-                sizeof(s_md_series_title));
-        strlcpy(s_md_status, "Out of memory", sizeof(s_md_status));
-        request_draw();
-        return false;
-    }
-    return true;
 }
 
 /* Comics worker: load (cache or live xkcd) + decode off the UI task.
@@ -9489,9 +8975,9 @@ static void draw_button(Screen &screen, Rect r, const char *label, freeink::ui::
 
 static const char *const HOME_LABELS[HI_COUNT] = {
     "Continue",
-    "MangaDex", "Books", "Manga", "Fav/Recent",
+    "", "Books", "Manga", "Fav/Recent",  /* 1 retired */
     "Dash News", "Ask", "Dash", "Comics",
-    "Catalog", "Apps", "Search", "Reddit",
+    "", "Apps", "Search", "Reddit",  /* 9 retired */
     "AskReddit", "Timer", "Play", "Weather",
     "Connect", "Settings", "Sync", "Updates", "Sleep",
     "Stocks", "Daily",
@@ -12933,67 +12419,6 @@ static bool assist_send(const char *task, const char *question);
 static void translate_page(bool to_cantonese);
 
 
-/* Preset chips (MangaDex + Gutenberg): index 0..14, first 10 via
- * ROW_BASE, last 5 via NEWS_OPT_BASE. No typing (Harry). */
-static int s_md_preset = 0, s_opds_preset = 0;
-static void md_preset_tap(int i)
-{
-    if (i < 0 || i >= 15 || s_md_busy || s_md_chapters_mode) return;
-    const MdPreset &pr = MD_PRESETS[i];
-    auto *job = new MdJob{};
-    job->follows = pr.follows;
-    job->adult = pr.adult;
-    if (pr.query) strlcpy(job->query, pr.query, sizeof(job->query));
-    else if (pr.order) {
-        strlcpy(job->browse_order, pr.order, sizeof(job->browse_order));
-        if (pr.tag) strlcpy(job->browse_tag, pr.tag, sizeof(job->browse_tag));
-    }
-    char msg[64];
-    snprintf(msg, sizeof(msg), "Loading %s...", pr.label);
-    if (start_md_job(job, msg)) {  /* refused: keep preset + 18+ mode */
-        s_md_preset = i;
-        s_md_adult = pr.adult;  /* normal chips leave 18+ mode */
-    }
-}
-static void opds_preset_tap(int i)
-{
-    if (i < 0 || i >= 15 || s_opds_busy) return;
-    s_opds_preset = i;
-    const OpdsPreset &pr = OPDS_PRESETS[i];
-    int srv = pr.srv;
-    if (srv < 0) {  /* genre chip follows the current catalog */
-        const picco_opds_server_t *cur = picco_opds_get_server(s_opds_srv);
-        srv = (cur && cur->search_tmpl[0]) ? s_opds_srv : 0;
-    }
-    if (srv >= picco_opds_server_count()) srv = 0;
-    auto *job = new OpdsJob{};
-    job->srv_idx = srv;
-    job->is_search = pr.kind == 1;
-    if (pr.kind == 2 && picco_opds_get_server(srv))
-        strlcpy(job->query, picco_opds_get_server(srv)->url,
-                sizeof(job->query));
-    else
-        strlcpy(job->query, pr.query, sizeof(job->query));
-    char msg[64];
-    snprintf(msg, sizeof(msg), "Loading %s...", pr.label);
-    if (start_opds_job(job, msg)) {   /* refused job must not relabel
-                                         the previous server's list */
-        s_opds_srv = srv;
-        s_opds_offset = 0;
-    }
-}
-static void draw_preset_chips(Screen &screen, const char *const labels[15], int y)
-{
-    for (int i = 0; i < 15; i++) {
-        int col = i % 5, row = i / 5;
-        Rect r{(int16_t)(14 + col * 92), (int16_t)(y + row * 48), 86, 42};
-        freeink::ui::ActionId id = i < 10
-            ? (freeink::ui::ActionId)(ACT_PICCO_ROW_BASE + i)
-            : (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + i - 10);
-        draw_button(screen, r, labels[i], id);
-    }
-}
-
 static void on_row(const freeink::ui::ActionEvent &ev, void *)
 {
     int row = (int)(ev.action - ACT_PICCO_ROW_BASE);
@@ -13018,8 +12443,6 @@ static void on_row(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         return;
     }
-    if (s_page == HUB_MANGADEX && !s_md_chapters_mode) { md_preset_tap(row); return; }
-    if (s_page == HUB_OPDS) { opds_preset_tap(row); return; }
     if (s_page == HUB_KEYBOARD && row >= 5 && row <= 7) {
         kb_apply_suggestion(row - 5);   /* suggestion bar */
         return;
@@ -13715,7 +13138,6 @@ static bool assist_send(const char *task, const char *question)
 
 static bool open_assistant(void)
 {
-    if (md_cancel_if_downloading()) return false;
     if (s_page == HUB_ASSIST) return true;
     s_assist_return = (s_page == HUB_BOOT || s_page == HUB_SLEEP || s_page == HUB_OPENING) ? HUB_HOME : s_page;
     s_assist_reader = s_page == HUB_TEXT_READ;
@@ -13775,7 +13197,7 @@ static void translate_page(bool to_cantonese)
         return;
     }
     s_rmenu = false;
-    if (!open_assistant()) return;   /* e.g. chapter download: no stale-context send */
+    if (!open_assistant()) return;   /* refused: no stale-context send */
     assist_send("ask", to_cantonese
         ? "Translate this page into Cantonese. Traditional characters first, then Jyutping with tone numbers, line by line. Plain text."
         : "Translate this page into plain English. If it is already English, rewrite it simply. Plain text.");
@@ -15159,7 +14581,7 @@ static void draw_manga_menu(Screen &screen)
     draw_button(screen, Rect{168, (int16_t)y, 68, (int16_t)h}, "Latest",
                 ACT_PICCO_LIST_LATEST);
     draw_button(screen, Rect{242, (int16_t)y, 68, (int16_t)h}, "Search",
-                ACT_PICCO_OPDS_SEARCH);
+                ACT_PICCO_LIB_SEARCH);
     draw_button(screen, Rect{316, (int16_t)y, 76, (int16_t)h},
                 s_manga_hide_read ? "Show read" : "Hide read",
                 ACT_PICCO_MANGA_HIDE_READ);
@@ -15178,7 +14600,7 @@ static void draw_books_menu(Screen &screen)
                 s_sort == PICCO_SORT_AZ ? "A to Z" : "Recent",
                 ACT_PICCO_MANGA_SORT, true);
     draw_button(screen, Rect{102, (int16_t)y, 76, (int16_t)h}, "Search",
-                ACT_PICCO_OPDS_SEARCH);
+                ACT_PICCO_LIB_SEARCH);
     draw_button(screen, Rect{184, (int16_t)y, 92, (int16_t)h},
                 s_books_hide_read ? "Show read" : "Hide read",
                 ACT_PICCO_MANGA_HIDE_READ);
@@ -21830,10 +21252,10 @@ static void render_sleep(Screen &screen)
     }
     picco_sync_status_t sync_st = {};
     picco_sync_get_status(&sync_st);
-    if (s_md_downloading || sync_st.running) {
+    if (sync_st.running) {
         char line[96], fit[96];
         strlcpy(line, "Sleeping - ", sizeof(line));
-        strlcat(line, s_md_downloading ? s_md_status : sync_st.status, sizeof(line));
+        strlcat(line, sync_st.status, sizeof(line));
         ellipsize_to(fit, sizeof(fit), FONT_M16, line, g_w - 32);
         draw_text_centered(g_w / 2, g_h - 90, FONT_M16, fit);
     } else {
@@ -26051,201 +25473,6 @@ static void render_muse_chat(Screen &screen)
          * only once Next vanished. Tap-driven (Harry). */
         draw_button(screen, Rect{(int16_t)(g_w - 114), (int16_t)(g_h - 48), 100, 40},
                     "More >", ACT_PICCO_NEWS_NEXT);
-}
-
-static void render_opds(Screen &screen)
-{
-    draw_header(screen, "Catalog", true);
-
-    if (s_opds_offset < 0) s_opds_offset = 0;
-    if (s_opds_count > 0 && s_opds_offset >= s_opds_count)
-        s_opds_offset = ((s_opds_count - 1) / OPDS_PER_PAGE) * OPDS_PER_PAGE;
-    if (s_opds_srv < 0 || s_opds_srv >= picco_opds_server_count())
-        s_opds_srv = 0;
-    const picco_opds_server_t *srv = picco_opds_get_server(s_opds_srv);
-    char srv_lbl[64];
-    ellipsize_to(srv_lbl, sizeof(srv_lbl), FONT_M16,
-                 srv ? srv->name : "No catalog", g_w - 170);
-    draw_button(screen, Rect{14, 68, (int16_t)(g_w - 28 - 122), 48}, srv_lbl, ACT_PICCO_OPDS_SRV_NEXT);
-    draw_button(screen, Rect{(int16_t)(g_w - 124), 68, 110, 48}, "Search", ACT_PICCO_OPDS_SEARCH, true);
-
-    {
-        const char *labels[15];
-        for (int i = 0; i < 15; i++) labels[i] = OPDS_PRESETS[i].label;
-        draw_preset_chips(screen, labels, 124);
-    }
-    {
-        char st[128];
-        ellipsize_to(st, sizeof(st), FONT_M14, s_opds_status, g_w - 32);
-        draw_text(16, 272, FONT_M14, st, Color::DarkGray);
-    }
-
-    const int top = 298;
-    const int row_h = 64;
-    for (int i = 0; i < OPDS_PER_PAGE && s_opds_offset + i < s_opds_count; ++i) {
-        const picco_opds_entry_t &e = s_opds_entries[s_opds_offset + i];
-        Rect r{14, (int16_t)(top + i * (row_h + 6)), (int16_t)(g_w - 28), (int16_t)row_h};
-        auto &t = screen.frame().target();
-        t.stroke(r, Paint::solid(Color::Black), 2, 10);
-        char line1[96];
-        ellipsize_to(line1, sizeof(line1), FONT_M16, e.title, r.width - 24);
-        draw_text(r.x + 12, r.y + 12, FONT_M16, line1);
-        {
-            char sub[96], auth[80];
-            if (e.author[0])
-                snprintf(sub, sizeof(sub), "%s - %s", e.author,
-                         e.is_download ? "tap to download" : "tap to open");
-            else
-                strlcpy(sub, e.is_download ? "Tap to download"
-                                            : "Tap to open section",
-                        sizeof(sub));
-            ellipsize_to(auth, sizeof(auth), FONT_M14, sub, r.width - 24);
-            draw_text(r.x + 12, r.y + 40, FONT_M14, auth, Color::DarkGray);
-        }
-        screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i));
-    }
-    if (s_opds_count == 0 && !s_opds_busy)
-        draw_empty_state(screen, 330,
-                         "Nothing here yet - tap a chip above",
-                         nullptr, 0);
-    if (s_opds_count > OPDS_PER_PAGE) {
-        const int fy = g_h - 68;
-        if (s_opds_offset > 0)
-            draw_button(screen, Rect{14, (int16_t)fy, 110, 48}, "< Prev",
-                        ACT_PICCO_LIST_PREV);
-        char pg[48];
-        int last = s_opds_offset + OPDS_PER_PAGE;
-        if (last > s_opds_count) last = s_opds_count;
-        snprintf(pg, sizeof(pg), "%d-%d of %d", s_opds_offset + 1, last,
-                 s_opds_count);
-        draw_text_centered(g_w / 2, fy + 14, FONT_M14, pg, Color::DarkGray);
-        if (s_opds_offset + OPDS_PER_PAGE < s_opds_count)
-            draw_button(screen, Rect{(int16_t)(g_w - 124), (int16_t)fy, 110, 48},
-                        "Next >", ACT_PICCO_LIST_NEXT);
-    }
-}
-
-static void render_mangadex(Screen &screen)
-{
-    draw_header(screen, s_md_adult ? "MangaDex 18+" : "MangaDex", true);
-
-    if (s_md_chapters_mode) {
-        draw_button(screen, Rect{14, 68, 130, 48}, "< Results", ACT_PICCO_MD_OPEN);
-        draw_wrapped(152, 76, g_w - 292, FONT_M16, s_md_series_title, 1, 0, false);
-        /* While a chapter downloads this slot is Cancel (same action,
-         * page-checked in the handler — no new handler id). */
-        draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48},
-                    s_md_downloading ? "Cancel" : "Search",
-                    ACT_PICCO_OPDS_SEARCH, true);
-    } else {
-        draw_button(screen, Rect{14, 68, (int16_t)(g_w - 154), 48},
-                    picco_md_login_failed()
-                        ? "English chapters - guest"
-                        : picco_md_has_creds()
-                              ? "English chapters - signed in"
-                              : "English chapters, no account",
-                    ACT_PICCO_OPDS_SEARCH);
-        draw_button(screen, Rect{(int16_t)(g_w - 130), 68, 116, 48}, "Search",
-                    ACT_PICCO_OPDS_SEARCH, true);
-    }
-    if (!s_md_chapters_mode) {
-        const char *labels[15];
-        for (int i = 0; i < 15; i++) labels[i] = MD_PRESETS[i].label;
-        draw_preset_chips(screen, labels, 124);
-    }
-    {
-        char st[160];
-        if (s_md_chapters_mode && !s_md_busy && s_md_chapter_count > 0 &&
-            s_md_status[0] >= '0' && s_md_status[0] <= '9')
-            snprintf(st, sizeof(st), "%s - earliest first", s_md_status);
-        else
-            strlcpy(st, s_md_status, sizeof(st));
-        char st_fit[160];
-        ellipsize_to(st_fit, sizeof(st_fit), FONT_M14, st, g_w - 32);
-        draw_text(16, s_md_chapters_mode ? 124 : 272, FONT_M14, st_fit,
-                  Color::DarkGray);
-    }
-
-    const int count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
-    if (s_md_offset < 0) s_md_offset = 0;
-    if (count > 0 && s_md_offset >= count)
-        s_md_offset = ((count - 1) / md_per_page()) * md_per_page();
-    const int top = s_md_chapters_mode ? 154 : 298;
-    const int row_h = 64;
-    for (int i = 0; i < md_per_page(); ++i) {
-        int idx = s_md_offset + i;
-        if (idx >= count) break;
-        Rect r{14, (int16_t)(top + i * (row_h + 6)), (int16_t)(g_w - 28), (int16_t)row_h};
-        auto &t = screen.frame().target();
-        t.stroke(r, Paint::solid(Color::Black), 2, 10);
-        char line1[160];
-        char line2[128];
-        bool grey = false;
-        if (s_md_chapters_mode) {
-            const picco_md_chapter_t &c = s_md_chapters[idx];
-            char head[40];
-            if (!c.chapter[0]) strlcpy(head, "Oneshot", sizeof(head));
-            else if (c.volume[0])
-                snprintf(head, sizeof(head), "Vol.%s Ch.%s", c.volume, c.chapter);
-            else snprintf(head, sizeof(head), "Ch.%s", c.chapter);
-            if (c.title[0]) snprintf(line1, sizeof(line1), "%s - %s", head, c.title);
-            else strlcpy(line1, head, sizeof(line1));
-            grey = c.external || c.pages == 0;
-            if (grey)
-                snprintf(line2, sizeof(line2), "External%s%s - not downloadable",
-                         c.group[0] ? " - " : "", c.group);
-            else
-                snprintf(line2, sizeof(line2), "%s%s%u pages",
-                         c.group, c.group[0] ? " - " : "", (unsigned)c.pages);
-        } else {
-            const picco_md_series_t &m = s_md_series[idx];
-            strlcpy(line1, m.title, sizeof(line1));
-            char year[16] = "";
-            if (m.year) snprintf(year, sizeof(year), " - %u", (unsigned)m.year);
-            char last[32] = "";
-            if (m.last_chapter[0])
-                snprintf(last, sizeof(last), " - to Ch.%s", m.last_chapter);
-            snprintf(line2, sizeof(line2), "%s%s%s",
-                     m.status[0] ? m.status : "series", year, last);
-        }
-        char fit1[160], fit2[128];
-        ellipsize_to(fit1, sizeof(fit1), FONT_M16, line1, r.width - 24);
-        ellipsize_to(fit2, sizeof(fit2), FONT_M14, line2, r.width - 24);
-        draw_text(r.x + 12, r.y + 10, FONT_M16, fit1,
-                  grey ? Color::DarkGray : Color::Black);
-        draw_text(r.x + 12, r.y + 38, FONT_M14, fit2, Color::DarkGray);
-        /* Rows reuse the OPDS row actions; on_opds_row page-checks.
-         * External chapters are greyed and not tappable. */
-        if (!grey)
-            screen.frame().hit(r, (freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i));
-    }
-
-    if (count == 0 && !s_md_busy)
-        draw_empty_state(screen, s_md_chapters_mode ? 190 : 330,
-                         s_md_chapters_mode
-                             ? "No English chapters here"
-                             : "Nothing here yet - tap a chip above",
-                         nullptr, 0);
-    if (count > md_per_page()) {
-        const int fy = g_h - 68;
-        if (s_md_offset > 0) {
-            draw_button(screen, Rect{14, (int16_t)fy, 72, 48}, "First",
-                        ACT_PICCO_LIST_FIRST);
-            draw_button(screen, Rect{92, (int16_t)fy, 72, 48}, "< Prev",
-                        ACT_PICCO_LIST_PREV);
-        }
-        char pg[48];
-        int last = s_md_offset + md_per_page();
-        if (last > count) last = count;
-        snprintf(pg, sizeof(pg), "%d-%d of %d", s_md_offset + 1, last, count);
-        draw_text_centered(g_w / 2, fy + 14, FONT_M14, pg, Color::DarkGray);
-        if (s_md_offset + md_per_page() < count) {
-            draw_button(screen, Rect{316, (int16_t)fy, 72, 48}, "Next >",
-                        ACT_PICCO_LIST_NEXT);
-            draw_button(screen, Rect{394, (int16_t)fy, 72, 48}, "Latest",
-                        ACT_PICCO_LIST_LATEST);
-        }
-    }
 }
 
 /* Comics: the comic itself first (full width, letterboxed like a
@@ -51799,7 +51026,7 @@ static void render_sync(Screen &screen)
     }
 
     /* Sources removed (Harry): Sync page is sync + upload only.
-     * Existing catalogs still apply in Catalog; no rows here. */
+     * Stale catalog-kind sources in the saved list are ignored. */
     draw_wrapped(16, 320, g_w - 32, FONT_M14,
                  "Books and manga from your Drive arrive here. "
                  "Fresh articles live in Dash News.",
@@ -52143,13 +51370,12 @@ static void render_keyboard(Screen &screen)
 {
     const char *hdr = (s_kb_target == KB_MUSE_PROMPT) ? "Ask dash" :
         (s_kb_target == KB_LIBRARY_SEARCH) ? "Search" :
-        (s_kb_target == KB_MANGADEX_SEARCH) ? "MangaDex search" :
         (s_kb_target == KB_REDDIT_SUB) ? "Subreddit" :
         (s_kb_target == KB_REDDIT_SEARCH) ? "Search subreddits" :
         (s_kb_target == KB_AI_ASK) ? "Ask dash" :
         (s_kb_target == KB_AI_FOLLOW) ? "Follow-up" :
         (s_kb_target == KB_AI_APP) ? "Make an app" :
-        (s_kb_target == KB_SOURCE_URL) ? "Add a link" : "Catalog search";
+        (s_kb_target == KB_SOURCE_URL) ? "Add a link" : "Search";
     draw_header(screen, hdr, true);
 
     auto &t = screen.frame().target();
@@ -52157,13 +51383,11 @@ static void render_keyboard(Screen &screen)
     t.stroke(field, Paint::solid(Color::Black), 2, 12);
     char field_text[272];
     if (!s_kb_buf[0]) {
-        const char *ph = (s_kb_target == KB_SOURCE_URL) ? "https://... feed or catalog link" :
+        const char *ph = (s_kb_target == KB_SOURCE_URL) ? "https://... feed link" :
             (s_kb_target == KB_REDDIT_SUB) ? "e.g. pics or r/pics" :
             (s_kb_target == KB_LIBRARY_SEARCH) ? "Title words..." :
-            (s_kb_target == KB_MANGADEX_SEARCH) ? "Manga title..." :
             (s_kb_target == KB_REDDIT_SEARCH) ? "Topic or name..." :
             (s_kb_target == KB_AI_APP) ? "Describe the app..." :
-            (s_kb_target == KB_OPDS_SEARCH) ? "Book title or author..." :
                                                "Type here...";
         strlcpy(field_text, ph, sizeof(field_text));
     } else if (text_width(FONT_M20, s_kb_buf) <= field.width - 28) {
@@ -52291,27 +51515,6 @@ static void render_keyboard(Screen &screen)
 
 /* ─── Action Handlers ───────────────────────────────────────────────────── */
 
-/* Back/Home/Cancel during a chapter download stops the download and
- * stays on the page: navigating away would leave the worker writing
- * status (and pages) behind another screen. Finished pages stay on
- * the card, so tapping the chapter again resumes. */
-static bool md_cancel_if_downloading(void)
-{
-    if (!s_md_downloading) return false;
-    /* Already cancelling: the worker may be stuck in a fetch that
-     * never reaches a progress callback, so a second press escapes
-     * instead of trapping Harry on this page until it times out.
-     * The download winds down in the background; its completion
-     * only toasts (open is page-gated) and never auto-opens after
-     * a cancel. */
-    if (s_md_cancel) return false;
-    s_md_cancel = true;
-    strlcpy(s_md_status, "Cancelling download...", sizeof(s_md_status));
-    toast("Cancelling download");
-    request_draw();
-    return true;
-}
-
 static void go_back(void)
 {
     if (s_page == HUB_HOME && !s_quick && !s_endcard) return;   /* already home */
@@ -52324,7 +51527,6 @@ static void go_back(void)
     }
     if (scan_escape(false)) return;   /* Back cancels pending scan */
     if (open_escape(false)) return;   /* Back cancels the landing */
-    if (md_cancel_if_downloading()) return;
     if (s_page == HUB_LOCK && s_lock_edit) {
         s_lock_edit = false;
         lock_prefs_save();
@@ -52460,7 +51662,7 @@ static void go_back(void)
         }
         /* No scan_apps/store_reload here: the grid is unchanged by a
          * game, and rescanning on exit was the Words-Back reboot
-         * path (SD scan + catalog reload on the UI task). Apps
+         * path (SD scan on the UI task). Apps
          * entry from Home still scans fresh. */
         enter_page(HUB_APPS);
     } else if (s_page == HUB_APP || s_page == HUB_STORE) {
@@ -52476,15 +51678,6 @@ static void go_back(void)
         scan_apps_preserving();   /* a just-installed app shows at once */
         store_reload();
         enter_page(HUB_APPS);
-    } else if (s_page == HUB_MANGADEX && s_md_chapters_mode) {
-        s_md_chapters_mode = false;   /* Back: chapters -> search results */
-        s_md_offset = s_md_series_offset;
-        snprintf(s_md_status, sizeof(s_md_status),
-                 "%d series - tap one for its English chapters",
-                 s_md_series_count);
-        request_draw();
-    } else if (s_page == HUB_MANGADEX) {
-        enter_page(s_md_return);
     } else if (s_page == HUB_KEYBOARD) {
         kb_save_draft();   /* Back is not "throw it away" */
         enter_page(s_kb_return);
@@ -52635,7 +51828,6 @@ static void go_home(void)
     if (scan_escape(true)) return;   /* Home cancels pending scan */
     if (open_escape(true)) return;   /* Home cancels the landing */
     if (s_page == HUB_HOME && !s_quick && !s_endcard) { request_draw(); return; }
-    if (md_cancel_if_downloading()) return;
     if (picco_safemode_active()) { enter_page(HUB_SAFE); return; }
     if (s_page == HUB_TEXT_READ) {
         remember_progress();
@@ -52691,7 +51883,7 @@ static void activate_tile(int idx)
     s_home_focus = idx;
     HubPage before_page = s_page;
     bool from_home = s_page == HUB_HOME && !s_quick;
-    if ((idx >= HI_MANGADEX && idx <= HI_WEATHER) ||
+    if ((idx >= HI_RETIRED_1 && idx <= HI_WEATHER) ||
         idx == HI_STOCKS || idx == HI_DAILY) {
         if (from_home && idx != HI_SEARCH && idx != HI_WEATHER) {
             RecentDest d{};
@@ -52879,7 +52071,7 @@ static void activate_tile(int idx)
      * failed Weather/Continue and Control Center reuse of tile
      * ids used to inflate most-used ordering. */
     if (from_home && s_page != before_page &&
-        ((idx >= HI_MANGADEX && idx <= HI_WEATHER) ||
+        ((idx >= HI_RETIRED_1 && idx <= HI_WEATHER) ||
          idx == HI_STOCKS || idx == HI_DAILY))
         app_uses_bump(home_tile_hash(idx));
 }
@@ -53244,23 +52436,6 @@ static void kb_submit(void)
         kb_clear_draft();
         open_search_results(s_kb_buf);
         break;
-    case KB_MANGADEX_SEARCH: {
-        if (s_md_busy) { toast("Still loading"); request_draw(); return; }
-        auto *job = new MdJob{};
-        job->chapters = false;
-        job->adult = s_md_adult;
-        strlcpy(job->query, s_kb_buf, sizeof(job->query));
-        if (start_md_job(job, "Searching MangaDex...")) {
-            kb_clear_draft();
-            enter_page(HUB_MANGADEX);
-        } else {
-            /* Refused: keep the typed title here to retry with OK. */
-            toast(s_md_status[0] ? s_md_status : "MangaDex busy");
-            kb_save_draft();
-            request_draw();
-        }
-        break;
-    }
     case KB_REDDIT_SUB: {
         if (s_reddit_busy) { toast("Still loading"); request_draw(); return; }
         char nm[24];
@@ -53289,17 +52464,6 @@ static void kb_submit(void)
         enter_page(HUB_REDDIT);
         start_reddit_search(s_reddit_search_query);
         break;
-    case KB_OPDS_SEARCH: {
-        if (s_opds_busy) { toast("Still loading"); request_draw(); return; }
-        auto *job = new OpdsJob{};
-        job->is_search = true;
-        job->srv_idx = s_opds_srv;
-        strlcpy(job->query, s_kb_buf, sizeof(job->query));
-        kb_clear_draft();
-        enter_page(HUB_OPDS);
-        start_opds_job(job, "Searching catalog...");
-        break;
-    }
     default:
         enter_page(s_kb_return);
         break;
@@ -53420,11 +52584,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         pet_action((int)ev.action);
         break;
     case ACT_PICCO_LIST_PREV:
-        if (s_page == HUB_OPDS) {
-            s_opds_offset = s_opds_offset >= OPDS_PER_PAGE ? s_opds_offset - OPDS_PER_PAGE : 0;
-        } else if (s_page == HUB_MANGADEX) {
-            s_md_offset = s_md_offset >= md_per_page() ? s_md_offset - md_per_page() : 0;
-        } else if (lane_view() && !compact_view()) {
+        if (lane_view() && !compact_view()) {
             s_lane_offset = s_lane_offset >= 9 ? s_lane_offset - 9 : 0;
         } else {
             int per = list_per_page();
@@ -53433,12 +52593,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     case ACT_PICCO_LIST_NEXT:
-        if (s_page == HUB_OPDS) {
-            if (s_opds_offset + OPDS_PER_PAGE < s_opds_count) s_opds_offset += OPDS_PER_PAGE;
-        } else if (s_page == HUB_MANGADEX) {
-            int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
-            if (s_md_offset + md_per_page() < md_count) s_md_offset += md_per_page();
-        } else if (lane_view() && !compact_view()) {
+        if (lane_view() && !compact_view()) {
             if (s_lane_offset + 9 < lane_page_count()) s_lane_offset += 9;
         } else {
             int per = list_per_page();
@@ -53447,17 +52602,12 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     case ACT_PICCO_LIST_FIRST:
-        if (s_page == HUB_OPDS) s_opds_offset = 0;
-        else if (s_page == HUB_MANGADEX) s_md_offset = 0;
-        else if (lane_view() && !compact_view()) s_lane_offset = 0;
+        if (lane_view() && !compact_view()) s_lane_offset = 0;
         else s_list_offset = 0;
         request_draw();
         break;
     case ACT_PICCO_LIST_LATEST:
-        if (s_page == HUB_MANGADEX) {
-            int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
-            s_md_offset = picco_lib_page_latest(md_count, md_per_page());
-        } else if (lane_view() && !compact_view()) {
+        if (lane_view() && !compact_view()) {
             s_lane_offset = picco_lib_page_latest(lane_page_count(), 9);
         } else {
             s_list_offset = picco_lib_page_latest(list_page_bound(),
@@ -53586,8 +52736,6 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     default:
         if (ev.action >= ACT_PICCO_NEWS_OPT_BASE && ev.action < ACT_PICCO_NEWS_OPT_BASE + 5) {
             int i = (int)(ev.action - ACT_PICCO_NEWS_OPT_BASE);
-            if (s_page == HUB_MANGADEX && !s_md_chapters_mode) { md_preset_tap(10 + i); break; }
-            if (s_page == HUB_OPDS) { opds_preset_tap(10 + i); break; }
             if (s_page == HUB_MUSE_CHAT && i < s_news_option_count) {
                 picco_muse_state_t ms = {};
                 picco_muse_get_state(&ms);
@@ -53670,39 +52818,11 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
         request_draw();
         break;
     }
-    case ACT_PICCO_OPDS_SRV_NEXT:
-        if (s_opds_busy) { toast("Still loading"); request_draw(); break; }
-        if (picco_opds_server_count() > 0) {
-            int next = (s_opds_srv + 1) % picco_opds_server_count();
-            auto *job = new OpdsJob{};
-            job->srv_idx = next;
-            strlcpy(job->query, picco_opds_get_server(next)->url, sizeof(job->query));
-            if (start_opds_job(job, "Loading catalog..."))
-                s_opds_srv = next;   /* refused: keep label with its list */
-        }
-        break;
-    case ACT_PICCO_MD_OPEN:
-        if (s_page == HUB_MANGADEX) go_back();   /* unreachable page */
-        break;
-    case ACT_PICCO_OPDS_SEARCH:
-        if (s_page == HUB_LIST && (s_cur_lib == PICCO_LIB_MANGA || s_cur_lib == PICCO_LIB_BOOKS)) {
-            open_keyboard(KB_LIBRARY_SEARCH, HUB_LIST);   /* manga menu */
-        } else if (s_page == HUB_MANGADEX) {
-            if (s_md_downloading) { md_cancel_if_downloading(); break; }
-            if (s_md_busy) toast("Still loading");
-            else open_keyboard(KB_MANGADEX_SEARCH, HUB_MANGADEX);
-        } else if (s_opds_busy) {
-            toast("Still loading");
-            request_draw();
-        } else if (s_page == HUB_OPDS && picco_opds_get_server(s_opds_srv) &&
-                   !picco_opds_get_server(s_opds_srv)->search_tmpl[0]) {
-            strlcpy(s_opds_status,
-                    "Standard Ebooks: newest only here - tap Std New",
-                    sizeof(s_opds_status));
-            request_draw();
-        } else {
-            open_keyboard(KB_OPDS_SEARCH, HUB_OPDS);
-        }
+    case ACT_PICCO_LIB_SEARCH:
+        /* Books/Manga menu Search; a stale hit elsewhere is a
+         * no-op, never a dead page. */
+        if (s_page == HUB_LIST && (s_cur_lib == PICCO_LIB_MANGA || s_cur_lib == PICCO_LIB_BOOKS))
+            open_keyboard(KB_LIBRARY_SEARCH, HUB_LIST);
         break;
     case ACT_PICCO_APPS_PREV:
         if (s_page != HUB_APPS) break;
@@ -53820,100 +52940,6 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     }
 }
 
-static void on_opds_row(const freeink::ui::ActionEvent &ev, void *)
-{
-    int idx = (int)(ev.action - ACT_PICCO_OPDS_ROW_BASE);
-    if (s_page == HUB_MANGADEX) {
-        /* MangaDex rows reuse these actions (handler headroom). Stale
-         * hit regions from the pre-fetch frame land here too, so the
-         * busy check comes first. */
-        if (s_md_busy || idx < 0 || idx >= md_per_page()) return;
-        int at = s_md_offset + idx;
-        if (s_md_chapters_mode) {
-            if (at >= s_md_chapter_count) return;
-            const picco_md_chapter_t &c = s_md_chapters[at];
-            if (c.external || c.pages == 0) {
-                strlcpy(s_md_status, "External chapter - not downloadable",
-                        sizeof(s_md_status));
-                request_draw();
-                return;
-            }
-            if (!picco_sd_mounted() ||
-                picco_usbdrive_state() != PICCO_USBDRIVE_OFF) {
-                strlcpy(s_md_status,
-                        picco_usbdrive_state() != PICCO_USBDRIVE_OFF
-                            ? "USB drive is on - eject it before downloading"
-                            : "Insert a microSD card to download",
-                        sizeof(s_md_status));
-                request_draw();
-                return;
-            }
-            picco_sync_status_t sync_st = {};
-            picco_sync_get_status(&sync_st);
-            if (sync_st.running) {
-                strlcpy(s_md_status, "Sync is running - download after it",
-                        sizeof(s_md_status));
-                request_draw();
-                return;
-            }
-            auto *job = new MdJob{};
-            job->download = true;
-            job->chapter = c;   /* copy: the list may refetch later */
-            strlcpy(job->series_title, s_md_series_title,
-                    sizeof(job->series_title));
-            char label[sizeof(s_md_dl_label)];
-            if (!c.chapter[0])
-                strlcpy(label, "Oneshot", sizeof(label));
-            else if (c.volume[0])
-                snprintf(label, sizeof(label),
-                         "Vol.%s Ch.%s", c.volume, c.chapter);
-            else
-                snprintf(label, sizeof(label), "Ch.%s", c.chapter);
-            char msg[96];
-            snprintf(msg, sizeof(msg), "Downloading %.40s...", label);
-            if (start_md_job(job, msg))
-                strlcpy(s_md_dl_label, label, sizeof(s_md_dl_label));
-            return;
-        }
-        if (at >= s_md_series_count) return;
-        auto *job = new MdJob{};
-        job->chapters = true;
-        job->adult = s_md_adult;
-        strlcpy(job->series_id, s_md_series[at].id, sizeof(job->series_id));
-        strlcpy(job->series_title, s_md_series[at].title,
-                sizeof(job->series_title));
-        const int results_offset = s_md_offset;  /* start zeroes it */
-        if (start_md_job(job, "Loading English chapters..."))
-            s_md_series_offset = results_offset;
-        return;
-    }
-    if (s_opds_busy) { toast("Still loading"); request_draw(); return; }
-    idx += s_opds_offset;
-    if (idx < 0 || idx >= s_opds_count) return;
-    auto *job = new OpdsJob{};
-    job->srv_idx = s_opds_srv;
-    if (s_opds_entries[idx].is_download &&
-        (!picco_sd_mounted() ||
-         picco_usbdrive_state() != PICCO_USBDRIVE_OFF)) {
-        delete job;
-        strlcpy(s_opds_status,
-                picco_usbdrive_state() != PICCO_USBDRIVE_OFF
-                    ? "USB drive is on - eject it before downloading"
-                    : "Insert a microSD card to download",
-                sizeof(s_opds_status));
-        request_draw();
-        return;
-    }
-    if (s_opds_entries[idx].is_download) {
-        job->is_download = true;
-        job->entry = s_opds_entries[idx];
-        start_opds_job(job, "Downloading to microSD...");
-    } else {
-        strlcpy(job->query, s_opds_entries[idx].href, sizeof(job->query));
-        start_opds_job(job, "Opening section...");
-    }
-}
-
 }  // namespace
 
 bool picco_hub_wants_drag(void) { return hub_wants_drag_impl(); }
@@ -53941,10 +52967,6 @@ void picco_hub_setup(App &app)
     }
     if (!s_items)
         s_items = (picco_item_t *)heap_caps_calloc(PICCO_LIST_MAX, sizeof(picco_item_t), MALLOC_CAP_SPIRAM);
-    if (!s_opds_entries)
-        s_opds_entries = (picco_opds_entry_t *)heap_caps_calloc(PICCO_OPDS_MAX_ENTRIES, sizeof(picco_opds_entry_t), MALLOC_CAP_SPIRAM);
-    if (!s_opds_scratch)
-        s_opds_scratch = (picco_opds_entry_t *)heap_caps_calloc(PICCO_OPDS_MAX_ENTRIES, sizeof(picco_opds_entry_t), MALLOC_CAP_SPIRAM);
     /* 16 deep: rapid side presses during a refresh (Tetris especially)
      * used to overflow 8 and vanish silently. */
     if (!s_key_q) s_key_q = xQueueCreate(16, sizeof(PiccoKeyEvent));
@@ -53969,11 +52991,7 @@ void picco_hub_setup(App &app)
      * machinery in safe mode. NVS is already up (muse_settings). */
     const bool safe = picco_safemode_boot_check();
     picco_sync_load_config();
-    picco_opds_init();
-    if (!safe) {
-        picco_sources_load_cache();
-        picco_sources_apply_catalogs();
-    }
+    if (!safe) picco_sources_load_cache();
     s_last_slide_sw = picco_slide_switch_on();
     picco_slide_debounce_feed(&s_slide_debounce, s_last_slide_sw,
                               esp_timer_get_time());   /* prime */
@@ -54052,7 +53070,6 @@ void picco_hub_setup(App &app)
         app.on((freeink::ui::ActionId)(ACT_PICCO_FL_BRI_BASE + i), on_slider);
         app.on((freeink::ui::ActionId)(ACT_PICCO_FL_WARM_BASE + i), on_slider);
     }
-    for (int i = 0; i < 8; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_OPDS_ROW_BASE + i), on_opds_row);
     for (int i = 0; i < SRC_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SRC_BASE + i), on_sync_row);
     for (int i = 0; i < SRC_PER_PAGE; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_SRC_FAV_BASE + i), on_sync_fav);
     for (int i = 0; i < 40; ++i) app.on((freeink::ui::ActionId)(ACT_PICCO_MANGA_SLIDER_BASE + i), on_manga_slider);
@@ -54074,7 +53091,7 @@ void picco_hub_setup(App &app)
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 0), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 1),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 2), (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 3),
         (freeink::ui::ActionId)(ACT_PICCO_NEWS_OPT_BASE + 4),
-        ACT_PICCO_OPDS_SRV_NEXT, ACT_PICCO_OPDS_SEARCH, ACT_PICCO_MD_OPEN,
+        ACT_PICCO_LIB_SEARCH,
         ACT_PICCO_SYNC_NOW, ACT_PICCO_LIB_REFRESH, ACT_PICCO_SYNC_AUTO, ACT_PICCO_UPLOAD, ACT_PICCO_SRC_SIGNIN,
         ACT_PICCO_SRC_PREV, ACT_PICCO_SRC_NEXT,
         ACT_PICCO_FL_BRI_DEC, ACT_PICCO_FL_BRI_INC, ACT_PICCO_FL_WARM_DEC, ACT_PICCO_FL_WARM_INC,
@@ -54091,7 +53108,7 @@ void picco_hub_setup(App &app)
      * above; the runtime overflow check below catches drift. */
     constexpr int kHubHandlers =
         3 + HI_COUNT + 4 + 8 + SAFE_ROWS + SET_ROWS + 32 + (APPS_PER_PAGE + 3) + 10 + 48 +  /* 32 = rows 0-19 + 14 weather days */
-        9 + 12 + 35 + 2 * SLIDER_STEPS + 8 + 2 * SRC_PER_PAGE + 40 + 4 +
+        9 + 12 + 35 + 2 * SLIDER_STEPS + 2 * SRC_PER_PAGE + 40 + 4 +
         (int)(sizeof(acts) / sizeof(acts[0]));
     constexpr int kTotalHandlers = kHubHandlers + 3 + 33;
     static_assert(kTotalHandlers <= 448 - 4,
@@ -54172,6 +53189,8 @@ void picco_hub_screen(Screen &screen)
         }
     } toast_after{screen};
     switch (s_page) {
+    case HUB_RETIRED_5:  /* stale persisted page: Home, never blank */
+    case HUB_RETIRED_22:
     case HUB_HOME:       render_home(screen); break;
     case HUB_LIST:       render_list(screen); break;
     case HUB_TEXT_READ:  render_text_reader(screen); break;
@@ -54228,8 +53247,6 @@ void picco_hub_screen(Screen &screen)
     case HUB_UPDATES:    render_updates(screen); break;
     case HUB_SAFE:       render_safe(screen); break;
     case HUB_MUSE_CHAT:  render_muse_chat(screen); break;
-    case HUB_OPDS:       render_opds(screen); break;
-    case HUB_MANGADEX:   render_mangadex(screen); break;
     case HUB_COMICS:     render_comics(screen); break;
     case HUB_REDDIT:     render_reddit(screen); break;
     case HUB_TETRIS:     render_tetris(screen); break;
@@ -54993,16 +54010,6 @@ static void apply_key(int key)
         }
         request_draw();
         break;
-    case HUB_MANGADEX: {
-        int md_count = s_md_chapters_mode ? s_md_chapter_count : s_md_series_count;
-        if (key == PICCO_KEY_UP)
-            s_md_offset = s_md_offset >= md_per_page() ? s_md_offset - md_per_page() : 0;
-        else if (key == PICCO_KEY_DOWN) {
-            if (s_md_offset + md_per_page() < md_count) s_md_offset += md_per_page();
-        } else { go_back(); return; }
-        request_draw();
-        break;
-    }
     case HUB_SAYS:
         /* Side buttons replay the sequence (missed a flash?);
          * Select still backs out. Pos resets, like reopening. */
@@ -55028,17 +54035,6 @@ static void apply_key(int key)
             pet_scene_action((s_dash_scene + 1) % PICCO_WORLD_COUNT);
         else if (key == PICCO_KEY_SELECT)
             pet_action(ACT_PICCO_PET_TAP);
-        break;
-    case HUB_OPDS:
-        /* Side buttons page the catalog, same as MangaDex. */
-        if (key == PICCO_KEY_UP)
-            s_opds_offset = s_opds_offset >= OPDS_PER_PAGE
-                                ? s_opds_offset - OPDS_PER_PAGE : 0;
-        else if (key == PICCO_KEY_DOWN) {
-            if (s_opds_offset + OPDS_PER_PAGE < s_opds_count)
-                s_opds_offset += OPDS_PER_PAGE;
-        } else { go_back(); return; }
-        request_draw();
         break;
     case HUB_UPDATES:
         if (key == PICCO_KEY_UP) { if (s_upd_focus > 0) s_upd_focus--; }
@@ -55173,7 +54169,6 @@ static void flush_pending_key(int64_t at_us)
 
 static void shortcut_now(int key)
 {
-    if (md_cancel_if_downloading()) return;
     switch (key) {
     case PICCO_KEY_NEXT_CHAPTER: toast("Continue"); activate_tile(HI_CONTINUE); break;
     default: break;
@@ -55272,8 +54267,7 @@ static void handle_key(int key, int64_t at_us)
             picco_key_double_press(s_pending_key, key,
                                    s_pending_at_us, at_us)) {
             s_pending_key = 0;
-            if (md_cancel_if_downloading()) return;
-            /* Double-press = last app (Harry); Search lives in
+                    /* Double-press = last app (Harry); Search lives in
              * Control Center + Home tile now. Toggle: Recent[1]
              * when Recent[0] is where we just came from. */
             recent_load();
@@ -56050,15 +55044,15 @@ extern "C" bool picco_ui_sleep_pending(void)
     return s_sleep_req.load() || s_sleeping.load() || s_page == HUB_SLEEP;
 }
 /* The board's power_off fallback polls this: never force deep sleep over a
- * running sync (SD writes), MangaDex download (SD writes) or OTA install
+ * running sync (SD writes) or OTA install
  * (flash writes). */
-/* Heavy SD writers beyond the busy flags below: store install/catalog,
+/* Heavy SD writers beyond the busy flags below: store install,
  * sources cache and the dash reply save run under their heavy claim;
- * Reddit and Catalog keep UI busy flags. Deep sleep over any of them
+ * Reddit keeps a UI busy flag. Deep sleep over any of them
  * tears the write (or kills the turn with no partial save). */
 static bool heavy_writer_busy(void)
 {
-    if (s_reddit_busy || s_opds_busy) return true;
+    if (s_reddit_busy) return true;
     picco_heavy_t o = picco_heavy_owner();
     return o == PICCO_HEAVY_STORE || o == PICCO_HEAVY_SOURCES ||
            o == PICCO_HEAVY_DASH;
@@ -56066,7 +55060,7 @@ static bool heavy_writer_busy(void)
 extern "C" bool picco_ui_sleep_blocked(void)
 {
     if (picco_usbdrive_state() != PICCO_USBDRIVE_OFF) return true;
-    if (s_del_job.active || s_md_busy || s_comic_busy || s_offline_comics_busy ||
+    if (s_del_job.active || s_comic_busy || s_offline_comics_busy ||
         s_open_busy || s_story_waiting || picco_apicards_busy() ||
         picco_upload_busy() || picco_briefing_busy() ||
         heavy_writer_busy()) return true;
@@ -56095,8 +55089,7 @@ void picco_ui_wdt_exempt(bool exempt) { s_ui_wdt_exempt = exempt; }
 static bool loading_anim_active(void)
 {
     if (s_open_loading || s_scan.kind != SCAN_NONE) return true;
-    if (s_md_busy || s_md_downloading || s_reddit_busy ||
-        s_comic_busy || s_opds_busy) return true;
+    if (s_reddit_busy || s_comic_busy) return true;
     if (picco_apicards_busy() || picco_ai_busy()) return true;
     picco_store_status_t st = {};
     picco_store_get_status(&st);
@@ -56328,9 +55321,6 @@ static bool finish_async_open(void)
                 snprintf(msg, sizeof(msg), "Couldn't open %.48s",
                          s_doc_title);
                 toast(msg);
-            } else if (job->fallback == OPEN_FB_MANGADEX) {
-                toast("Saved - find it in Manga");
-                enter_page(HUB_MANGADEX);
             } else {
                 /* A reader return page may hold replaced state
                  * after a failed open: land on the list instead. */
@@ -56600,32 +55590,6 @@ static bool hub_tick_inner(void)
                                  : "Ejected: card didn't remount, reinsert it");
         request_draw();
     }
-    /* A finished MangaDex download opens in the manga reader (the
-     * worker only set the flag; UI work stays on this task). If the
-     * user already left the page (sleep screen), the chapter simply
-     * waits in Manga instead of hijacking the screen. */
-    if (s_md_open_pending && !s_md_busy) {
-        s_md_open_pending = false;
-        refresh_counts(true);   /* new chapter the index doesn't know */
-        if (s_page == HUB_MANGADEX) {
-            char dir[192], series_dir[192];
-            strlcpy(dir, s_md_open_dir, sizeof(dir));
-            strlcpy(series_dir, dir, sizeof(series_dir));
-            char *slash = strrchr(series_dir, '/');
-            if (slash) *slash = '\0';
-            /* Immediate: the document open follows at once and
-             * would race a deferred scan for HUB_OPENING. */
-            open_library_now(PICCO_LIB_MANGA, series_dir);  /* Back lands here */
-            if (!open_document_ex(dir, true, 0, true,
-                                  OPEN_FB_MANGADEX, PICCO_LIB_MANGA,
-                                  nullptr)) {
-                toast("Saved - find it in Manga");
-                enter_page(HUB_MANGADEX);
-            }
-            return true;
-        }
-        toast("Chapter saved in Manga");
-    }
     /* Any brightness change (sliders, keys) becomes the retained level. */
     {
         uint8_t bri = 0, warm = 0;
@@ -56673,12 +55637,11 @@ static bool hub_tick_inner(void)
          * until Wi-Fi has joined and the sync is done, then sleep again. */
         if (s_living_wake && quiet_sync_step()) return false;
         /* Never deep-sleep mid-sync: the sleep screen shows, syncing finishes
-         * first, however long the chapter takes. Same for a MangaDex
-         * chapter download (bounded pages, each with a timeout). */
+         * first, however long the chapter takes. */
         picco_muse_tick();   /* settle a dash turn so sync can unpark */
         picco_sync_status_t sync_st = {};
         picco_sync_get_status(&sync_st);
-        if (sync_st.running || s_md_busy || s_open_busy || s_del_job.active ||
+        if (sync_st.running || s_open_busy || s_del_job.active ||
             s_comic_busy || s_offline_comics_busy || s_story_waiting ||
             picco_upload_busy() || heavy_writer_busy() ||
             picco_apicards_busy() || picco_briefing_busy()) {
@@ -56908,7 +55871,7 @@ static bool hub_tick_inner(void)
         }
     }
     if (s_active && s_page == HUB_STORE) {
-        /* Apps & Store's Get-more preview follows the catalog too, and a
+        /* Apps & Store's Get-more preview follows the store catalog, and a
          * finished install rescans so the new app joins the grid. */
         picco_store_status_t st = {};
         picco_store_get_status(&st);
@@ -57036,10 +55999,6 @@ static bool hub_tick_inner(void)
         picco_sources_get_status(&ss);
         if (ss.seq != s_src_seq_seen) {
             s_src_seq_seen = ss.seq;
-            if (!ss.busy) {
-                picco_sources_apply_catalogs();   /* catalogs you switched on show under Catalog */
-                if (s_opds_srv >= picco_opds_server_count()) s_opds_srv = 0;
-            }
             if (s_active && s_page == HUB_SYNC) return true;
         }
     }
@@ -57375,9 +56334,6 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
         case HUB_MUSE_CHAT: at_top = s_news_mode && s_news_page == 0; break;
         case HUB_COMICS: at_top = !s_comic_zoom; break;
         case HUB_SYNC: at_top = true; break;
-        case HUB_OPDS: at_top = s_opds_offset == 0 && !s_opds_busy; break;
-        case HUB_MANGADEX: at_top = s_md_offset == 0 && !s_md_busy &&
-                                    !s_md_chapters_mode; break;
         default: break;
         }
         if (picco_pull_refresh(y0, dx, dy, at_top)) {
@@ -57409,9 +56365,6 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
                 request_draw();
                 break;
             }
-            /* Reload the preset Harry is on, not preset 0. */
-            case HUB_OPDS: opds_preset_tap(s_opds_preset); break;
-            case HUB_MANGADEX: md_preset_tap(s_md_preset); break;
             default: break;
             }
             return true;
@@ -57671,8 +56624,6 @@ bool picco_hub_swipe(int dx, int dy, int x0, int y0)
     case HUB_APP:
     case HUB_SETTINGS:
     case HUB_CONNECT:
-    case HUB_OPDS:
-    case HUB_MANGADEX:
     case HUB_HIGHLIGHTS:
     case HUB_STATS:
     case HUB_PLAY:

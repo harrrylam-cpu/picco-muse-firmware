@@ -67,7 +67,7 @@ def grab(pattern, name):
 
 def home_labels():
     block = grab(r"HOME_LABELS\[HI_COUNT\] = \{(.*?)\};", "HOME_LABELS").group(1)
-    return re.findall(r'"([^"]+)"', block)
+    return re.findall(r'"([^"]*)"', block)  # retired tiles: 
 
 
 def home_grid():
@@ -198,9 +198,9 @@ class HomeGridTest(unittest.TestCase):
         # bottom strip beside Connect; freed grid spots = Reddit,
         # AskReddit, r/pics, Weather.
         self.assertEqual(labels[1:17],
-                         ["MangaDex", "Books", "Manga", "Fav/Recent",
+                         ["", "Books", "Manga", "Fav/Recent",
                           "Dash News", "Ask", "Dash", "Comics",
-                          "Catalog", "Apps", "Search", "Reddit",
+                          "", "Apps", "Search", "Reddit",
                           "AskReddit", "Timer", "Play", "Weather"])
         self.assertEqual(labels[17:],
                          ["Connect", "Settings", "Sync", "Updates",
@@ -336,6 +336,9 @@ class ShortcutTest(unittest.TestCase):
 class PagesTest(unittest.TestCase):
     def test_every_page_dispatched(self):
         pages = enum_entries(r"enum HubPage \{(.*?)\};", "HubPage")
+        # Retired slots (persisted-value placeholders) render
+        # Home by design: enter_page routes them there, and the
+        # dispatch case is the never-blank backstop.
         self.assertGreaterEqual(len(pages), 20)
         screen = fn_slice("picco_hub_screen")
         cases = re.findall(r"case (HUB_\w+):", screen)
@@ -344,6 +347,8 @@ class PagesTest(unittest.TestCase):
         # Every case draws something: a render_* call or the inline
         # manga bitmap path.
         for page in pages:
+            if page.startswith("HUB_RETIRED_"):
+                continue  # fallthrough to render_home, checked there
             seg = screen.split(f"case {page}:", 1)[1].split("case HUB_", 1)[0]
             self.assertRegex(seg, r"render_\w+\(screen\)|draw_header|bitmap\(",
                              f"{page} case draws nothing")
@@ -453,17 +458,12 @@ class TapTargetTest(unittest.TestCase):
             (r"Rect r\{14, \(int16_t\)\(112 \+ k \* 62\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Settings"),
             (r"row_box\(screen, Rect\{14, \(int16_t\)\(94 \+ k \* 96\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Store"),
             (r"Rect r\{14, \(int16_t\)\(top \+ 268 \+ i \* 72\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Ask suggestions"),
-            (r"Rect r\{14, \(int16_t\)\(top \+ i \* \(row_h \+ 6\)\), \(int16_t\)\(g_w - 28\), \(int16_t\)row_h\}", "OPDS"),
             (r"sync_row\(screen, Rect\{14, 66, \(int16_t\)\(g_w - 28\), (\d+)\}", "Sync top rows"),
             (r"Rect r\{14, \(int16_t\)\(94 \+ k \* 72\), \(int16_t\)\(g_w - 28\), (\d+)\}", "Checklist"),
             (r"const int opt_h = (\d+), opt_gap = 6;", "Fresh-news options"),
         ]
         for pattern, name in rows:
-            if name == "OPDS":
-                grab(pattern, name)
-                h = int(grab(r"const int row_h = (\d+);", "OPDS row_h").group(1))
-            else:
-                h = int(grab(pattern, name).group(1))
+            h = int(grab(pattern, name).group(1))
             self.assertGreaterEqual(h, MIN_HIT, f"{name} row height {h}")
 
     def test_worst_case_interactions_under_cap(self):
@@ -495,7 +495,6 @@ class PageGeometryTest(unittest.TestCase):
             ("Safe", 214, 92, 6, 82),
             ("Settings", 58, 49, 15, 46),
             ("Store", 94, 96, 7, 88),
-            ("OPDS", 154, 78, 8, 72),
             ("Checklist", 94, 72, 9, 64),
             ("Sources", 330, 66, 6, 60),
         ]
@@ -587,11 +586,6 @@ class TruncationTest(unittest.TestCase):
     def test_row_box_bounded(self):
         # Title/sub ellipsized to row width minus icon/text offsets.
         self.assert_bounded("row_box", r"ellipsize_to\(tbuf.*r\.width - tx - 16")
-
-    def test_opds_rows_bounded(self):
-        # Title and author/sub ellipsized to r.width-24.
-        self.assert_bounded("render_opds", r"ellipsize_to\(line1.*r\.width - 24")
-        self.assert_bounded("render_opds", r"ellipsize_to\(auth.*r\.width - 24")
 
     def test_keyboard_field_bounded(self):
         # s_kb_buf[160] at FONT_M20 in a 448px field: long input runs off.
@@ -767,11 +761,9 @@ class RamSerializationTest(unittest.TestCase):
 
     def test_heavy_gate_serializes(self):
         body = fn_slice("heavy_busy_what")
-        for what in ('"Sync"', '"Store"', '"MangaDex"', '"Catalog"',
-                     '"Comics"', '"dash"'):
+        for what in ('"Sync"', '"Store"', '"Comics"', '"dash"'):
             self.assertIn(what, body)
-        for gate in ('heavy_gate("Sync")', 'heavy_gate("MangaDex")',
-                     'heavy_gate("Catalog")', 'heavy_gate("dash")'):
+        for gate in ('heavy_gate("Sync")', 'heavy_gate("dash")'):
             self.assertIn(gate, UI)
         # Comics claims the heavy slot directly instead of gating by name.
         self.assertIn("heavy_gate(nullptr)", UI)
@@ -793,7 +785,7 @@ class MangaMenuSplitTest(unittest.TestCase):
     def test_menu_and_lanes(self):
         menu = fn_slice("draw_manga_menu")
         for act in ("ACT_PICCO_MANGA_SORT", "ACT_PICCO_LIST_FIRST",
-                    "ACT_PICCO_LIST_LATEST", "ACT_PICCO_OPDS_SEARCH",
+                    "ACT_PICCO_LIST_LATEST", "ACT_PICCO_LIB_SEARCH",
                     "ACT_PICCO_MANGA_HIDE_READ"):
             self.assertIn(act, menu)
         lanes = fn_slice("render_manga_lanes")
@@ -810,7 +802,6 @@ class MangaMenuSplitTest(unittest.TestCase):
     def test_read_state_and_jump(self):
         self.assertIn("picco_manga_read_state", UI)
         self.assertIn("picco_lib_page_latest", UI)
-        self.assertIn("earliest first", UI)
 
 
 class ComicsBadCacheTest(unittest.TestCase):
@@ -840,87 +831,6 @@ class ComicsBadCacheTest(unittest.TestCase):
         turn = fn_slice("comic_turn")
         self.assertLess(turn.index("resolve_smbc_at()"),
                         turn.index("int target = at + dir;"))
-
-
-class MangaDexTest(unittest.TestCase):
-    def test_rows_and_paging_fit(self):
-        # render_mangadex: chapters 8 rows of 64 + 6 gap from y154,
-        # series 5 rows from y298 (chips above), paging bar at
-        # g_h-68 h48. Rows must clear the bar; bar clears the edge.
-        per_page = const_int("MD_PER_PAGE")
-        self.assertEqual(per_page, 8)
-        self.assertEqual(const_int("MD_SERIES_PER_PAGE"), 5)
-        body = fn_slice("render_mangadex")
-        self.assertIn("const int top = s_md_chapters_mode ? 154 : 298;", body)
-        self.assertIn("const int row_h = 64;", body)
-        self.assertLessEqual(154 + 7 * 70 + 64, 732)
-        self.assertLessEqual(298 + 4 * 70 + 64, 732)
-        last_y = 154 + (per_page - 1) * (64 + 6) + 64
-        self.assertLessEqual(last_y, H - 68)
-        self.assertLessEqual(H - 68 + 48, H)
-        self.assertGreaterEqual(64, MIN_HIT)
-
-    def test_reuses_opds_actions(self):
-        # Handler headroom: MangaDex adds exactly one action id and
-        # reuses OPDS search/rows + list paging (page-checked).
-        ids = action_ids()
-        self.assertEqual(ids["ACT_PICCO_MD_OPEN"], 710)
-        self.assertFalse(any(k.startswith("ACT_PICCO_MD_") and
-                             k != "ACT_PICCO_MD_OPEN" for k in ids))
-        body = fn_slice("render_mangadex")
-        self.assertIn("ACT_PICCO_OPDS_ROW_BASE + i", body)
-        self.assertIn("ACT_PICCO_LIST_PREV", body)
-        self.assertIn("ACT_PICCO_LIST_NEXT", body)
-
-    def test_download_wiring(self):
-        # Slice 1d: chapter tap downloads, Cancel reuses the Search
-        # slot, Back/Home cancel instead of navigating mid-write, and
-        # sleep waits for the download like it waits for sync.
-        self.assertIn("picco_md_download_chapter", UI)
-        self.assertIn('s_md_downloading ? "Cancel" : "Search"',
-                      fn_slice("render_mangadex"))
-        for fn in ("go_back", "go_home"):  # definitions, not fwd decls
-            body = UI[UI.index(f"static void {fn}(void)\n{{"):]
-            self.assertIn("md_cancel_if_downloading", body[:600])
-        blocked = UI[UI.index("picco_ui_sleep_blocked(void)\n{"):]
-        self.assertIn("s_md_busy", blocked[:400])
-        tick = UI[UI.index("static bool hub_tick_inner(void)\n{"):]
-        self.assertIn("s_md_open_pending", tick[:9000])
-
-    def test_cancel_is_not_a_trap(self):
-        # First Back/Home/Cancel asks the download to stop and stays;
-        # a second press while it winds down must navigate away (the
-        # worker may sit in a hung fetch that never sees the flag),
-        # and a download that finishes after Cancel must not
-        # auto-open the reader over Harry.
-        body = UI[UI.index("static bool md_cancel_if_downloading(void)\n{"):][:700]
-        self.assertIn("second press escapes", body)
-        self.assertIn("if (s_md_cancel) return false;", body)
-        worker = UI[UI.index("static void md_worker(void *arg)"):]
-        self.assertIn("rc == 0 && have > 0 && !s_md_cancel",
-                      worker[:4000])
-
-    def test_refused_job_leaves_caller_state(self):
-        # A refused MangaDex job (heavy gate / OOM / spawn fail) must
-        # not flip preset/adult mode, eat the typed search draft,
-        # move the Back offset, or relabel the download progress:
-        # start_md_job reports success and callers mutate behind it.
-        self.assertIn("static bool start_md_job(MdJob *job", UI)
-        preset = fn_slice("md_preset_tap")
-        self.assertLess(preset.index("if (start_md_job(job, msg))"),
-                        preset.index("s_md_preset = i;"))
-        self.assertLess(preset.index("if (start_md_job(job, msg))"),
-                        preset.index("s_md_adult = pr.adult;"))
-        kb = UI[UI.index("case KB_MANGADEX_SEARCH: {"):][:700]
-        self.assertLess(kb.index("if (start_md_job(job,"),
-                        kb.index("kb_clear_draft();"))
-        self.assertLess(kb.index("if (start_md_job(job,"),
-                        kb.index("enter_page(HUB_MANGADEX);"))
-        rows = UI[UI.index("label, \"Oneshot\"") - 400:][:1600]
-        self.assertIn("if (start_md_job(job, msg))", rows)
-        self.assertIn("s_md_series_offset = results_offset;", rows)
-        self.assertLess(rows.index("if (start_md_job(job,"),
-                        rows.index("s_md_series_offset = results_offset;"))
 
 
 class ButtonOverlapTest(unittest.TestCase):
@@ -1536,7 +1446,8 @@ class HarryFeedback2Test(unittest.TestCase):
         self.assertIn("SPACING[3] = {0, 4, 10}", UI)
     def test_psram_lists_dma_relief(self):
         self.assertIn("static picco_item_t *s_items;", UI)
-        self.assertIn("MALLOC_CAP_SPIRAM);\n    if (!s_opds_entries)", UI)
+        self.assertIn("MALLOC_CAP_SPIRAM);", UI)
+        self.assertNotIn("s_opds_entries", UI)
 
 
 class BooksQuickEndcardTest(unittest.TestCase):
@@ -1750,7 +1661,52 @@ class AnimeTilesAnimPackTest(unittest.TestCase):
         self.assertNotIn('"picco/picco_anim.c"', cmake)
 
 
-class JournalIndexUsbMangaDexTest(unittest.TestCase):
+class RemovedDownloadSurfacesExcisedTest(unittest.TestCase):
+    """Reduction step 2a (Harry opened phase via Boss 2026-12-29):
+    the manga-download and book-catalog surfaces removed
+    2026-12-27 are excised, not just unreachable. SD downloads,
+    progress and read lanes untouched; stale persisted page/tile
+    bytes wake Home / drop instead of dead-tapping."""
+
+    def test_modules_and_routes_gone(self):
+        picco = ROOT / "components/muse/picco"
+        for gone in ("picco_mangadex.c", "picco_mangadex.h",
+                     "picco_opds.c", "picco_opds.h",
+                     "picco_opds_parse.h"):
+            self.assertFalse((picco / gone).exists(), gone)
+        cmake = (ROOT / "components/muse/CMakeLists.txt").read_text()
+        self.assertNotIn("picco_mangadex.c", cmake)
+        self.assertNotIn("picco_opds.c", cmake)
+        for sym in ("HUB_MANGADEX", "HUB_OPDS", "HI_MANGADEX",
+                    "HI_CATALOG", "render_mangadex", "render_opds",
+                    "picco_md_", "picco_opds", "s_md_", "s_opds_",
+                    "ACT_PICCO_MD_OPEN", "ACT_PICCO_OPDS"):
+            self.assertNotIn(sym, UI, sym)
+        # Library Search keeps its action id under the new name.
+        self.assertIn("ACT_PICCO_LIB_SEARCH = 256", UI)
+        self.assertIn("KB_LIBRARY_SEARCH", UI)
+
+    def test_stale_state_degrades_and_sniff_survives(self):
+        # Retired HubPage slots keep persisted numeric meaning;
+        # enter_page routes them Home, resume never reopens them.
+        self.assertIn("HUB_RETIRED_5", UI)
+        self.assertIn("HUB_RETIRED_22", UI)
+        self.assertIn("p == HUB_RETIRED_22", UI)
+        qol = (ROOT / "components/muse/picco/picco_qol.c").read_text()
+        self.assertNotIn("case 5:", qol.split("picco_qol_resume_page")[1])
+        # Shared image sniff moved to Comics, renamed, one copy.
+        comics_h = (ROOT / "components/muse/picco/"
+                    "picco_comics.h").read_text()
+        comics_c = (ROOT / "components/muse/picco/"
+                    "picco_comics.c").read_text()
+        self.assertIn("picco_img_t picco_img_sniff", comics_h)
+        self.assertEqual(
+            comics_c.count("picco_img_t picco_img_sniff("), 1)
+        reddit = (ROOT / "components/muse/picco/"
+                  "picco_reddit.c").read_text()
+        self.assertIn("picco_img_sniff(", reddit)
+
+class JournalIndexUsbTest(unittest.TestCase):
     def test_journal_index_wiring(self):
         ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
         for needle in ("index_load()", "picco_journal_merge",
@@ -1772,13 +1728,6 @@ class JournalIndexUsbMangaDexTest(unittest.TestCase):
         for needle in ("transition_claim", "s_eject_task",
                        "manual off supersedes"):
             self.assertIn(needle, usb)
-
-    def test_mangadex_tls_reuse_force443(self):
-        md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
-        self.assertIn("forcePort443=true", md)
-        self.assertIn("keep_alive_enable = true", md)
-        self.assertIn("md_session_drop(&sess)", md)
-
 
 class SyncStopBannerTest(unittest.TestCase):
     def test_stop_and_bounded_retry(self):
@@ -2405,14 +2354,6 @@ class AuditBundle4Test(unittest.TestCase):
         self.assertIn("if (!added", body)
         self.assertIn("s_reddit_status", body)
 
-    def test_catalog_failed_switch_reverts_label(self):
-        self.assertIn("s_opds_list_srv", UI)
-        body = self._slice(UI, "static void opds_worker",
-                           "static bool start_opds_job")
-        self.assertIn("s_opds_list_srv = job->srv_idx + 1", body)
-        self.assertIn("s_opds_srv = s_opds_list_srv - 1", body)
-
-
 class Wifi16NewsFillTest(unittest.TestCase):
     """Harry riders 21:08-21:12: 16 saved WiFi; Dash News no
     source bullet. Article length superseded 2026-12-23 evening:
@@ -2445,19 +2386,6 @@ class Wifi16NewsFillTest(unittest.TestCase):
         self.assertNotIn("under 6000", txt)
 
 
-class MangaDexAdultTest(unittest.TestCase):
-    """Harry approved MangaDex Adult 18+ chip (not pirate sources)."""
-
-    def test_adult_chip_and_ratings(self):
-        self.assertIn('"18+ Adult"', UI)
-        md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
-        self.assertIn("erotica", md)
-        self.assertIn("pornographic", md)
-        # Browse/search keep 18+ separation; follows+chapters all 4.
-        self.assertIn("contentRating%%5B%%5D=safe", md)
-        self.assertIn("adult", md)
-
-
 class MangaPngRegressionTest(unittest.TestCase):
     """13.png placeholder regression: OOM beside cover/prefetch."""
 
@@ -2474,26 +2402,6 @@ class SuggNoRepeatTest(unittest.TestCase):
         self.assertIn("Never repeat-fill a grid", UI)
         self.assertIn("pos >= n) return false", UI)
         self.assertGreaterEqual(UI.count(",7,"), 16)
-
-
-class MangaDexCacheTest(unittest.TestCase):
-    def test_cached_list_and_small_tls_buffers(self):
-        self.assertIn("Cached list -", UI)
-        self.assertIn("s_md_list_scope", UI)
-        self.assertIn("job->follows ? 2 : job->adult ? 1 : 0", UI)
-        self.assertNotIn("s_md_list_adult", UI)
-        md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
-        self.assertIn(".buffer_size_tx = 2048", md)
-
-
-class CustomOpdsTest(unittest.TestCase):
-    def test_sources_txt_loader(self):
-        opds = (ROOT / "components/muse/picco/picco_opds.c").read_text()
-        self.assertIn(".picco_state/sources.txt", opds)
-        self.assertIn("s_sources_bad", opds)
-        self.assertIn("picco_opds_url_allowed(url)", opds)
-        hdr = (ROOT / "components/muse/picco/picco_opds.h").read_text()
-        self.assertIn("PICCO_OPDS_MAX_SERVERS 12", hdr)
 
 
 class WeatherGraphTest(unittest.TestCase):
@@ -2567,18 +2475,6 @@ class AuditBundle3Test(unittest.TestCase):
         self.assertIn("s_ui_heartbeat_us", UI)
         eink = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
         self.assertIn("picco_ui_heartbeat();   /* Settings included", eink)
-
-class MangaDexFollowsChaptersTest(unittest.TestCase):
-    def test_follows_and_chapters_all_ratings(self):
-        md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
-        follows = md.split("picco_md_follows(")[1].split("picco_md_chapters")[0]
-        chapters = md.split("picco_md_chapters(")[1]
-        for rating in ("safe", "suggestive", "erotica", "pornographic"):
-            self.assertIn(rating, follows)
-            self.assertIn(rating, chapters)
-        # Browse/search still split by adult flag.
-        browse = md.split("picco_md_browse(")[1].split("picco_md_search")[0]
-        self.assertIn("adult ?", browse)
 
 class UsbDeleteGuardTest(unittest.TestCase):
     def test_single_delete_and_reddit_clear_usb_guarded(self):
@@ -2810,14 +2706,6 @@ class DirtyCommitSsidAppsTest(unittest.TestCase):
                       UI)
 
 
-class OpdsIdentityTest(unittest.TestCase):
-    def test_already_have_needs_byte_identity(self):
-        opds = (ROOT / "components/muse/picco/picco_opds.c").read_text()
-        self.assertIn("opds_files_identical(part_path, dest, total)",
-                      opds)
-        self.assertNotIn("same book already on the card", opds)
-
-
 class RedditAdultRecentPrefetchTest(unittest.TestCase):
     def test_adult_recents_not_in_all(self):
         self.assertIn("sugg_recent_shown()", UI)
@@ -2895,7 +2783,7 @@ class HomeSearchIconsTest(unittest.TestCase):
         self.assertIn('strcmp(type, "play") == 0) return PICCO_ICON_PLAY', ui)
         self.assertIn('strcmp(type, "timerhub") == 0) return PICCO_ICON_TIMER', ui)
 
-class AppsCapOpdsChunkedTest(unittest.TestCase):
+class AppsCapChunkedTest(unittest.TestCase):
     def test_cap_weather_and_chunked(self):
         self.assertIn("#define PICCO_APP_MAX 128", UI)
         self.assertIn("EXT_RAM_BSS_ATTR uint32_t s_apps_order", UI)
@@ -2911,16 +2799,13 @@ class AppsCapOpdsChunkedTest(unittest.TestCase):
             "s_app_uses_ram[PICCO_APP_USE_MAX];", UI)
         self.assertNotIn("AppUse ram[PICCO_APP_USE_MAX];", UI)
         self.assertIn("Weather first", UI)
-        opds = (ROOT / "components/muse/picco/picco_opds.c").read_text()
-        self.assertIn("esp_http_client_is_complete_data_received(cli)", opds)
-        self.assertIn("(want < 0 && !complete)", opds)
 
 
 class ComicsChunkedTest(unittest.TestCase):
     """Chunked (no Content-Length) comic fetches dropped mid-stream
     must not pass as complete: a truncated image cached as good
     risks a permanent .bad, a truncated feed/JSON parses as truth.
-    Same guard as OPDS (41db0ec)."""
+    """
 
     def test_both_fetchers_guard_chunked(self):
         comics = (ROOT / "components/muse/picco/"
@@ -2952,7 +2837,7 @@ class RedditChunkedTest(unittest.TestCase):
     must not pass as complete: a truncated JPEG with a valid header
     passes the magic sniff, gets cached, and the header-only
     cache-hit sniff returns it forever. Same guard as comics
-    (2ff53da) / OPDS (41db0ec)."""
+    (2ff53da)."""
 
     def test_image_attempt_guards_chunked(self):
         reddit = (ROOT / "components/muse/picco/"
@@ -3181,31 +3066,6 @@ class DeletedItemReturnsTest(unittest.TestCase):
         self.assertIn("libidx_feed(j_path->valuestring", block)
 
 
-class MangaDexSkippedPageMarkerTest(unittest.TestCase):
-    """A skipped MangaDex page (bad ext, bad URL, or undecodable after
-    a full download) left no on-disk marker, so every resume
-    re-fetched the whole undecodable page only to skip it again, and
-    .picco-incomplete stayed forever with no way to tell
-    done-but-skipped from interrupted. Each skip path now writes a
-    .NNN.skip dotfile (reader scan skips dotfiles, page count/resume
-    unaffected) and the resume loop counts a marked page skipped
-    without network; .picco-incomplete still stays while skipped>0
-    so Delete-all-read safety is unchanged."""
-
-    def test_skip_marker_written_and_checked(self):
-        md = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
-        self.assertIn('/.%03d.skip"', md)
-        # Written on all three skip paths: bad ext, bad URL, and
-        # undecodable-after-download.
-        self.assertEqual(md.count("md_skip_mark(res.dir, i + 1);"), 3)
-        # Checked in the download loop before any page fetch.
-        loop = md.split("int picco_md_download_chapter")[1]
-        self.assertLess(loop.index("md_skip_marked(res.dir, i + 1)"),
-                        loop.index("md_download_page("))
-        # Incomplete marker removal still requires zero skips.
-        self.assertIn("rc == 0 && res.skipped == 0 && !truncated", md)
-
-
 class EpubBackslashHrefTest(unittest.TestCase):
     """Zip entry names normalize '\\' to '/' (picco_zip_name_normalize),
     but join_path did not, so a Windows-style href ("Text\\ch1.xhtml",
@@ -3267,47 +3127,6 @@ class WeatherStealCrashTest(unittest.TestCase):
         self.assertIn("MALLOC_CAP_INTERNAL) < 49152", UI)
 
 
-class MangaDexUnreachableTest(unittest.TestCase):
-    """Harry 2026-12-22: MangaDex unreachable signed-in, Popular tap
-    repeats it, list empty (cached last-good was RAM-only, lost on
-    reboot). Auth POST still used 8K+4K TLS buffers; a stale cached
-    token was never dropped for a guest retry; error gave no reason;
-    Adventure chip truncated."""
-
-    MD = (ROOT / "components/muse/picco/picco_mangadex.c").read_text()
-
-    def test_auth_buffers_small(self):
-        auth = self.MD.split(".url = MD_AUTH_URL")[1][:600]
-        self.assertIn(".buffer_size = 4096", auth)
-        self.assertIn(".buffer_size_tx = 2048", auth)
-
-    def test_guest_retry_and_reason(self):
-        self.assertIn("guest retry", self.MD)
-        self.assertIn("esp_err_to_name", self.MD)
-
-    def test_last_good_list_persisted(self):
-        self.assertIn("md_list_cache_save", UI)
-        self.assertIn("md_list_cache_load", UI)
-        self.assertIn(".picco_state/md_list", UI)
-
-    def test_partial_list_never_overwrites_cache(self):
-        # picco_md_follows returns n>0 with err="Partial list..." when
-        # a later feed page drops; caching that partial would shrink
-        # the offline last-good Follows list permanently.
-        seg = UI.split("md_list_cache_save(s_md_list_scope")[0][-300:]
-        self.assertIn("!err[0]", seg)
-
-    def test_chip_labels_fit(self):
-        presets = UI.split("MD_PRESETS[15]")[1][:900]
-        labels = re.findall(r'\{"([^"]+)",', presets)
-        # "Adventure" truncated to "Adventu..." on device (photo);
-        # "Top rated"/"18+ Adult" at the same length fit (narrow
-        # glyphs), so the guard is the known-too-wide label + cap.
-        self.assertNotIn("Adventure", labels)
-        for label in labels:
-            self.assertLessEqual(len(label), 9, label)
-
-
 class HomeAppsUiBundleTest(unittest.TestCase):
     """Harry 2026-12-22 14:41: games only behind Play (no game tiles
     pages 2+), fill page 1 4x4, all icons consistent/unique, dock +
@@ -3347,9 +3166,9 @@ class HomeAppsUiBundleTest(unittest.TestCase):
     def test_page1_full_16(self):
         self.assertIn("HOME_GRID_TILES[16]", UI)
         grid = UI.split("HOME_GRID_TILES[16]")[1][:500]
-        for tile in ["HI_MANGADEX", "HI_BOOKS", "HI_MANGA",
+        for tile in ["HI_BOOKS", "HI_MANGA",
                      "HI_FAV_RECENT", "HI_DASH_NEWS", "HI_ASK",
-                     "HI_FACE", "HI_COMICS", "HI_CATALOG", "HI_REDDIT",
+                     "HI_FACE", "HI_COMICS", "HI_REDDIT",
                      "HI_ASKREDDIT", "HI_PLAY", "HI_WEATHER",
                      "HI_STOCKS", "HI_DAILY", "HI_TIMER"]:
             self.assertIn(tile, grid)
@@ -3360,7 +3179,7 @@ class HomeAppsUiBundleTest(unittest.TestCase):
 
     def test_icons_unique_real(self):
         icons_h = (ROOT / "components/muse/picco/picco_icons.h").read_text()
-        for name in ["MANGADEX", "RECENT", "CALC", "STOCKS", "LOCK",
+        for name in ["RECENT", "CALC", "STOCKS", "LOCK",
                      "JOURNAL", "ADVENTURE", "HISTORY", "CHECKLIST",
                      "QUOTES", "FLASHCARDS", "PET"]:
             self.assertIn("PICCO_ICON_" + name, icons_h, name)
@@ -3377,10 +3196,10 @@ class HomeAppsUiBundleTest(unittest.TestCase):
                     '"flashcards") == 0) return PICCO_ICON_CATALOG']:
             self.assertNotIn(bad, app_icon)
         self.assertIn('"pet") == 0) return PICCO_ICON_PET', app_icon)
-        # Home grid: no star, no shared Manga icon for MangaDex.
+        # Home grid: no star placeholder icon.
         home = UI.split("static void render_home")[1][:6000]
         self.assertNotIn("PICCO_ICON_STAR", home)
-        self.assertIn("PICCO_ICON_MANGADEX", home)
+        self.assertNotIn("PICCO_ICON_MANGADEX", home)
         # No icon bob anywhere in grids (static icons).
         self.assertNotIn("int bob = ((k + s_pet_frame)", UI)
         self.assertNotIn("int bob = ((g + s_pet_frame)", UI)

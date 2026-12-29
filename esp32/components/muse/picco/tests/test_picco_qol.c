@@ -113,7 +113,8 @@ int main(void)
     assert(!picco_qol_resume_page(43));      /* Journal hub: wake Home */
     assert(picco_qol_resume_page(4));        /* Dash News wakes */
     assert(!picco_qol_resume_page(11));      /* Settings: wake Home */
-    assert(!picco_qol_resume_page(22));      /* MangaDex: wake Home */
+    assert(!picco_qol_resume_page(22));      /* retired page: wake Home */
+    assert(!picco_qol_resume_page(5));       /* retired page: wake Home */
     assert(!picco_qol_resume_page(8));       /* Keyboard never */
     assert(!picco_qol_resume_page(12));      /* Sleep never */
     assert(!picco_qol_resume_page(9));       /* Boot */

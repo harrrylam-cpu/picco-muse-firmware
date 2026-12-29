@@ -2014,7 +2014,6 @@ void picco_reddit_fetch_error(const char *sub, int mode,
 #include "esp_timer.h"
 #include "picco_http.h"
 #include "picco_sync.h"   /* picco_http_get */
-#include "picco_mangadex.h" /* picco_md_sniff_image */
 
 static const char *TAG = "picco.reddit";
 
@@ -2475,9 +2474,9 @@ bool picco_reddit_image_url(const char *url, int width,
             uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM);
             size_t hn = (sf && head) ? fread(head, 1, 65536, sf) : 0;
             if (sf) fclose(sf);
-            picco_md_img_t kind = picco_md_sniff_image(head, hn);
+            picco_img_t kind = picco_img_sniff(head, hn);
             free(head);
-            if (kind != PICCO_MD_IMG_JPEG_OTHER) /* Adam7 decodes */
+            if (kind != PICCO_IMG_JPEG_OTHER) /* Adam7 decodes */
                 return true;
             ESP_LOGW(TAG, "cached image undecodable kind=%d, refetch",
                      (int)kind);
@@ -2523,10 +2522,10 @@ bool picco_reddit_image_url(const char *url, int width,
         uint8_t *head = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM);
         size_t hn = (sf && head) ? fread(head, 1, 65536, sf) : 0;
         if (sf) fclose(sf);
-        picco_md_img_t kind = picco_md_sniff_image(head, hn);
+        picco_img_t kind = picco_img_sniff(head, hn);
         free(head);
         ESP_LOGI(TAG, "image sniff kind=%d", (int)kind);
-        if (kind == PICCO_MD_IMG_JPEG_OTHER) {
+        if (kind == PICCO_IMG_JPEG_OTHER) {
             ESP_LOGW(TAG, "image undecodable kind=%d, %s",
                      (int)kind,
                      attempt == 0 ? "trying direct" : "skipping");

@@ -1,5 +1,5 @@
 /*
- * BOOX Picco E-Ink Hub UI (News, Books, Manga, Ask Muse, OPDS Catalog,
+ * BOOX Picco E-Ink Hub UI (News, Books, Manga, Comics, Reddit,
  * Google Drive Sync, Frontlight, USB Drive, and Deep Sleep).
  */
 #pragma once

@@ -821,7 +821,7 @@ static void load_config_cb(void *arg) { (void)arg; picco_sync_load_config(); }
 /* ─── Deletions in Drive reach the Picco ──────────────────────────────────
  * /sdcard/.picco_state/synced.txt lists what sync put on the card. After a sync
  * whose lists came through, a listed file no longer in Drive is deleted here too.
- * Files copied over USB or from the Catalog were never listed: never touched. */
+ * Files copied over USB were never listed: never touched. */
 #define SYNCED_FILE "/sdcard/.picco_state/synced.txt"
 static char *s_seen;            /* "\n" + every path the lists named this sync, PSRAM */
 static size_t s_seen_len, s_seen_cap;
@@ -2005,7 +2005,7 @@ static void sync_task(void *arg)
             fclose(hf);
         }
     }
-    /* Keep the device's copy of your sources current (catalogs live on the Picco). */
+    /* Keep the device's copy of your sources current. */
     picco_sources_refresh_blocking();
 
     char done[96];

@@ -40,7 +40,8 @@ char *picco_http_get(const char *url, int timeout_ms);
 /* GET <gas>?action=<action>&token=...<extra>; extra starts with '&' or is NULL. */
 char *picco_gas_get(const char *action, const char *extra, int timeout_ms);
 
-/* Load GAS URL/token & OPDS servers from /sdcard/picco_config.json (falling back to NVS). */
+/* Load GAS URL/token from /sdcard/picco_config.json (falling back to NVS;
+ * stale catalog-server keys in the file are ignored). */
 void picco_sync_load_config(void);
 
 /* Save GAS URL and bearer token to NVS. */
