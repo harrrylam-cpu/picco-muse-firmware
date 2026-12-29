@@ -281,6 +281,20 @@ static inline size_t picco_zip_name_normalize(char *name)
  * scanlations and tjpgd cannot decode it; a CBZ cover scan that stops
  * at a progressive first page shows no cover even when page 2 is fine.
  * Walks JPEG header segments properly (no false markers in payloads). */
+/* tjpgd downscales at most 1/8, so a huge baseline JPEG (a
+ * 12000x12000 plate/map in an EPUB, highly compressible, under the
+ * extract cap) still wants a multi-MB gray buffer. The scale loops
+ * target this area cap but cannot go below 1/8: past it the decode
+ * must refuse deterministically (alt/placeholder bakes) instead of
+ * reporting OOM, which discarded the whole EPUB chapter and
+ * retried the identical failure forever. One predicate for the
+ * sniff (dims >> 3) and both gray decoders (scaled dims). */
+#define PICCO_JPEG_GRAY_MAX_AREA 1500000L
+static inline bool picco_jpeg_gray_fits(int gw, int gh)
+{
+    return gw > 0 && gh > 0 &&
+           (long)gw * (long)gh <= PICCO_JPEG_GRAY_MAX_AREA;
+}
 #ifdef __cplusplus
 extern "C" {
 #endif

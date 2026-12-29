@@ -53,7 +53,15 @@ bool picco_fmt_image_decodable(const uint8_t *img, size_t len)
             if (seg < 8 || j + 1 + seg > len) return false;
             int precision = img[j + 3];
             int comps = img[j + 8];
-            return precision == 8 && (comps == 1 || comps == 3);
+            int h = ((int)img[j + 4] << 8) | img[j + 5];
+            int w = ((int)img[j + 6] << 8) | img[j + 7];
+            /* Mirror the gray decoders' area cap at max downscale:
+             * a plate too big to decode must not pass here, win
+             * dedupe/cover scans, then OOM at render. */
+            return precision == 8 && (comps == 1 || comps == 3) &&
+                   w > 0 && h > 0 &&
+                   picco_jpeg_gray_fits(w >> 3 ? w >> 3 : 1,
+                                        h >> 3 ? h >> 3 : 1);
         }
         i = j + 1 + seg;
     }

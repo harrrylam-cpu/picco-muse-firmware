@@ -2891,11 +2891,21 @@ static uint8_t *jpeg_decode_gray(const uint8_t *jpg, size_t len, int min_w, int 
         while (scale < 3 &&
                (((jd.width >> (scale + 1)) >= min_w &&
                  (jd.height >> (scale + 1)) >= min_h) ||
-                (long)(jd.width >> scale) * (jd.height >> scale) > 1500000L))
+                (long)(jd.width >> scale) * (jd.height >> scale) >
+                    PICCO_JPEG_GRAY_MAX_AREA))
             scale++;   /* wide/tall strips must not decode full-size */
         ctx.gw = jd.width >> scale;
         ctx.gh = jd.height >> scale;
         if (ctx.gw <= 0 || ctx.gh <= 0) { free(pool); return NULL; }
+        if (!picco_jpeg_gray_fits(ctx.gw, ctx.gh)) {
+            /* Still over the area cap at 1/8: deterministic refusal,
+             * oom stays false so callers bake alt/placeholder
+             * instead of discarding the chapter and retrying. */
+            ESP_LOGW("picco.formats", "jpeg %dx%d too large to decode",
+                     jd.width, jd.height);
+            free(pool);
+            return NULL;
+        }
         gray = (uint8_t *)heap_caps_malloc((size_t)ctx.gw * ctx.gh, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!gray && oom) *oom = true;
         if (gray) {
@@ -3653,11 +3663,14 @@ esp_err_t picco_fmt_jpeg_file_sized(const char *path, uint8_t *gray,
                (((jd.width >> (scale + 1)) >= W &&
                  (jd.height >> (scale + 1)) >= W) ||
                 (long)(jd.width >> scale) * (jd.height >> scale) >
-                    1500000L))
+                    PICCO_JPEG_GRAY_MAX_AREA))
             scale++;
         ctx.gw = jd.width >> scale;
         ctx.gh = jd.height >> scale;
-        if (ctx.gw > 0 && ctx.gh > 0) {
+        /* Over the area cap at 1/8: err stays ESP_FAIL (undecodable),
+         * never NO_MEM, so comics marks it bad instead of retrying
+         * the identical deterministic failure as transient. */
+        if (picco_jpeg_gray_fits(ctx.gw, ctx.gh)) {
             uint8_t *tmp = heap_caps_malloc((size_t)ctx.gw * ctx.gh,
                                             MALLOC_CAP_SPIRAM |
                                                 MALLOC_CAP_8BIT);

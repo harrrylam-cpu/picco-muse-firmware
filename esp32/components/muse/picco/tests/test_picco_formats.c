@@ -203,6 +203,26 @@ int main(void)
         0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x0C, 0x04, 0xB0, 0x03, 0x41,
         0x01, 0x01, 0x11, 0x00, 0xFF, 0xDA};
     assert(!picco_fmt_image_decodable(jpg_12bit, sizeof(jpg_12bit)));
+    /* A huge baseline plate (12000x12000) is still 1500x1500 at
+     * tjpgd's max 1/8 downscale: over the gray area cap, so it
+     * must not pass the sniff and OOM the chapter at render.
+     * Just under the cap (9792 -> 1224, area 1498176) passes, a
+     * sub-8px strip decodes at scale 0 and passes, zero dims no. */
+    uint8_t jpg_dims[] = {
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x2E, 0xE0, 0x2E, 0xE0,
+        0x01, 0x01, 0x11, 0x00, 0xFF, 0xDA};
+    assert(!picco_fmt_image_decodable(jpg_dims, sizeof(jpg_dims)));
+    jpg_dims[7] = 0x26; jpg_dims[8] = 0x40;   /* 9792 x 9792 */
+    jpg_dims[9] = 0x26; jpg_dims[10] = 0x40;
+    assert(picco_fmt_image_decodable(jpg_dims, sizeof(jpg_dims)));
+    jpg_dims[7] = 0x03; jpg_dims[8] = 0xE8;   /* 7 x 1000 */
+    jpg_dims[9] = 0x00; jpg_dims[10] = 0x07;
+    assert(picco_fmt_image_decodable(jpg_dims, sizeof(jpg_dims)));
+    jpg_dims[10] = 0x00;                      /* 0 x 1000 */
+    assert(!picco_fmt_image_decodable(jpg_dims, sizeof(jpg_dims)));
+    assert(picco_jpeg_gray_fits(1224, 1224));
+    assert(!picco_jpeg_gray_fits(1500, 1500));
+    assert(!picco_jpeg_gray_fits(0, 100));
 
     /* Manga bytes decodable (duplicate-page dedupe): GIF and BMP
      * pages render via their own decoders, so their bytes count
