@@ -944,12 +944,6 @@ class BugBundleTest(unittest.TestCase):
         self.assertIn("while (scale > 2 && tet_text_w(label, scale) > w - 12)",
                       btn)
 
-    def test_words_learn_footer_clears_card(self):
-        # Learn card bottom was 206+248=454, footer text top at
-        # g_h-26=454: text sat exactly on the card border.
-        self.assertIn("Rect card{36, 206, 380, 232}", UI)
-        self.assertNotIn("Rect card{36, 206, 380, 248}", UI)
-
     def test_comics_prune_removes_jpg_part(self):
         # Prune removed .png.part/.txt.part but not .jpg.part /
         # .jpeg.part, leaving orphan partials for jpg strips.
@@ -1241,7 +1235,7 @@ class FontsLandscapeGamesTest(unittest.TestCase):
 
     def test_landscape_reader_only(self):
         self.assertIn('"Horizontal reading"', UI)
-        self.assertIn("(s_page == HUB_WORDS || s_page == HUB_TODDLER)) &&", UI)
+        self.assertIn("(s_landscape_read && s_page == HUB_TEXT_READ) &&", UI)
         self.assertIn("!s_rmenu && !s_quick && !s_endcard", UI)
         self.assertIn('"Sideways: on"', UI)
         eink = (ROOT / "components/muse/eink/muse_eink_ui.cpp").read_text()
@@ -1250,10 +1244,10 @@ class FontsLandscapeGamesTest(unittest.TestCase):
         # 11 settings rows fit the 800px panel
         self.assertLess(60 + 10 * 66 + 60, H)
 
-    def test_words_back_exit(self):
+    def test_game_back_exit_no_rescan(self):
         # No rescan/reload on game exit; scan head buffer off-stack.
-        self.assertIn("s_words_anim = 0;", UI)
-        game_exit = UI.split("s_words_anim = 0;")[1].split("HUB_APP")[0]
+        game_exit = UI.split("No scan_apps/store_reload here", 1)[1]
+        game_exit = game_exit.split("enter_page(HUB_APPS);", 1)[0]
         self.assertNotIn("scan_apps();", game_exit)
         self.assertNotIn("store_reload();", game_exit)
         self.assertIn("static EXT_RAM_BSS_ATTR char head[2048];", UI)
@@ -1481,7 +1475,7 @@ class BooksQuickEndcardTest(unittest.TestCase):
         self.assertIn("y0 < 80", UI)
         allowed = fn_slice("quick_allowed")
         self.assertIn("HUB_TETRIS", allowed)
-        self.assertIn("HUB_WORDS", allowed)
+        self.assertIn("HUB_CANTONESE", allowed)
 
     def test_chapter_end_card(self):
         self.assertIn("draw_end_card", UI)
@@ -2152,8 +2146,7 @@ class CrashSurvivalTest(unittest.TestCase):
         leave = self._slice(UI, "static void leave_current_page(void)\n{",
                             "static void go_home(void)")
         for fn in ("pause_current_game()", "stocks_save()",
-                   "words_save_stars()", "cantonese_save()",
-                   "pet_flush()"):
+                   "cantonese_save()", "pet_flush()"):
             self.assertIn(fn, leave)
 
 
@@ -2420,7 +2413,7 @@ class WeatherGraphTest(unittest.TestCase):
 class PlayGridTest(unittest.TestCase):
     def test_play_icon_grid_home_pin_light_settings(self):
         self.assertIn("#define PLAY_PER_PAGE 16", UI)
-        self.assertIn("#define PLAY_ROW_COUNT 49", UI)
+        self.assertIn("#define PLAY_ROW_COUNT 47", UI)
         self.assertIn('"pet", "Dash"', UI)
         self.assertIn('"stocks", "Stocks"', UI)
         self.assertIn("HI_PLAY", UI)
@@ -2591,46 +2584,41 @@ class MangaFolderBrowseTest(unittest.TestCase):
         self.assertIn("open_quarantine_forgive(path)", ex)
 
 
-class ToddlerCategoryTest(unittest.TestCase):
-    """Harry 2026-12-22: toddler games were a hit; 30 different
-    ones in their own category, big buttons, animated, repeatable."""
+class ToddlerExcisionTest(unittest.TestCase):
+    """Harry 2026-12-29 (reduction step 3a): toddler games deleted
+    first -- the 30-game category and the Words game are gone.
+    Cantonese, Dash pet and Daily are not toddler and stay. Stale
+    persisted page/resume/Recent ids degrade to Home/dropped."""
 
-    def test_thirty_games_own_category(self):
-        self.assertIn("#define TOD_COUNT 30", UI)
-        table = UI.split("TOD_GAMES[TOD_COUNT]", 1)[1].split("};", 1)[0]
-        names = re.findall(r'\{"([^"]+)",\d\}', table)
-        self.assertEqual(len(names), 30, names)
-        self.assertEqual(len(set(names)), 30)  # no repeating tiles
-        for want in ("Shapes", "Colours", "Count Stars", "Big or Small",
-                     "Same One", "Animals", "Letters", "Numbers",
-                     "Follow Dash", "Pop Bubbles", "Sort by Size",
-                     "Copy Pattern"):
-            self.assertIn(want, names)
-        # Own category entry in Play, dispatch + icon wired.
-        self.assertIn('{"toddler", "Toddler", "30 tiny games"}', UI)
-        self.assertIn('strcmp(type, "toddler") == 0', UI)
-        self.assertIn("open_toddler(); return true;", UI)
-        self.assertIn("PICCO_ICON_G_TODDLER", UI)
+    def test_toddler_and_words_gone(self):
+        for gone in ("HUB_TODDLER", "HUB_WORDS", "tod_", "toddler_action",
+                     "open_toddler", "open_words", "render_words",
+                     "draw_word_pic", "picco_words", "s_words",
+                     "PICCO_ICON_G_TODDLER", "PICCO_ICON_G_WORDS",
+                     '{"toddler",', '{"words",'):
+            self.assertNotIn(gone, UI, gone)
         icons = (ROOT / "components/muse/picco/picco_icons.h").read_text()
-        self.assertIn("PICCO_ICON_G_TODDLER[128]", icons)
+        self.assertNotIn("PICCO_ICON_G_TODDLER", icons)
+        self.assertNotIn("PICCO_ICON_G_WORDS", icons)
+        self.assertFalse((ROOT / "components/muse/picco/"
+                          "picco_words.c").exists())
+        cmake = (ROOT / "components/muse/CMakeLists.txt").read_text()
+        self.assertNotIn("picco_words.c", cmake)
 
-    def test_big_targets_exit_repeat(self):
-        # Category: 4x3 tiles, obvious paging, grid action opens.
-        self.assertIn("#define TOD_PER_PAGE 12", UI)
-        self.assertIn("toddler_grid_action", UI)
-        self.assertIn("More games >", UI)
-        # Quiz cards are huge (200px tall, third of the screen).
-        self.assertIn("const int gap = 16, cy = g == 11 ? 268 : 226, ch = 200;", UI)
-        # Back: game -> category; celebrate deals a fresh round.
-        self.assertIn("Back: game -> Toddler category", UI)
-        self.assertIn("if (celebrate && TOD_GAMES[s_tod_game].kind != 2) tod_deal();", UI)
-        # No fail state: wrong taps only wiggle/mark tried.
-        self.assertIn("Try again!", UI)
-        self.assertIn("s_tod_tried |= 1 << (row - 1);", UI)
-        # Landscape like Words, tick animation, swipe cannot escape.
-        self.assertIn("s_page == HUB_TODDLER", UI)
-        self.assertIn("toddler_tick()) return true;", UI)
-        self.assertIn("toddler-proof: swipe never escapes", UI)
+    def test_stale_state_degrades_and_neighbours_stay(self):
+        # Retired slots keep numeric meaning; both route/render Home.
+        self.assertIn("HUB_RETIRED_25", UI)
+        self.assertIn("HUB_RETIRED_95", UI)
+        self.assertIn("p == HUB_RETIRED_25 || p == HUB_RETIRED_95", UI)
+        self.assertIn("case HUB_RETIRED_95:", UI)
+        home = (ROOT / "components/muse/picco/picco_home.h").read_text()
+        self.assertIn('picco_recent_id_is(app_id, "words")', home)
+        self.assertIn('picco_recent_id_is(app_id, "toddler")', home)
+        # Not toddler: Cantonese / pet / Daily rows survive.
+        self.assertIn('{"cantonese", "Cantonese"', UI)
+        self.assertIn('{"pet", "Dash"', UI)
+        self.assertIn('{"daily", "Daily"', UI)
+        self.assertIn("draw_star(screen", UI)   # Cantonese stars
 
 
 class BasicsTrioWatchdogTest(unittest.TestCase):

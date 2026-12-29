@@ -296,8 +296,10 @@ static inline int picco_recent_sanitize(int kind, int tile,
     }
     if (kind == 2) {
         if (!app_id || !app_id[0]) return PICCO_RECENT_DROP;
-        if (picco_recent_id_is(app_id, "askdash"))
-            return PICCO_RECENT_DROP;
+        if (picco_recent_id_is(app_id, "askdash") ||
+            picco_recent_id_is(app_id, "words") ||
+            picco_recent_id_is(app_id, "toddler"))
+            return PICCO_RECENT_DROP;   /* deleted games, 2026-12-29 */
         if (picco_recent_id_is(app_id, "stocks"))
             return PICCO_RECENT_TO_STOCKS;
         return PICCO_RECENT_KEEP;
