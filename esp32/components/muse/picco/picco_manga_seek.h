@@ -393,3 +393,19 @@ static inline bool picco_manga_prefetch_publish_ok(int spawn_gen,
 {
     return decode_ok && spawn_gen == current_gen;
 }
+
+/* Prefetch spawn claim, taken under the cache mutex so the
+ * check-and-set is atomic across the UI task and the finishing
+ * prefetch task. The chain spawn passes owned=true: ownership
+ * transfers to the chained task without busy ever dropping --
+ * clearing busy before the chain let a page turn in that window
+ * spawn a second task, and both decoded into the same cache
+ * slots while the UI copied one out (torn page, marked seen).
+ * An owned claim with busy clear is a caller bug: refuse. */
+static inline bool picco_manga_prefetch_claim(bool *busy, bool owned)
+{
+    if (owned) return *busy;
+    if (*busy) return false;
+    *busy = true;
+    return true;
+}

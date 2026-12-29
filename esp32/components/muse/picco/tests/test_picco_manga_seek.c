@@ -255,6 +255,33 @@ int main(void)
     assert(!picco_manga_prefetch_publish_ok(7, 8, true));
     assert(!picco_manga_prefetch_publish_ok(7, 7, false));
     assert(!picco_manga_prefetch_publish_ok(7, 8, false));
+    /* Prefetch spawn claim: exactly one task owns the cache slots.
+     * The finishing task used to clear busy BEFORE its chain spawn,
+     * so a page turn landing in that window spawned a second task;
+     * both decoded into the same slots and the UI could copy a
+     * slot while the second task rewrote it (torn page, marked
+     * seen). The chain now transfers ownership without clearing,
+     * and a fresh claim while busy is refused. */
+    {
+        bool busy = false;
+        assert(picco_manga_prefetch_claim(&busy, false));
+        assert(busy);
+        /* UI turn while the owner still holds busy (incl. its
+         * chain window): no second task. */
+        assert(!picco_manga_prefetch_claim(&busy, false));
+        assert(busy);
+        /* Owner chaining: ownership transfers, busy never drops. */
+        assert(picco_manga_prefetch_claim(&busy, true));
+        assert(busy);
+        /* Owner released without chaining: next claim succeeds. */
+        busy = false;
+        assert(picco_manga_prefetch_claim(&busy, false));
+        /* Claiming as owner when nobody holds busy is a bug, not
+         * a spawn: refuse rather than run unowned. */
+        busy = false;
+        assert(!picco_manga_prefetch_claim(&busy, true));
+        assert(!busy);
+    }
     /* Page-table growth: a pressured first open (128 slots) must
      * not cap every later chapter until reboot; each folder open
      * retries toward the full cap, doubling. */

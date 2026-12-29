@@ -4782,6 +4782,8 @@ static void manga_cache_unlock(void)
 }
 
 static void manga_prefetch_maybe(int page, bool ui_task);
+static void manga_prefetch_maybe_owned(int page, bool ui_task, bool owned);
+static void manga_prefetch_release(void);
 static void manga_prefetch_task(void *arg)
 {
     int page = (int)(intptr_t)arg;
@@ -4827,14 +4829,18 @@ static void manga_prefetch_task(void *arg)
         }
         manga_cache_unlock();
     }
-    s_manga_prefetch_busy = false;
     /* Harry turned while this task still decoded the prev page:
      * that turn's spawn was skipped (busy), so the new next page
-     * is cold. Chain a prefetch for the page he is on now. */
+     * is cold. Chain a prefetch for the page he is on now.
+     * Ownership transfers without busy dropping: clearing it
+     * first let a turn in that window spawn a second task into
+     * the same cache slots (torn page copied out, marked seen). */
     if (picco_manga_prefetch_chain(page, picco_manga_current_page(),
                                    gen == s_manga_gen, s_manga_zoom,
                                    s_page == HUB_MANGA_READ))
-        manga_prefetch_maybe(picco_manga_current_page(), false);
+        manga_prefetch_maybe_owned(picco_manga_current_page(), false, true);
+    else
+        manga_prefetch_release();
     /* picco_task_spawn falls back to a PSRAM stack (12288+2048);
      * plain vTaskDelete leaks that 14 KB stack every page turn
      * (Harry 2026-12-20: PSRAM free fell exactly 14K/page until
@@ -5014,9 +5020,32 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped,
     return err;
 }
 
+static void manga_prefetch_release(void)
+{
+    manga_cache_lock();
+    s_manga_prefetch_busy = false;
+    manga_cache_unlock();
+}
+
 static void manga_prefetch_maybe(int page, bool ui_task)
 {
-    if (s_manga_zoom || s_manga_prefetch_busy) return;
+    manga_prefetch_maybe_owned(page, ui_task, false);
+}
+
+static void manga_prefetch_maybe_owned(int page, bool ui_task, bool owned)
+{
+    if (s_manga_zoom) {
+        if (owned) manga_prefetch_release();
+        return;
+    }
+    /* Claim before the PSRAM gate (which can free thumbs and take
+     * a while): check-and-set under the cache mutex, so the UI
+     * task and a chaining prefetch task can never both spawn. */
+    manga_cache_lock();
+    bool claimed = picco_manga_prefetch_claim(
+        (bool *)&s_manga_prefetch_busy, owned);
+    manga_cache_unlock();
+    if (!claimed) return;
     /* Gate on the decode's real need, not 1.5 MB: the app XIPs
      * from PSRAM (~4.94 MB reserved), so the heap is ~2.7 MB and
      * the old gate blocked prefetch in normal reading -- every
@@ -5034,13 +5063,13 @@ static void manga_prefetch_maybe(int page, bool ui_task)
             ESP_LOGI("picco.hub", "manga prefetch blocked psram %uK",
                      (unsigned)(heap_caps_get_free_size(
                                     MALLOC_CAP_SPIRAM) / 1024));
+            manga_prefetch_release();
             return;
         }
     }
-    s_manga_prefetch_busy = true;
     s_manga_prefetch_gen = s_manga_gen;
     if (!picco_task_spawn(manga_prefetch_task, "picco_manga_pf", 12288, (void *)(intptr_t)page, 2))
-        s_manga_prefetch_busy = false;
+        manga_prefetch_release();
 }
 
 static esp_err_t show_manga_page(int page)
