@@ -1050,20 +1050,35 @@ static inline bool picco_manga_skipped_unseen(const char *name, bool is_dir,
            picco_manga_archive_unseen(name, sibling_chapter);
 }
 
-/* Book formats the library indexes/lists (picco_libindex
- * is_book_file) but the reader cannot convert: Kindle MOBI/AZW,
- * FictionBook FB2, RAR-based CBR. They stay listed so Harry sees
- * the file, but opening one must refuse instead of falling
- * through to the raw-text load, which rendered binary garbage
- * and could page to its end and mark the book finished for
- * Delete-all-read. */
+/* The shelf lists any non-junk extension (picco_lib_listable is a
+ * deny-list), but the text reader only converts EPUB/PDF and
+ * raw-loads plain text. Everything else with an extension --
+ * MOBI/AZW/FB2/CBR, DOCX, RAR/7Z, audiobooks, HTML -- must refuse
+ * instead of falling through to the raw-text load, which rendered
+ * binary garbage and could page to its end and mark the book
+ * finished for Delete-all-read. Allowlist, so the next unknown
+ * binary format is refused too; files stay listed so Harry sees
+ * them. Extensionless (and dotfile / all-digit suffix like
+ * "Vol.01") names keep the raw load: no format signal to refuse
+ * on. CBZ/ZIP refuse here too -- they open via the manga path,
+ * never as text. */
 static inline bool picco_book_unsupported_ext(const char *name)
 {
-    char ext[6];
-    if (!picco_ext_folded(name, ext, sizeof(ext))) return false;
-    return !strcmp(ext, ".mobi") || !strcmp(ext, ".azw3") ||
-           !strcmp(ext, ".azw") || !strcmp(ext, ".fb2") ||
-           !strcmp(ext, ".cbr");
+    if (!name) return false;
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    const char *dot = strrchr(base, '.');
+    if (!dot || dot == base || !dot[1]) return false;
+    bool digits = true;
+    for (const char *p = dot + 1; *p; p++)
+        if (*p < '0' || *p > '9') digits = false;
+    if (digits) return false;
+    char ext[16];
+    if (!picco_ext_folded(name, ext, sizeof(ext))) return true;
+    return strcmp(ext, ".epub") && strcmp(ext, ".pdf") &&
+           strcmp(ext, ".txt") && strcmp(ext, ".md") &&
+           strcmp(ext, ".markdown") && strcmp(ext, ".text") &&
+           strcmp(ext, ".log");
 }
 
 /* Cover negative cache (RAM, caller-owned slots): a book/chapter with

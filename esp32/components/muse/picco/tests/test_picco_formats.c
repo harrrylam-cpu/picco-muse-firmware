@@ -545,13 +545,28 @@ int main(void)
     assert(!picco_book_unsupported_ext("novel.epub"));
     assert(!picco_book_unsupported_ext("novel.pdf"));
     assert(!picco_book_unsupported_ext("novel.txt"));
-    assert(!picco_book_unsupported_ext("comic.cbz"));
     assert(!picco_book_unsupported_ext("notes.md"));
+    assert(!picco_book_unsupported_ext("notes.markdown"));
     assert(!picco_book_unsupported_ext("novel.mobi.txt"));
-    assert(!picco_book_unsupported_ext("novel.mobix"));
     assert(!picco_book_unsupported_ext("mobi"));
     assert(!picco_book_unsupported_ext(".mobi"));
+    assert(!picco_book_unsupported_ext("Vol.01"));
     assert(!picco_book_unsupported_ext(NULL));
+    /* Allowlist: the shelf deny-list lists any non-junk extension,
+     * so unknown binary formats refuse too, not just the five
+     * indexed ones. CBZ/ZIP open via manga, never as text. */
+    assert(picco_book_unsupported_ext("novel.mobix"));
+    assert(picco_book_unsupported_ext("novel.docx"));
+    assert(picco_book_unsupported_ext("novel.rtf"));
+    assert(picco_book_unsupported_ext("novel.djvu"));
+    assert(picco_book_unsupported_ext("novel.kfx"));
+    assert(picco_book_unsupported_ext("archive.rar"));
+    assert(picco_book_unsupported_ext("archive.7z"));
+    assert(picco_book_unsupported_ext("audiobook.m4b"));
+    assert(picco_book_unsupported_ext("article.html"));
+    assert(picco_book_unsupported_ext("comic.cbz"));
+    assert(picco_book_unsupported_ext("comic.zip"));
+    assert(picco_book_unsupported_ext("novel.verylongextension"));
 
     /* Cover negative cache: hit until expiry, refresh, clear, and
      * oldest-expiry eviction when full (no duplicate slot for a key
