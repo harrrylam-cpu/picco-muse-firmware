@@ -15284,10 +15284,17 @@ static void delete_library_item(int idx)
 }
 static void delete_library_item_now(const picco_item_t &it)
 {
-    /* Cache key needs size+mtime: capture before removal, forget after. */
+    /* Cache key needs size+mtime: capture before removal, forget after.
+     * The forget list too: stat/opendir fail on the just-deleted path,
+     * so capturing afterwards wrote no journal tombstone and cleared
+     * no child chapter state. */
     struct stat fst;
     bool have_stat = !it.is_dir && stat(it.path, &fst) == 0;
+    picco_reader_forget_list_t *forget =
+        picco_reader_forget_capture(it.path);
     bool ok = it.is_dir ? remove_tree(it.path) : remove(it.path) == 0;
+    if (!picco_reader_forget_after_delete(ok))
+        picco_reader_forget_discard(forget);
     if (picco_reader_forget_after_delete(ok)) {
         /* The Continue card mustn't point at it (or into it). Forget
          * place/cache only once the removal landed: a failed delete
@@ -15298,7 +15305,7 @@ static void delete_library_item_now(const picco_item_t &it)
         if (have_stat)
             picco_fmt_forget_stat(it.path, (size_t)fst.st_size,
                                   (long)fst.st_mtime);
-        picco_reader_forget(it.path);
+        picco_reader_forget_apply(forget, it.path);
         picco_lib_note_deleted(it.path, it.is_dir);
         lib_local_changed();
     }
@@ -56800,14 +56807,20 @@ static bool hub_tick_inner(void)
                 struct stat fst;
                 bool have_stat = !s_del_job.dirs[s_del_job.at] &&
                                  stat(path, &fst) == 0;
+                /* Capture before removal: stat/opendir fail on the
+                 * just-deleted path (see delete_library_item_now). */
+                picco_reader_forget_list_t *forget =
+                    picco_reader_forget_capture(path);
                 bool removed = s_del_job.dirs[s_del_job.at]
                                    ? remove_tree(path)
                                    : remove(path) == 0;
+                if (!picco_reader_forget_after_delete(removed))
+                    picco_reader_forget_discard(forget);
                 if (picco_reader_forget_after_delete(removed)) {
                     if (have_stat)
                         picco_fmt_forget_stat(path, (size_t)fst.st_size,
                                               (long)fst.st_mtime);
-                    picco_reader_forget(path);
+                    picco_reader_forget_apply(forget, path);
                     picco_lib_note_deleted(path, s_del_job.dirs[s_del_job.at]);
                     s_del_job.done++;
                 }

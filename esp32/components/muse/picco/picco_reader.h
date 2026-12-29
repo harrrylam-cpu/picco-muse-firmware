@@ -70,7 +70,18 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out);
  * UI shows "384 of N" instead of silently hiding the rest. */
 int picco_reader_last_total(void);
 /* Clear saved position/finished state for a deleted book/chapter
- * (series folders: immediate children too). */
+ * (series folders: descendants too). Delete paths must capture
+ * BEFORE removal and apply only after it lands: stat/opendir fail
+ * on the just-deleted path, so forgetting afterwards wrote no
+ * journal tombstone and cleared no child chapter state. Capture
+ * returns NULL on allocation failure (apply then falls back to
+ * forgetting just the root path); discard frees a capture whose
+ * delete failed, leaving reading state untouched. */
+typedef struct picco_reader_forget_list picco_reader_forget_list_t;
+picco_reader_forget_list_t *picco_reader_forget_capture(const char *path);
+void picco_reader_forget_apply(picco_reader_forget_list_t *list,
+                               const char *path);
+void picco_reader_forget_discard(picco_reader_forget_list_t *list);
 void picco_reader_forget(const char *path);
 
 /* Open a text/markdown/news document, restoring saved byte offset.

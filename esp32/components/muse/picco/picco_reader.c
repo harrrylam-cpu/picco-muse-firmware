@@ -341,14 +341,15 @@ int picco_reader_list(const char *dir_path, picco_item_t *out, int max_out)
     return count;
 }
 
+static void state_path_hash_ext(uint32_t h, const char *ext, char *out,
+                                size_t cap)
+{
+    snprintf(out, cap, "/sdcard/.picco_state/%08lx.%s", (unsigned long)h, ext);
+}
+
 static void state_path_ext(const char *file_path, const char *ext, char *out, size_t cap)
 {
-    uint32_t h = 2166136261u;
-    for (const char *p = file_path; *p; ++p) {
-        h ^= (uint8_t)*p;
-        h *= 16777619u;
-    }
-    snprintf(out, cap, "/sdcard/.picco_state/%08lx.%s", (unsigned long)h, ext);
+    state_path_hash_ext(picco_reader_state_hash(file_path), ext, out, cap);
 }
 
 static void state_path_for(const char *file_path, char *out, size_t cap)
@@ -356,7 +357,7 @@ static void state_path_for(const char *file_path, char *out, size_t cap)
     state_path_ext(file_path, "pos", out, cap);
 }
 
-static void journal_cleared(const char *path);   /* defined below */
+static void journal_cleared_hash(uint32_t path_hash);  /* defined below */
 
 /* Drop saved position/finished state for a deleted book/chapter, so a
  * later re-add of the same path does not inherit the old place or land
@@ -367,30 +368,67 @@ static void journal_cleared(const char *path);   /* defined below */
  * too: markers alone left the journal's finished/progress entry to
  * resurrect the Read lane on re-add via the index merge. Only index
  * units (dirs, listable files) get one -- page images are not index
- * records and a chapter holds hundreds. */
-static void reader_forget_depth(const char *path, int depth)
+ * records and a chapter holds hundreds.
+ *
+ * Capture runs BEFORE removal and apply only after it lands:
+ * stat/opendir fail on the just-deleted path, so the old
+ * forget-after-delete walk wrote no tombstone at all and cleared
+ * no child state. Entries are hashes only, so the capture of a
+ * whole series stays a few KB of PSRAM, freed on apply/discard. */
+struct picco_reader_forget_list {
+    picco_forget_entry_t *entries;
+    size_t n;
+    size_t cap;
+    bool overflow;   /* cap hit: later units keep their state */
+};
+
+/* 8192 index units (chapters/books) is far past any shelf Harry
+ * deletes in one tap; the cap only bounds a pathological tree. */
+#define PICCO_FORGET_MAX 8192
+
+static bool forget_capture_add(picco_reader_forget_list_t *list,
+                               const char *path, bool listable, bool is_root)
 {
-    static const char *exts[] = {"pos", "bread", "mpos", "mread", "mpag"};
+    if (!picco_forget_capture_wanted(is_root, listable)) return true;
+    picco_forget_entry_t e = {
+        .state_hash = picco_reader_state_hash(path),
+        .journal_hash = 0,
+        .tombstone = false,
+    };
+    if (listable && strncmp(path, "/sdcard/", 8) == 0) {
+        e.journal_hash = picco_libidx_path_hash(path + 8);
+        e.tombstone = true;
+    }
+    if (list->n >= list->cap && list->cap < PICCO_FORGET_MAX) {
+        size_t ncap = list->cap ? list->cap * 2 : 64;
+        if (ncap > PICCO_FORGET_MAX) ncap = PICCO_FORGET_MAX;
+        picco_forget_entry_t *grown = (picco_forget_entry_t *)
+            heap_caps_realloc(list->entries,
+                              ncap * sizeof(*grown), MALLOC_CAP_SPIRAM);
+        if (!grown) return false;
+        list->entries = grown;
+        list->cap = ncap;
+    }
+    if (!picco_forget_list_add(list->entries, list->cap, &list->n, e)) {
+        list->overflow = true;
+        return false;
+    }
+    return true;
+}
+
+static void forget_capture_depth(picco_reader_forget_list_t *list,
+                                 const char *path, int depth)
+{
     struct stat pst;
-    if (stat(path, &pst) == 0) {
-        const char *base = strrchr(path, '/');
-        if (picco_lib_listable(base ? base + 1 : path, S_ISDIR(pst.st_mode)))
-            journal_cleared(path);
-    }
-    char sp[128];
-    for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
-        state_path_ext(path, exts[i], sp, sizeof(sp));
-        remove(sp);
-        /* The .bak a crash mid-swap parked (readers fall back to it)
-         * and any torn .tmp must die too, or a re-added chapter
-         * resurrects the deleted one's place/read lane. */
-        char alt[140];
-        snprintf(alt, sizeof(alt), "%s.bak", sp);
-        remove(alt);
-        snprintf(alt, sizeof(alt), "%s.tmp", sp);
-        remove(alt);
-    }
-    if (depth >= 6) return;
+    bool have_stat = stat(path, &pst) == 0;
+    bool is_dir = have_stat && S_ISDIR(pst.st_mode);
+    const char *base = strrchr(path, '/');
+    /* Root with no stat (already gone): still capture it, listable
+     * as a dir, so a late forget tombstones the root at least. */
+    bool listable = picco_lib_listable(base ? base + 1 : path,
+                                       have_stat ? is_dir : depth == 0);
+    forget_capture_add(list, path, listable, depth == 0);
+    if (depth >= 6 || !is_dir) return;
     DIR *d = opendir(path);
     if (!d) return;
     struct dirent *e;
@@ -399,9 +437,29 @@ static void reader_forget_depth(const char *path, int depth)
         char child[320];
         if (snprintf(child, sizeof(child), "%s/%s", path, e->d_name) >=
             (int)sizeof(child)) continue;
-        reader_forget_depth(child, depth + 1);
+        forget_capture_depth(list, child, depth + 1);
     }
     closedir(d);
+}
+
+picco_reader_forget_list_t *picco_reader_forget_capture(const char *path)
+{
+    if (!path || !path[0]) return NULL;
+    picco_reader_forget_list_t *list = (picco_reader_forget_list_t *)
+        heap_caps_calloc(1, sizeof(*list), MALLOC_CAP_SPIRAM);
+    if (!list) return NULL;
+    forget_capture_depth(list, path, 0);
+    if (list->overflow)
+        ESP_LOGW(TAG, "forget capture capped at %d units for %s",
+                 PICCO_FORGET_MAX, path);
+    return list;
+}
+
+void picco_reader_forget_discard(picco_reader_forget_list_t *list)
+{
+    if (!list) return;
+    heap_caps_free(list->entries);
+    heap_caps_free(list);
 }
 
 static bool at_or_under(const char *child, const char *parent)
@@ -412,9 +470,13 @@ static bool at_or_under(const char *child, const char *parent)
            (child[pl] == '\0' || child[pl] == '/');
 }
 
-void picco_reader_forget(const char *path)
+void picco_reader_forget_apply(picco_reader_forget_list_t *list,
+                               const char *path)
 {
-    if (!path || !path[0]) return;
+    if (!path || !path[0]) {
+        picco_reader_forget_discard(list);
+        return;
+    }
     /* The deleted item may still be the open doc/chapter in RAM:
      * the next close/page-turn would re-save its position (and
      * finished marker) over the state just dropped. Detach the
@@ -430,7 +492,32 @@ void picco_reader_forget(const char *path)
         s_mpag_src[0] = '\0';
         s_mpag_count = 0;
     }
-    reader_forget_depth(path, 0);
+    if (!list) list = picco_reader_forget_capture(path);
+    if (!list) return;   /* allocation failed: nothing safe to clear */
+    static const char *exts[] = {"pos", "bread", "mpos", "mread", "mpag"};
+    for (size_t i = 0; i < list->n; i++) {
+        const picco_forget_entry_t *e = &list->entries[i];
+        if (e->tombstone) journal_cleared_hash(e->journal_hash);
+        char sp[128];
+        for (size_t k = 0; k < sizeof(exts) / sizeof(exts[0]); k++) {
+            state_path_hash_ext(e->state_hash, exts[k], sp, sizeof(sp));
+            remove(sp);
+            /* The .bak a crash mid-swap parked (readers fall back to
+             * it) and any torn .tmp must die too, or a re-added
+             * chapter resurrects the deleted one's place/read lane. */
+            char alt[140];
+            snprintf(alt, sizeof(alt), "%s.bak", sp);
+            remove(alt);
+            snprintf(alt, sizeof(alt), "%s.tmp", sp);
+            remove(alt);
+        }
+    }
+    picco_reader_forget_discard(list);
+}
+
+void picco_reader_forget(const char *path)
+{
+    picco_reader_forget_apply(NULL, path);
 }
 
 /* Position files: "<pos>\n<source path>\n", written via .tmp + rename so
@@ -483,17 +570,22 @@ static void journal_finished(const char *path)
 /* Chapter grew past its finished count: tombstone the journal
  * finish too, or the index overlay keeps it in the Read lane and
  * Delete-all-read deletes the new unread pages. */
-static void journal_cleared(const char *path)
+static void journal_cleared_hash(uint32_t path_hash)
 {
-    if (!path || strncmp(path, "/sdcard/", 8) != 0) return;
     picco_journal_entry_t e = {
-        .path_hash = picco_libidx_path_hash(path + 8),
+        .path_hash = path_hash,
         .flags = 0,
         .progress_pct = 0,
         .open_seq = 0,
         .opened_ts = journal_now(),
     };
     picco_journal_append(PICCO_JOURNAL_FILE, &e);
+}
+
+static void journal_cleared(const char *path)
+{
+    if (!path || strncmp(path, "/sdcard/", 8) != 0) return;
+    journal_cleared_hash(picco_libidx_path_hash(path + 8));
 }
 
 /* Recent ordering: every successful library open (book, manga

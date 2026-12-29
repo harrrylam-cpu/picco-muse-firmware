@@ -144,6 +144,62 @@ static inline bool picco_reader_forget_after_delete(bool removed)
     return removed;
 }
 
+/* Delete-forget capture: what to forget must be captured BEFORE the
+ * removal lands -- stat/opendir fail on the just-deleted path, so a
+ * post-delete walk wrote no journal tombstone and cleared no child
+ * chapter state, and a re-added finished book/chapter resurrected
+ * in the Read lane. The captured entry is hashes only (the state
+ * filenames and the journal are both hash-keyed), so a whole series
+ * captures in a few KB; apply runs only after a successful delete,
+ * preserving forget-after-delete above. */
+typedef struct {
+    uint32_t state_hash;    /* .pos/.bread/.mpos/.mread/.mpag key */
+    uint32_t journal_hash;  /* library-index path hash */
+    bool tombstone;         /* write a journal CLEARED entry */
+} picco_forget_entry_t;
+
+/* FNV-1a over the full path: the exact key state_path_ext has
+ * always used for /sdcard/.picco_state/<hash>.<ext> filenames. */
+static inline uint32_t picco_reader_state_hash(const char *path)
+{
+    uint32_t h = 2166136261u;
+    if (path) {
+        for (const char *p = path; *p; ++p) {
+            h ^= (uint8_t)*p;
+            h *= 16777619u;
+        }
+    }
+    return h;
+}
+
+/* Root is always captured (the shelf item Harry deleted);
+ * descendants only when they are listable units -- page images
+ * inside a chapter hold no state of their own, and capturing them
+ * would let hundreds of pages crowd out later chapters. */
+static inline bool picco_forget_capture_wanted(bool is_root, bool listable)
+{
+    return is_root || listable;
+}
+
+/* Append, merging a duplicate state hash (same state files: the
+ * tombstone flag ORs). False when full/invalid: caller logs it,
+ * the entries already captured still apply. */
+static inline bool picco_forget_list_add(picco_forget_entry_t *list,
+                                         size_t cap, size_t *n,
+                                         picco_forget_entry_t e)
+{
+    if (!list || !n || *n > cap) return false;
+    for (size_t i = 0; i < *n; i++) {
+        if (list[i].state_hash == e.state_hash) {
+            list[i].tombstone = list[i].tombstone || e.tombstone;
+            return true;
+        }
+    }
+    if (*n >= cap) return false;
+    list[(*n)++] = e;
+    return true;
+}
+
 /* Display offset for a saved place against the loaded window.
  * Fragmented PSRAM can halve the window below the saved offset of
  * a long novel: the old "past the end -> 0" then persisted 0 on

@@ -126,6 +126,40 @@ int main(void)
      * failed delete keeps the book and its reading state. */
     assert(!picco_reader_forget_after_delete(false));
     assert(picco_reader_forget_after_delete(true));
+    /* Delete-forget capture: the forget list is captured BEFORE
+     * removal (stat/opendir fail on the just-deleted path, so a
+     * post-delete walk wrote no journal tombstone and cleared no
+     * child chapter state). Root always captured; descendants only
+     * when listable units (page images hold no state of their own).
+     * State hash must stay the FNV-1a the .pos/.mread filenames use,
+     * or captured entries would clear the wrong files. */
+    assert(picco_forget_capture_wanted(true, false));
+    assert(picco_forget_capture_wanted(false, true));
+    assert(!picco_forget_capture_wanted(false, false));
+    assert(picco_reader_state_hash("") == 2166136261u);
+    assert(picco_reader_state_hash("a") ==
+           (2166136261u ^ (uint32_t)'a') * 16777619u);
+    assert(picco_reader_state_hash("/sdcard/books/x.epub") !=
+           picco_reader_state_hash("/sdcard/books/y.epub"));
+    {
+        picco_forget_entry_t list[3];
+        size_t n = 0;
+        picco_forget_entry_t a = {11, 101, false};
+        picco_forget_entry_t b = {22, 202, true};
+        picco_forget_entry_t a2 = {11, 101, true};  /* same state file */
+        picco_forget_entry_t c = {33, 303, true};
+        picco_forget_entry_t d = {44, 404, true};
+        assert(picco_forget_list_add(list, 3, &n, a) && n == 1);
+        assert(picco_forget_list_add(list, 3, &n, b) && n == 2);
+        /* Duplicate state hash merges (tombstone ORs), no new slot. */
+        assert(picco_forget_list_add(list, 3, &n, a2) && n == 2);
+        assert(list[0].tombstone);
+        assert(picco_forget_list_add(list, 3, &n, c) && n == 3);
+        /* Full: refused, list untouched, caller logs the overflow. */
+        assert(!picco_forget_list_add(list, 3, &n, d) && n == 3);
+        assert(!picco_forget_list_add(NULL, 3, &n, d));
+        assert(!picco_forget_list_add(list, 3, NULL, d));
+    }
 
     /* BMP fit: upscale small, downscale big, letterbox, degenerate. */
     int dw, dh, ox, oy;
