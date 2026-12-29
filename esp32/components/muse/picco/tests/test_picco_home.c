@@ -195,6 +195,7 @@ int main(void)
         assert(picco_recent_sanitize(2, 0, "AskDash") == PICCO_RECENT_DROP);
         assert(picco_recent_sanitize(2, 0, "words") == PICCO_RECENT_DROP);
         assert(picco_recent_sanitize(2, 0, "Toddler") == PICCO_RECENT_DROP);
+        assert(picco_recent_sanitize(2, 0, "pentomino") == PICCO_RECENT_DROP);
         assert(picco_recent_sanitize(2, 0, "cantonese") == PICCO_RECENT_KEEP);
         assert(picco_recent_sanitize(2, 0, "wordtiles") == PICCO_RECENT_KEEP);
         assert(picco_recent_sanitize(2, 0, "stocks") == PICCO_RECENT_TO_STOCKS);

@@ -2413,7 +2413,7 @@ class WeatherGraphTest(unittest.TestCase):
 class PlayGridTest(unittest.TestCase):
     def test_play_icon_grid_home_pin_light_settings(self):
         self.assertIn("#define PLAY_PER_PAGE 16", UI)
-        self.assertIn("#define PLAY_ROW_COUNT 47", UI)
+        self.assertIn("#define PLAY_ROW_COUNT 46", UI)
         self.assertIn('"pet", "Dash"', UI)
         self.assertIn('"stocks", "Stocks"', UI)
         self.assertIn("HI_PLAY", UI)
@@ -2619,6 +2619,22 @@ class ToddlerExcisionTest(unittest.TestCase):
         self.assertIn('{"pet", "Dash"', UI)
         self.assertIn('{"daily", "Daily"', UI)
         self.assertIn("draw_star(screen", UI)   # Cantonese stars
+
+    def test_pentomino_cut_casino_kept(self):
+        # Harry 2026-12-29 step 3b: CUT Pentomino, KEEP Casino.
+        for gone in ("HUB_PENT", "pent_", "picco_pent",
+                     "PICCO_ICON_G_PENTOMINO", '{"pentomino",'):
+            self.assertNotIn(gone, UI, gone)
+        icons = (ROOT / "components/muse/picco/picco_icons.h").read_text()
+        self.assertNotIn("PICCO_ICON_G_PENTOMINO", icons)
+        self.assertFalse((ROOT / "components/muse/picco/"
+                          "picco_pent.h").exists())
+        self.assertIn("HUB_RETIRED_81", UI)
+        self.assertIn("case HUB_RETIRED_81:", UI)
+        home = (ROOT / "components/muse/picco/picco_home.h").read_text()
+        self.assertIn('picco_recent_id_is(app_id, "pentomino")', home)
+        self.assertIn('{"casino", "Casino"', UI)
+        self.assertIn("HUB_CASINO", UI)
 
 
 class BasicsTrioWatchdogTest(unittest.TestCase):
@@ -3126,7 +3142,7 @@ class HomeAppsUiBundleTest(unittest.TestCase):
                   "casino", "hangman", "memory", "climb", "bubble",
                   "bomber", "big2", "mahjong", "estates", "reversi",
                   "match3", "piano", "corners", "tangram", "slide",
-                  "blockpuzzle", "pentomino", "headsup", "spire",
+                  "blockpuzzle", "headsup", "spire",
                   "pipe", "flow", "wordtiles", "brain", "hex",
                   "factory", "street", "court", "packs"]
 
