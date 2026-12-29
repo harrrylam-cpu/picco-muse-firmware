@@ -261,6 +261,16 @@ static inline bool picco_news_auto_fetch_blocked(int64_t now_us,
 {
     return now_us < blocked_until_us;
 }
+/* Automatic prepend gate: due AND outside the zero-added
+ * backoff. Every automatic re-prompt path (awake tick, Dash News
+ * open, quiet sleep preload) must go through this or the
+ * blocked check; manual taps never consult it. */
+static inline bool picco_news_auto_prepend_allowed(
+    int64_t now_us, int64_t blocked_until_us, bool due)
+{
+    return due && !picco_news_auto_fetch_blocked(now_us,
+                                                 blocked_until_us);
+}
 
 static inline bool picco_news_stale(int64_t now, int64_t epoch,
                                     int64_t max_age_s)

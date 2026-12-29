@@ -131,6 +131,12 @@ int main(void)
     assert(picco_news_auto_fetch_blocked(1000000LL, 2000000LL));
     assert(!picco_news_auto_fetch_blocked(2000000LL, 2000000LL));
     assert(!picco_news_auto_fetch_blocked(2000000LL, 0));
+    /* Automatic prepend gate: due + backoff both required;
+     * manual taps never consult it. */
+    assert(picco_news_auto_prepend_allowed(2000000LL, 0, true));
+    assert(!picco_news_auto_prepend_allowed(1000000LL, 2000000LL, true));
+    assert(picco_news_auto_prepend_allowed(2000000LL, 2000000LL, true));
+    assert(!picco_news_auto_prepend_allowed(2000000LL, 0, false));
     assert(picco_news_stale(1800000000LL, 0, 3600));
     assert(!picco_news_stale(0, 1800000000LL, 3600));
     assert(!picco_news_stale(1800000000LL, 1800000000LL - 1800, 3600));

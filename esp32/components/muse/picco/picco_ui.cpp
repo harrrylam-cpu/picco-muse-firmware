@@ -23805,6 +23805,14 @@ static void open_dash_news(bool force)
          * refresh are both network-only; say so instead of
          * queueing a turn that cannot land. */
         toast("Offline - no cached news yet");
+    } else if (!st.busy && !have_batch &&
+               picco_news_auto_fetch_blocked(
+                   esp_timer_get_time(),
+                   s_news_prepend_blocked_until_us)) {
+        /* Empty archive but a dup-only batch just landed zero:
+         * automatic open must not re-prompt inside the backoff.
+         * Manual New/Refresh (force, above) still fetches. */
+        toast("No new articles yet - tap New to retry");
     } else if (!st.busy && !have_batch) {
         /* Sync pauses / cards finish first: the turn queues inside
          * picco_muse_text instead of silently showing cache. */
@@ -42183,7 +42191,13 @@ static bool quiet_news_start(bool plugged)
                                    pw.battery_mv))
         return false;
     if (!wifi_online(nullptr, 0) || heavy_busy_what()) return false;
-    if (!news_preload_due()) return false;
+    /* Zero-added backoff applies to the quiet path too: a
+     * dup-only batch must not re-prompt up to 20x in one plugged
+     * wake. Returning false falls through to OTA/sleep. */
+    if (!picco_news_auto_prepend_allowed(
+            esp_timer_get_time(), s_news_prepend_blocked_until_us,
+            news_preload_due()))
+        return false;
     if (!news_start_prepend(true)) return false;
     ESP_LOGI("picco.hub", "quiet wake: preloading Dash News (%d ready)",
              news_archive_count());
