@@ -52,7 +52,7 @@ typedef struct {
  * (1 pre-charge, 2 fast, 3 done). No PG = no input, whatever CHRG says. */
 static inline picco_charger_status_t picco_charger_decode(uint8_t reg08)
 {
-    picco_charger_status_t s = {0};
+    picco_charger_status_t s = {false, false, false};
     s.usb = (reg08 & (1u << 1)) != 0;
     uint8_t chg = (uint8_t)((reg08 >> 3) & 0x03);
     s.charging = s.usb && (chg == 1 || chg == 2);
@@ -87,7 +87,7 @@ static inline picco_charger_status_t picco_charger_status_fallback(
     bool have_last, uint8_t last_reg08, int64_t last_good_us,
     int64_t now_us)
 {
-    picco_charger_status_t s = {0};
+    picco_charger_status_t s = {false, false, false};
     if (picco_charger_status_reusable(have_last, last_good_us, now_us))
         s = picco_charger_decode(last_reg08);
     return s;
@@ -193,4 +193,22 @@ picco_boot_swallow_step(picco_boot_swallow_t *s, bool raw_down,
         return PICCO_BOOT_HANDOVER;
     }
     return PICCO_BOOT_SWALLOW;
+}
+
+/* Frontlight level safe mode must temp-apply at hub start, or 0
+ * to leave the board-applied level alone. Board init applies 0
+ * on a timer wake (quiet wakes stay dark) but the saved level
+ * otherwise; safe mode always starts interactively, so a timer
+ * wake into safe mode (a Timer/Focus expiry armed in safe mode,
+ * or a crash-quarantined hourly wake) must re-light at Harry's
+ * saved level. Checking only "saved too dim" left the escape
+ * page dark whenever saved was >= 30, and the slide-switch tick
+ * never re-applies (debounce primed at boot). A too-dim saved
+ * level still gets the readable 50 floor on any start. */
+static inline int picco_safe_frontlight_level(int saved_bri,
+                                              bool timer_wake)
+{
+    if (saved_bri < 30) return 50;
+    if (!timer_wake) return 0;
+    return saved_bri > 100 ? 100 : saved_bri;
 }

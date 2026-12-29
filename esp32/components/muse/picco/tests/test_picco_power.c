@@ -153,6 +153,19 @@ int main(void)
                == PICCO_BOOT_PASS);
     }
 
+    /* Safe-mode frontlight: board init applies 0 on a timer wake
+     * (quiet wakes stay dark), but safe mode starts interactively,
+     * so the escape page must re-light at Harry's saved level --
+     * checking only "saved too dim" left it dark whenever saved
+     * was >= 30. 0 = leave the board-applied level alone. */
+    assert(picco_safe_frontlight_level(80, true) == 80);
+    assert(picco_safe_frontlight_level(30, true) == 30);
+    assert(picco_safe_frontlight_level(100, true) == 100);
+    assert(picco_safe_frontlight_level(80, false) == 0);
+    assert(picco_safe_frontlight_level(29, true) == 50);
+    assert(picco_safe_frontlight_level(0, false) == 50);
+    assert(picco_safe_frontlight_level(255, true) == 100);
+
     puts("power ok");
     return 0;
 }

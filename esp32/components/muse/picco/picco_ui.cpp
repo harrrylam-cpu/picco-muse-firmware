@@ -107,6 +107,7 @@ extern "C" {
 #include "picco_update.h"
 #include "picco_update_parse.h"
 #include "picco_sleep_policy.h"
+#include "picco_power.h"
 #include "picco_power_long.h"
 #include "picco_clock.h"
 #include "picco_store.h"
@@ -54149,8 +54150,15 @@ void picco_hub_setup(App &app)
         uint8_t bri = 0, warm = 50;
         picco_frontlight_get(&bri, &warm);
         /* Readable in safe mode WITHOUT overwriting Harry's saved
-         * level: temp-apply only, and only if saved is too dim. */
-        if (bri < 30) picco_frontlight_apply_temp(50, warm);
+         * level: temp-apply only. Board init applied 0 if this
+         * was a timer wake (quiet wakes stay dark), but safe mode
+         * starts interactively, so re-light at the saved level
+         * (picco_power.h) instead of leaving the escape page dark
+         * whenever saved was >= 30. */
+        int safe_bri = picco_safe_frontlight_level(
+            bri, (esp_sleep_get_wakeup_causes() &
+                  (1u << ESP_SLEEP_WAKEUP_TIMER)) != 0);
+        if (safe_bri) picco_frontlight_apply_temp((uint8_t)safe_bri, warm);
     } else {
         load_ui_state();
         /* Quiet timer wakes stay dark (board init already applied 0);
