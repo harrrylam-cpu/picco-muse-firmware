@@ -124,7 +124,6 @@ extern "C" {
 #include "picco_quarantine.h"
 #include "picco_task.h"
 #include "picco_qol.h"
-#include "picco_anim.h"
 #include "picco_heavy.h"
 extern "C" {
 #include "muse_wifi.h"
@@ -3190,7 +3189,7 @@ struct PiccoCfg {
     uint8_t dark;      /* reader in white on black */
 };
 static PiccoCfg s_cfg = {0, 3, 0, 2, 0, 0, 0, 0};   /* Harry: Extra large, tight, narrow (locked default) */
-enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_ANIM, SET_DIAG, SET_DEVICE, SET_STATS, SET_SYNC_PAGE, SET_UPDATES, SET_LIGHT, SET_ROWS };
+enum { SET_FONT, SET_SIZE, SET_SPACING, SET_MARGINS, SET_DARK, SET_LANDSCAPE, SET_ZONES, SET_REFRESH, SET_SLEEP, SET_ORDER, SET_NIGHT, SET_NIGHT_START, SET_NIGHT_END, SET_DIAG, SET_DEVICE, SET_STATS, SET_SYNC_PAGE, SET_UPDATES, SET_LIGHT, SET_ROWS };
 static uint8_t s_sort = PICCO_SORT_NEWEST;   /* library order; its own NVS key so old settings survive */
 static bool s_landscape_read = false;   /* horizontal reading; own NVS key, blob size unchanged */
 /* Night schedule (own NVS keys): quiet hours dim the light and skip
@@ -3479,31 +3478,13 @@ static int s_pet_frame = 0;
  * pose/sparkle 8) so fr*22-style scene math can never overflow. */
 static void pet_frame_advance(void)
 {
-    /* Harry 2026-12-21: stop dash animations (character/packs/icons)
+    /* Harry 2026-12-21: stop dash animations (character/icons)
      * to save RAM/DMA; games keep their motion. Exception
      * 2026-12-22: dash animated only while loading -- that path is
      * loading_anim_step() in the hub tick, never this function, so
      * taps/games/lock/icons stay static. */
 }
 
-/* SD animation pack (/sdcard/dash-anim/<pack>/NNN.png), streamed one
- * frame at a time; empty name = vector dash. Own NVS key. */
-static char s_anim_pack[PICCO_ANIM_NAME_MAX];
-static char s_anim_packs[PICCO_ANIM_MAX_PACKS][PICCO_ANIM_NAME_MAX];
-static int s_anim_pack_count = -1;          /* -1 = not scanned yet */
-enum { ANIM_FRAME_NAME_MAX = 24 };
-struct AnimFrame { int no; char name[ANIM_FRAME_NAME_MAX]; };
-static AnimFrame *s_anim_frames;            /* PSRAM, sorted, real filenames kept:
-                                               any zero-padding (0001.png) works */
-static int s_anim_frame_count = 0;
-static picco_anim_cfg_t s_anim_cfg = {2, PICCO_ANIM_LOOP};
-static char s_anim_loaded[PICCO_ANIM_NAME_MAX];
-static int64_t s_anim_retry_us = 0;   /* failed pack load: retry, throttled */
-static int64_t s_anim_start_us = 0;
-static uint8_t *s_anim_bw1;                 /* PSRAM cached frame bitmap */
-static int s_anim_bw1_frame = -1, s_anim_bw1_w = 0, s_anim_bw1_h = 0;
-static int s_anim_failed_frame = -1;        /* don't re-decode a bad frame every tick */
-static char s_anim_bw1_pack[PICCO_ANIM_NAME_MAX];
 static int s_streak = 0;        /* days in a row with reading */
 static int effective_streak(void);  /* 0 once a day has been missed */
 static void dash_award_read_day(void);  /* Dash World XP for a reading day */
@@ -9289,7 +9270,17 @@ static int draw_clock_chip(Screen &screen, int right, int y)
 static void draw_tile3d(Screen &screen, Rect r, bool pressed, int seed)
 {
     auto &t = screen.frame().target();
-    picco_tile3d_t plan = picco_tile3d_plan(r.width, r.height, pressed);
+    /* Tile shading plan (shadow/bevel/inset), inlined when the
+     * SD animation-pack module was excised; math unchanged. */
+    struct { int shadow_dx, shadow_dy, bevel, inner_inset; } plan = {0, 0, 0, 0};
+    if (r.width > 0 && r.height > 0) {
+        int m = r.width < r.height ? r.width : r.height;
+        plan.shadow_dx = pressed ? 1 : (m >= 90 ? 5 : 3);
+        plan.shadow_dy = pressed ? 1 : (m >= 90 ? 6 : 4);
+        plan.bevel = m >= 90 ? 3 : 2;
+        plan.inner_inset = m >= 90 ? 6 : 4;
+        if (plan.inner_inset * 2 >= m) plan.inner_inset = m > 2 ? m / 4 : 0;
+    }
     Rect shadow{(int16_t)(r.x + plan.shadow_dx), (int16_t)(r.y + plan.shadow_dy),
                 r.width, r.height};
     t.fill(shadow, Paint::solid(pressed ? Color::DarkGray : Color::LightGray), 18);
@@ -10975,212 +10966,10 @@ static void draw_pet(Screen &screen, int x, int y, int u, PetMood m)
 }
 
 
-/* ─── Dash animation packs + anime hero ─────────────────────────────
- * Harry: anime-style UI, dash as hero, longer animations stored on
- * the SD card so they don't kill memory. A pack is
- * /sdcard/dash-anim/<pack>/NNN.png (+ optional pack.txt fps=/loop=);
- * frames stream one at a time into a single PSRAM bitmap. No pack
- * (or a bad frame) falls back to the vector anime dash below, which
- * keeps the original cute ink-drop identity: same drop, same face,
- * plus headband, scarf, cape, speed lines and sparkles. */
-
-static void anim_scan_packs(void)
-{
-    /* SD out (USB drive mode) is "unknown", not "no packs": leave the
-     * count at -1 so Settings rescans once the card is back instead
-     * of claiming no packs until reboot. */
-    if (!picco_sd_mounted()) { s_anim_pack_count = -1; return; }
-    s_anim_pack_count = 0;
-    DIR *d = opendir(PICCO_ANIM_DIR);
-    if (!d) return;
-    struct dirent *e;
-    int scanned = 0;
-    while ((e = readdir(d)) != NULL && scanned < 512 &&
-           s_anim_pack_count < PICCO_ANIM_MAX_PACKS) {
-        scanned++;
-        if (!picco_anim_pack_name_ok(e->d_name)) continue;
-        char path[96];
-        snprintf(path, sizeof(path), PICCO_ANIM_DIR "/%.31s", e->d_name);
-        struct stat st;
-        if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-        /* only offer packs that actually hold a frame */
-        DIR *pd = opendir(path);
-        if (!pd) continue;
-        bool has = false;
-        struct dirent *pe;
-        int pscan = 0;
-        while ((pe = readdir(pd)) != NULL && pscan < 2048) {
-            pscan++;
-            /* Same name bound the loader enforces: a pack of only
-             * over-long frame names was offered, then loaded zero
-             * frames and silently stayed vector. */
-            if (picco_anim_frame_number(pe->d_name) >= 0 &&
-                strlen(pe->d_name) < ANIM_FRAME_NAME_MAX) { has = true; break; }
-        }
-        closedir(pd);
-        if (has) strlcpy(s_anim_packs[s_anim_pack_count++], e->d_name,
-                         PICCO_ANIM_NAME_MAX);
-    }
-    closedir(d);
-    /* alphabetical, so the picker order is stable */
-    for (int i = 1; i < s_anim_pack_count; i++) {
-        char tmp[PICCO_ANIM_NAME_MAX];
-        strlcpy(tmp, s_anim_packs[i], sizeof(tmp));
-        int j = i - 1;
-        while (j >= 0 && strcmp(s_anim_packs[j], tmp) > 0) {
-            strlcpy(s_anim_packs[j + 1], s_anim_packs[j], PICCO_ANIM_NAME_MAX);
-            j--;
-        }
-        strlcpy(s_anim_packs[j + 1], tmp, PICCO_ANIM_NAME_MAX);
-    }
-}
-
-static bool __attribute__((unused)) anim_load_pack(void)
-{
-    if (!s_anim_pack[0]) { s_anim_frame_count = 0; s_anim_loaded[0] = '\0'; return false; }
-    /* Card out (USB drive mode / pulled): vector dash for now, and
-     * drop the loaded-pack cache so remount reloads it — keeping
-     * it meant frames added/replaced on the computer (or a whole
-     * swapped card) never showed until reselection/reboot. The
-     * selected pack name itself is kept, so hero dash resumes. */
-    if (!picco_sd_mounted()) {
-        s_anim_loaded[0] = '\0';
-        s_anim_pack_count = -1;   /* Settings rescans on remount */
-        return false;
-    }
-    if (strcmp(s_anim_loaded, s_anim_pack) == 0) return s_anim_frame_count > 0;
-    /* A failed load (OOM, SD hiccup) used to latch s_anim_loaded
-     * before trying, so the pack stayed vector until reselection
-     * or reboot. Failures now clear the latch and retry at most
-     * every 30 s (draw ticks must not hammer opendir). */
-    if (esp_timer_get_time() < s_anim_retry_us) return false;
-    strlcpy(s_anim_loaded, s_anim_pack, sizeof(s_anim_loaded));
-    s_anim_frame_count = 0;
-    s_anim_cfg = picco_anim_parse_cfg(nullptr);
-    s_anim_start_us = esp_timer_get_time();
-    s_anim_bw1_frame = -1;
-    s_anim_failed_frame = -1;   /* retry frames when pack (re)loads */
-    if (!s_anim_frames)
-        s_anim_frames = (AnimFrame *)heap_caps_malloc(
-            sizeof(AnimFrame) * PICCO_ANIM_MAX_FRAMES, MALLOC_CAP_SPIRAM);
-    if (!s_anim_frames) {
-        s_anim_loaded[0] = '\0';
-        s_anim_retry_us = esp_timer_get_time() + 30000000LL;
-        return false;
-    }
-    char dir[96];
-    snprintf(dir, sizeof(dir), PICCO_ANIM_DIR "/%.31s", s_anim_pack);
-    DIR *d = opendir(dir);
-    if (!d) {
-        s_anim_loaded[0] = '\0';
-        s_anim_retry_us = esp_timer_get_time() + 30000000LL;
-        return false;
-    }
-    struct dirent *e;
-    int scanned = 0;
-    while ((e = readdir(d)) != NULL && scanned < 4096) {
-        scanned++;
-        int n = picco_anim_frame_number(e->d_name);
-        if (n < 0 || strlen(e->d_name) >= sizeof(s_anim_frames[0].name)) continue;
-        /* sorted insert by number, keeping the actual filename;
-         * earliest PICCO_ANIM_MAX_FRAMES win regardless of readdir order */
-        int i = 0;
-        while (i < s_anim_frame_count && s_anim_frames[i].no < n) i++;
-        if (i < s_anim_frame_count && s_anim_frames[i].no == n) continue;
-        if (s_anim_frame_count >= PICCO_ANIM_MAX_FRAMES) {
-            if (n >= s_anim_frames[PICCO_ANIM_MAX_FRAMES - 1].no) continue;
-            s_anim_frame_count--;
-        }
-        for (int j = s_anim_frame_count; j > i; j--) s_anim_frames[j] = s_anim_frames[j - 1];
-        s_anim_frames[i].no = n;
-        strlcpy(s_anim_frames[i].name, e->d_name, sizeof(s_anim_frames[i].name));
-        s_anim_frame_count++;
-    }
-    closedir(d);
-    char cfgpath[112];
-    snprintf(cfgpath, sizeof(cfgpath), "%.80s/pack.txt", dir);
-    FILE *f = fopen(cfgpath, "rb");
-    if (f) {
-        char text[256];
-        size_t got = fread(text, 1, sizeof(text) - 1, f);
-        fclose(f);
-        text[got] = '\0';
-        s_anim_cfg = picco_anim_parse_cfg(text);
-    }
-    ESP_LOGI("picco.anim", "pack %s: %d frames, %d fps", s_anim_pack,
-             s_anim_frame_count, s_anim_cfg.fps);
-    return s_anim_frame_count > 0;
-}
-
-/* Current pack frame as a BW1 bitmap, or nullptr to fall back.
- * Decoded once at a canonical size and stretched to whatever rect
- * asks: Home draws the hero at 48px (header) and 60px (tiles) in
- * the same render, and a per-size cache re-decoded the PNG on
- * every size switch, three times a redraw. */
-#define ANIM_CANON_PX 144
-static const uint8_t *__attribute__((unused)) anim_frame_bw1(void)
-{
-    const int w = ANIM_CANON_PX, h = ANIM_CANON_PX;
-    if (!anim_load_pack()) return nullptr;
-    uint32_t elapsed = (uint32_t)((esp_timer_get_time() - s_anim_start_us) / 1000);
-    int idx = picco_anim_frame_at(s_anim_frame_count, &s_anim_cfg, elapsed);
-    if (idx < 0) return nullptr;
-    int frame_no = s_anim_frames[idx].no;
-    if (frame_no == s_anim_failed_frame &&
-        strcmp(s_anim_bw1_pack, s_anim_pack) == 0) return nullptr;
-    if (s_anim_bw1 && s_anim_bw1_frame == frame_no && s_anim_bw1_w == w &&
-        s_anim_bw1_h == h && strcmp(s_anim_bw1_pack, s_anim_pack) == 0)
-        return s_anim_bw1;
-    char path[128];
-    snprintf(path, sizeof(path), PICCO_ANIM_DIR "/%.31s/%.23s",
-             s_anim_pack, s_anim_frames[idx].name);
-    struct stat st;
-    if (stat(path, &st) != 0 || st.st_size <= 0 || st.st_size > 1024 * 1024) {
-        s_anim_failed_frame = frame_no;
-        strlcpy(s_anim_bw1_pack, s_anim_pack, sizeof(s_anim_bw1_pack));
-        return nullptr;
-    }
-    FILE *f = fopen(path, "rb");
-    if (!f) {   /* mark it like a bad frame: no fopen retry every tick */
-        s_anim_failed_frame = frame_no;
-        strlcpy(s_anim_bw1_pack, s_anim_pack, sizeof(s_anim_bw1_pack));
-        return nullptr;
-    }
-    uint8_t *img = (uint8_t *)heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM);
-    uint8_t *gray = (uint8_t *)heap_caps_malloc((size_t)w * h, MALLOC_CAP_SPIRAM);
-    size_t got = img ? fread(img, 1, (size_t)st.st_size, f) : 0;
-    fclose(f);
-    bool ok = img && gray && got == (size_t)st.st_size &&
-              picco_fmt_image_sized(img, got, gray, w, h) == ESP_OK;
-    free(img);
-    if (!ok) {
-        free(gray);
-        s_anim_failed_frame = frame_no;   /* vector fallback, no retry storm */
-        strlcpy(s_anim_bw1_pack, s_anim_pack, sizeof(s_anim_bw1_pack));
-        return nullptr;
-    }
-    size_t bytes = (size_t)((w + 7) / 8) * h;
-    uint8_t *bw1 = (uint8_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
-    if (!bw1) {   /* don't re-decode the frame every tick under OOM */
-        free(gray);
-        s_anim_failed_frame = frame_no;
-        strlcpy(s_anim_bw1_pack, s_anim_pack, sizeof(s_anim_bw1_pack));
-        return nullptr;
-    }
-    memset(bw1, 0, bytes);
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++)
-            if (gray[y * w + x] < 160)
-                bw1[y * ((w + 7) / 8) + x / 8] |= (uint8_t)(0x80 >> (x & 7));
-    free(gray);
-    free(s_anim_bw1);
-    s_anim_bw1 = bw1;
-    s_anim_bw1_frame = frame_no;
-    s_anim_bw1_w = w;
-    s_anim_bw1_h = h;
-    strlcpy(s_anim_bw1_pack, s_anim_pack, sizeof(s_anim_bw1_pack));
-    return s_anim_bw1;
-}
+/* ─── Anime hero dash ───────────────────────────────────────────────
+ * Vector only: SD animation packs were excised 2026-12-29 (picker
+ * unreachable since Harry stopped dash animation 2026-12-21; the
+ * loading-only vector animation he chose 2026-12-22 stays). */
 
 /* Vector anime dash: the cute drop with headband + fluttering tails,
  * scarf, cape, speed lines, sparkles and an 8-beat idle pose cycle
@@ -11192,7 +10981,10 @@ static void draw_dash_anime(Screen &screen, int x, int y, int u, PetMood m)
     const Paint ink = Paint::solid(Color::Black);
     const Paint gray = Paint::solid(Color::DarkGray);
     const Paint lgray = Paint::solid(Color::LightGray);
-    int pose = picco_anim_idle_pose((uint32_t)s_pet_frame);
+    /* 8-beat pose cycle; blink on beats 1 and 7. s_pet_frame is
+     * only advanced by loading_anim_step (2 fps, resets to 0). */
+    static const uint8_t POSES[8] = {0, 1, 2, 3, 4, 5, 6, 1};
+    int pose = POSES[(uint32_t)s_pet_frame % 8];
     int hop = (pose == 3) ? -u : 0;
     int lean = (pose == 4) ? u / 2 : 0;
     /* speed lines behind, lengths cycle with the pose */
@@ -11248,9 +11040,7 @@ static void draw_dash_anime(Screen &screen, int x, int y, int u, PetMood m)
                 (int16_t)(u / 2 > 0 ? u / 2 : 1)}, lgray);
 }
 
-/* Hero dash: static vector dash only (Harry 2026-12-21 stopped SD
- * animation packs - their PNG decode loop starved DMA). Footprint
- * 12u square. */
+/* Hero dash: vector dash only. Footprint 12u square. */
 static void draw_dash_hero(Screen &screen, int x, int y, int u, PetMood m)
 {
     if (u < 1) return;
@@ -14883,7 +14673,6 @@ struct CfgSet {
     uint8_t autosync, sort;
     bool landscape, night_on, diag_on;
     int night_start, night_end;
-    char anim[PICCO_ANIM_NAME_MAX];
 };
 static bool s_cfg_no_save = false;
 static CfgSet s_cfg_snap;
@@ -14896,7 +14685,7 @@ static void night_apply(void);
 static bool cfg_read(CfgSet &o, bool &transient)
 {
     o = {{0, 3, 0, 2, 0, 0, 0, 0}, 1, PICCO_SORT_NEWEST,
-         false, false, true, 22 * 60, 7 * 60, ""};
+         false, false, true, 22 * 60, 7 * 60};
     transient = false;
     nvs_handle_t h;
     esp_err_t err = nvs_open("picco_cfg", NVS_READONLY, &h);
@@ -14930,12 +14719,6 @@ static bool cfg_read(CfgSet &o, bool &transient)
     if (err == ESP_OK && nm >= 0 && nm < 1440) o.night_start = nm; else note(err);
     err = nvs_get_i16(h, "night_end", &nm);
     if (err == ESP_OK && nm >= 0 && nm < 1440) o.night_end = nm; else note(err);
-    size_t plen = sizeof(o.anim);
-    err = nvs_get_str(h, "anim_pack", o.anim, &plen);
-    if (err != ESP_OK || !picco_anim_pack_name_ok(o.anim)) {
-        o.anim[0] = '\0';
-        note(err);
-    }
     nvs_close(h);
     return !transient;
 }
@@ -14950,7 +14733,6 @@ static void cfg_apply(const CfgSet &o)
     s_diag_on = o.diag_on;
     s_night_start = o.night_start;
     s_night_end = o.night_end;
-    strlcpy(s_anim_pack, o.anim, sizeof(s_anim_pack));
 }
 
 static CfgSet cfg_current(void)
@@ -14964,7 +14746,6 @@ static CfgSet cfg_current(void)
     o.diag_on = s_diag_on;
     o.night_start = s_night_start;
     o.night_end = s_night_end;
-    strlcpy(o.anim, s_anim_pack, sizeof(o.anim));
     return o;
 }
 
@@ -15026,8 +14807,6 @@ static bool save_cfg(void)
         if (ram.diag_on == s_cfg_snap.diag_on) ram.diag_on = stored.diag_on;
         if (ram.night_start == s_cfg_snap.night_start) ram.night_start = stored.night_start;
         if (ram.night_end == s_cfg_snap.night_end) ram.night_end = stored.night_end;
-        if (strcmp(ram.anim, s_cfg_snap.anim) == 0)
-            strlcpy(ram.anim, stored.anim, sizeof(ram.anim));
         cfg_apply(ram);
         sanitize_cfg();
         s_cfg_no_save = false;
@@ -15051,7 +14830,6 @@ static bool save_cfg(void)
     ok = (nvs_set_u8(h, "diag_on", s_diag_on ? 1 : 0) == ESP_OK) && ok;
     ok = (nvs_set_i16(h, "night_start", (int16_t)s_night_start) == ESP_OK) && ok;
     ok = (nvs_set_i16(h, "night_end", (int16_t)s_night_end) == ESP_OK) && ok;
-    ok = (nvs_set_str(h, "anim_pack", s_anim_pack) == ESP_OK) && ok;
     ok = (nvs_commit(h) == ESP_OK) && ok;
     nvs_close(h);
     if (!ok) ESP_LOGW("picco.cfg", "settings save failed");
@@ -15789,7 +15567,7 @@ static void render_grid(Screen &screen, const char *title)
 static const char *const SET_LABELS[SET_ROWS] = {"Font", "Text size", "Line spacing", "Margins", "Dark reading",
                                                  "Horizontal reading", "Touch zones", "Full refresh", "Sleep screen",
                                                  "Library order", "Night schedule", "Night starts", "Night ends",
-                                                 "Dash animation", "Diagnostics to dash", "Device settings", "Stats",
+                                                 "Diagnostics to dash", "Device settings", "Stats",
                                                  "Sync", "Updates", "Light"};
 
 static const char *setting_value(int row)
@@ -15844,24 +15622,6 @@ static const char *setting_value(int row)
     case SET_DIAG:
         return s_diag_on ? "On: crash log auto-sent to dash"
                          : "Off";
-    case SET_ANIM: {
-        static char buf[72];
-        if (s_anim_pack[0] && s_anim_pack_count < 0)
-            snprintf(buf, sizeof(buf), "SD pack: %.31s (card out)", s_anim_pack);
-        else if (s_anim_pack[0]) {
-            bool found = false;
-            for (int i = 0; i < s_anim_pack_count; i++)
-                if (strcmp(s_anim_packs[i], s_anim_pack) == 0) found = true;
-            snprintf(buf, sizeof(buf), found ? "SD pack: %.31s"
-                                             : "Pack missing: %.31s - tap",
-                     s_anim_pack);
-        }
-        else if (s_anim_pack_count > 0)
-            snprintf(buf, sizeof(buf), "Vector dash - %d pack(s) on card", s_anim_pack_count);
-        else
-            strlcpy(buf, "Vector dash - add /dash-anim/<pack>/NNN.png", sizeof(buf));
-        return buf;
-    }
     default: {
         static char buf[72];
         char ver[48];
@@ -15897,8 +15657,7 @@ static void render_settings(Screen &screen)
 {
     draw_header(screen, "Settings", true);
     auto &t = screen.frame().target();
-    /* No anim-pack scan: dash is static (Harry 2026-12-21),
-     * SET_ANIM is unreachable, scanning SD here only stalled. */
+    /* Dash is static outside loading (Harry 2026-12-21/22). */
     if (s_set_group < 0 || s_set_group > 3) s_set_group = 0;
     static const char *const GROUPS[4] = {"Display", "Reading", "Sync", "About"};
     const int gap = 6, cw = (g_w - 28 - 3 * gap) / 4;
@@ -15970,44 +15729,6 @@ static void activate_setting(int row, bool reverse)
     case SET_DIAG: s_diag_on = !s_diag_on; break;
     case SET_NIGHT_START: s_night_start = (s_night_start + (reverse ? 1380 : 60)) % 1440; break;
     case SET_NIGHT_END: s_night_end = (s_night_end + (reverse ? 1380 : 60)) % 1440; break;
-    case SET_ANIM: {
-        if (!picco_sd_mounted()) {
-            /* Card out is unknown, not "no packs": the old cycle
-             * cleared the selected pack and saved the clearing. */
-            toast("SD card is out - pack kept");
-            return;
-        }
-        anim_scan_packs();
-        int cur = -1;   /* -1 = vector dash */
-        for (int i = 0; i < s_anim_pack_count; i++)
-            if (strcmp(s_anim_packs[i], s_anim_pack) == 0) cur = i;
-        if (s_anim_pack[0] && cur < 0) {
-            s_anim_pack[0] = '\0';
-            toast("That pack is gone - vector dash");
-            own_toast = true;
-            s_anim_loaded[0] = '\0';
-            s_anim_bw1_frame = -1;
-            s_anim_failed_frame = -1;
-            break;
-        }
-        int next = reverse ? cur - 1 : cur + 1;
-        if (next < -1) next = s_anim_pack_count - 1;
-        if (next >= s_anim_pack_count || next < 0) {
-            s_anim_pack[0] = '\0';
-            toast(s_anim_pack_count ? "Vector dash" : "No packs: /dash-anim/<pack>/NNN.png");
-        } else {
-            strlcpy(s_anim_pack, s_anim_packs[next], sizeof(s_anim_pack));
-            char msg[64];
-            snprintf(msg, sizeof(msg), "Dash pack: %.31s", s_anim_pack);
-            toast(msg);
-        }
-        own_toast = true;
-        s_anim_loaded[0] = '\0';   /* force reload */
-        s_anim_retry_us = 0;        /* a new pick retries at once */
-        s_anim_bw1_frame = -1;
-        s_anim_failed_frame = -1;
-        break;
-    }
     case SET_LIGHT: enter_page(HUB_FRONTLIGHT); return;
     case SET_STATS: s_stats_return = HUB_SETTINGS; open_stats(); return;
     case SET_SYNC_PAGE: open_sync_page(); return;
@@ -53150,7 +52871,7 @@ static void activate_tile(int idx)
         if (s_settings_return == HUB_SETTINGS)
             s_settings_return = HUB_HOME;
         s_set_group = 0; s_set_focus = SET_SIZE;
-        s_anim_pack_count = -1; enter_page(HUB_SETTINGS); break;
+        enter_page(HUB_SETTINGS); break;
     case HI_SLEEP: begin_sleep(); break;
     default: break;
     }
@@ -56366,8 +56087,8 @@ void picco_ui_heartbeat(void)
 }
 void picco_ui_wdt_exempt(bool exempt) { s_ui_wdt_exempt = exempt; }
 /* Dash animated only while loading (Harry 2026-12-22): vector
- * pose frame at 2 fps, zero allocation, no PNG packs (the
- * 2026-12-21 DMA lesson). Frame resets to 0 the moment loading
+ * pose frame at 2 fps, zero allocation (the 2026-12-21 DMA
+ * lesson). Frame resets to 0 the moment loading
  * ends, so every other dash render is static again. Runs in the
  * hub tick and never blocks the worker being waited on: it only
  * requests a redraw, then the tick continues landing results. */

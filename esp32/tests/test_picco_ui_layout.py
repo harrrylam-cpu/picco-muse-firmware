@@ -1728,20 +1728,26 @@ class AnimeTilesAnimPackTest(unittest.TestCase):
         ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
         self.assertIn("draw_tile3d(screen, r, f, k)", ui)      # Home grid
         self.assertGreaterEqual(ui.count("draw_tile3d(screen, r, f, k)"), 2)  # Home+Apps
-        self.assertIn("picco_tile3d_plan", ui)
+        self.assertIn("plan.shadow_dx", ui)  # tile plan inlined 2026-12-29
         self.assertIn("draw_dash_hero(screen, 8, 5, 4", ui)    # Home header
         self.assertIn("draw_dash_hero(screen, (g_w - 156) / 2, 96, 10,", ui)  # lock
 
-    def test_sd_anim_pack_streaming_and_picker(self):
+    def test_sd_anim_pack_excised_loading_dash_kept(self):
+        # Reduction step 1 (Harry via Boss 2026-12-29): SD anim packs
+        # gone; loading-only vector dash (his 2026-12-22 choice) stays.
         ui = (ROOT / "components/muse/picco/picco_ui.cpp").read_text()
-        for needle in ("PICCO_ANIM_DIR", "anim_frame_bw1", "anim_scan_packs",
-                       '"Dash animation"', '"anim_pack"', "picco_anim_frame_at",
-                       "draw_dash_anime", "picco_anim_idle_pose"):
+        for needle in ("PICCO_ANIM", "picco_anim", "anim_frame_bw1",
+                       "anim_scan_packs", "anim_load_pack", "s_anim_pack",
+                       '"Dash animation"', '"anim_pack"', "SET_ANIM",
+                       "dash-anim"):
+            self.assertNotIn(needle, ui)
+        for needle in ("draw_dash_anime", "loading_anim_step",
+                       "loading_anim_active"):
             self.assertIn(needle, ui)
-        anim_h = (ROOT / "components/muse/picco/picco_anim.h").read_text()
-        self.assertIn('#define PICCO_ANIM_DIR "/sdcard/dash-anim"', anim_h)
+        self.assertFalse((ROOT / "components/muse/picco/picco_anim.c").exists())
+        self.assertFalse((ROOT / "components/muse/picco/picco_anim.h").exists())
         cmake = (ROOT / "components/muse/CMakeLists.txt").read_text()
-        self.assertIn('"picco/picco_anim.c"', cmake)
+        self.assertNotIn('"picco/picco_anim.c"', cmake)
 
 
 class JournalIndexUsbMangaDexTest(unittest.TestCase):
