@@ -16670,11 +16670,17 @@ static void lock_open_panel(int panel)
 {
     /* Actually cancel it: a queued sleep request / quiet wake
      * left latched re-slept the device right after the tap. */
+    bool from_sleep = s_page == HUB_SLEEP;
     s_sleep_req = false;
     s_sleeping = false;
     s_living_wake = false;
     s_lock_edit = false;
     muse_state_set_asleep(false);
+    /* Quiet timer wakes stay dark (board applied 0): tapping a
+     * panel on the awake sleep screen wakes into that app, so
+     * re-light like wake_from_sleep_screen -- the primed slide
+     * debounce never re-applies on its own. */
+    if (from_sleep) apply_light_switch(s_last_slide_sw);
     switch (panel) {
     case PICCO_LOCK_PANEL_WEATHER: activate_tile(HI_WEATHER); break;
     case PICCO_LOCK_PANEL_NEWS:
@@ -16877,10 +16883,14 @@ static void open_lock_editor(void)
     lock_prefs_load();
     build_lock_cards();
     s_lock_edit = true;
+    bool from_sleep = s_page == HUB_SLEEP;
     s_sleep_req = false;
     s_sleeping = false;
     s_living_wake = false;
     muse_state_set_asleep(false);
+    /* Hold Power from the awake sleep screen (quiet timer wake,
+     * frontlight 0) opens the editor interactively: re-light. */
+    if (from_sleep) apply_light_switch(s_last_slide_sw);
     lock_idle_reset();
     enter_page(HUB_LOCK);
     toast("Lock screen: pick a style + 4 panels");
@@ -52814,6 +52824,9 @@ static void go_home(void)
         s_sleeping = false;
         s_living_wake = false;
         muse_state_set_asleep(false);
+        /* Quiet timer wakes stay dark: Home wakes for real, so
+         * re-light like a panel tap / button wake. */
+        apply_light_switch(s_last_slide_sw);
     }
     pause_current_game();
     words_save_stars();
