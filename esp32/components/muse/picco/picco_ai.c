@@ -99,7 +99,7 @@ static void ai_task(void *arg)
          * The whole reply gets a wall-clock deadline too. */
         int64_t deadline_us = esp_timer_get_time() +
                               (quiet ? 20000000LL : 90000000LL);
-        int code = c ? picco_http_open_follow(c) : 0;
+        int code = c ? picco_http_open_follow_deadline(c, deadline_us) : 0;
         bool timed_out = esp_timer_get_time() > deadline_us;
         bool read_ok = code == 200 && !timed_out;
         if (read_ok) {

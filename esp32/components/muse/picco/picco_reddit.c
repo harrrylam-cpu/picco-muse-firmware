@@ -2013,6 +2013,7 @@ void picco_reddit_fetch_error(const char *sub, int mode,
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "picco_http.h"
+#include "picco_heavy.h"
 #include "picco_sync.h"   /* picco_http_get */
 
 static const char *TAG = "picco.reddit";
@@ -2102,13 +2103,14 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
                        char *err, size_t err_cap, bool *from_reddit)
 {
     return picco_reddit_fetch_page(mode, out, max_posts, err, err_cap,
-                                   from_reddit, NULL, NULL, 0);
+                                   from_reddit, NULL, NULL, 0, 0);
 }
 
 int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
                             int max_posts, char *err, size_t err_cap,
                             bool *from_reddit, const char *after_in,
-                            char *after_out, size_t after_cap)
+                            char *after_out, size_t after_cap,
+                            int64_t deadline_us)
 {
     if (mode < 0 || mode > 1) mode = 0;
     if (from_reddit) *from_reddit = false;
@@ -2137,7 +2139,8 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         if (after_out && after_cap) after_out[0] = '\0';
         ESP_LOGI(TAG, "fetch %s sub=%s mode=%d", action,
                  s_reddit_sub, mode);
-        char *gas = picco_gas_get(action, ex, 25000);
+        char *gas = picco_gas_get_deadline(action, ex, 25000,
+                                           deadline_us);
         if (gas) gas_why = "reply had no posts";
         ESP_LOGI(TAG, "gas %s: %s", action,
                  gas ? "reply" : "no reply");
@@ -2219,7 +2222,8 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
         if (sp) memmove(sp, sp + 3, strlen(sp + 3) + 1);
     }
     char *json = lemmy_ok && !(after_in && after_in[0])
-                     ? picco_http_get(lemmy_url, 15000) : NULL;
+                     ? picco_http_get_deadline(lemmy_url, 15000,
+                                               deadline_us) : NULL;
     int n = json ? picco_reddit_parse(json, mode == PICCO_REDDIT_PICS,
                                       out, max_posts)
                  : 0;
@@ -2341,7 +2345,8 @@ void picco_reddit_image_cancel(void) { s_img_cancel = true; }
  * cancel-aware. Logs host/size/time. Writes tmp only on a
  * validated image. */
 static bool image_attempt(const char *url, const char *tmp,
-                          const char *what, int budget_ms)
+                          const char *what, int budget_ms,
+                          int64_t deadline_us)
 {
     int64_t t0 = esp_timer_get_time();
     FILE *f = fopen(tmp, "wb");
@@ -2361,7 +2366,9 @@ static bool image_attempt(const char *url, const char *tmp,
     size_t total = 0;
     int status = 0;
     if (cli) {
-        status = picco_http_open_follow(cli);
+        status = picco_http_open_follow_deadline(
+            cli, picco_heavy_deadline_min(
+                     t0 + (int64_t)budget_ms * 1000, deadline_us));
         if (status == 200) {
             int64_t want = esp_http_client_get_content_length(cli);
             if (want > 1536 * 1024) {
@@ -2440,11 +2447,12 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
 {
     if (!post) return false;
     return picco_reddit_image_url(picco_reddit_post_img(post),
-                                  240, img_path, img_cap);
+                                  240, img_path, img_cap, 0);
 }
 
 bool picco_reddit_image_url(const char *url, int width,
-                            char *img_path, size_t img_cap)
+                            char *img_path, size_t img_cap,
+                            int64_t deadline_us)
 {
     if (!url || !url[0] || !img_path || img_cap < 64)
         return false;
@@ -2510,7 +2518,7 @@ bool picco_reddit_image_url(const char *url, int width,
         if (attempt == 0 && !have_proxy) continue;
         ok = image_attempt(attempt == 0 ? proxy : url, tmp,
                            attempt == 0 ? "proxy" : "direct",
-                           budget);
+                           budget, deadline_us);
         if (!ok) continue;
         remove(img_path);   /* FAT rename does not overwrite */
         if (rename(tmp, img_path) != 0) {
@@ -2544,7 +2552,8 @@ bool picco_reddit_image_url(const char *url, int width,
 int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
                                      picco_reddit_comment_t *out,
                                      int max_comments, int offset,
-                                     bool *more, int *consumed)
+                                     bool *more, int *consumed,
+                                     int64_t deadline_us)
 {
     if (more) *more = false;
     if (consumed) *consumed = 0;
@@ -2562,7 +2571,8 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
         char extra[64];
         snprintf(extra, sizeof(extra), "&id=%.15s&offset=%d",
                  post->rid, offset);
-        char *gas = picco_gas_get("reddit_comments", extra, 25000);
+        char *gas = picco_gas_get_deadline("reddit_comments", extra,
+                                           25000, deadline_us);
         if (!gas) return -1;
         if (!picco_reddit_gas_reply_ok(gas)) { free(gas); return -1; }
         int gn = picco_reddit_parse_gas_comments(gas, out, max_comments);
@@ -2592,7 +2602,7 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
              "?post_id=%d&sort=Top&limit=%d&page=%d&type_=All",
              post->id, PICCO_REDDIT_MAX_COMMENTS,
              offset / PICCO_REDDIT_MAX_COMMENTS + 1);
-    char *json = picco_http_get(url, 15000);
+    char *json = picco_http_get_deadline(url, 15000, deadline_us);
     if (!json) return -1;
     picco_reddit_comment_t *tmp = heap_caps_malloc(
         PICCO_REDDIT_MAX_COMMENTS * sizeof(*tmp),
@@ -2615,7 +2625,8 @@ int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
 
 int picco_reddit_fetch_comments(picco_reddit_post_t *post,
                                 picco_reddit_comment_t *out,
-                                int max_comments, bool *loaded)
+                                int max_comments, bool *loaded,
+                                int64_t deadline_us)
 {
     if (loaded) *loaded = false;
     if (!post || !out || max_comments <= 0) return 0;
@@ -2636,7 +2647,8 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post,
         }
         char extra[48];
         snprintf(extra, sizeof(extra), "&id=%.15s", post->rid);
-        char *gas = picco_gas_get("reddit_comments", extra, 25000);
+        char *gas = picco_gas_get_deadline("reddit_comments", extra,
+                                           25000, deadline_us);
         if (!gas || !picco_reddit_gas_reply_ok(gas)) {
             /* Transport/error reply: leave top_loaded false so
              * revisiting the post retries (UI fetches on
@@ -2657,7 +2669,7 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post,
              "https://lemmy.world/api/v3/comment/list"
              "?post_id=%d&sort=Top&limit=%d&type_=All",
              post->id, max_comments);
-    char *json = picco_http_get(url, 15000);
+    char *json = picco_http_get_deadline(url, 15000, deadline_us);
     if (!json) {
         /* Transport failure: leave top_loaded false so revisiting the
          * post retries (UI fetches on navigation, not a timer). */

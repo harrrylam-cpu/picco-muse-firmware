@@ -36,9 +36,16 @@ uint32_t picco_sync_last_time(void);
 
 /* HTTPS GET into a PSRAM buffer (NUL-terminated), NULL on error or non-200. Free with free(). */
 char *picco_http_get(const char *url, int timeout_ms);
+/* As picco_http_get, but the wall-clock deadline is also capped
+ * at deadline_us (0 = no cap): a multi-call job under one heavy
+ * claim bounds its whole hold, not just each call. */
+char *picco_http_get_deadline(const char *url, int timeout_ms,
+                              int64_t deadline_us);
 
 /* GET <gas>?action=<action>&token=...<extra>; extra starts with '&' or is NULL. */
 char *picco_gas_get(const char *action, const char *extra, int timeout_ms);
+char *picco_gas_get_deadline(const char *action, const char *extra,
+                             int timeout_ms, int64_t deadline_us);
 
 /* Load GAS URL/token from /sdcard/picco_config.json (falling back to NVS;
  * stale catalog-server keys in the file are ignored). */

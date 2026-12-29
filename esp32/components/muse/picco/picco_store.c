@@ -65,7 +65,8 @@ static void set_status(const char *msg) { set_status_for("store", msg); }
  * valid (optional) judges the downloaded .part before it may replace
  * path: an HTTP-200 error body must not evict the previous good copy. */
 static esp_err_t fetch_to_file(const char *url, const char *path, const char *sha, size_t max,
-                               bool (*valid)(const char *tmp_path))
+                               bool (*valid)(const char *tmp_path),
+                               int64_t task_deadline_us)
 {
     if (strncmp(url, "https://", 8) != 0) return ESP_ERR_INVALID_ARG;
     esp_http_client_config_t cfg = {
@@ -95,20 +96,29 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     bool hashing = sha && sha[0] && psa_hash_setup(&op, PSA_ALG_SHA_256) == PSA_SUCCESS;
 
     esp_err_t err = ESP_FAIL;
-    /* Scaled by size cap: 30 s text, ~60 s catalog, 180 s install. */
+    /* Scaled by size cap: 30 s text, ~60 s catalog, 150 s install,
+     * and never past the whole-task budget: STORE is not exempt
+     * from the heavy claim's 180 s expiry, so every path's
+     * budget (150 s, Wi-Fi wait counted inside) plus one
+     * in-flight op's 20 s overshoot releases before expiry
+     * (census 2026-12-29; install used to deadline at exactly
+     * 180 s and cross it on the after-read check). */
     int64_t deadline_us = esp_timer_get_time() +
-        (max <= 8192 ? 30000000LL : max <= 262144 ? 60000000LL : 180000000LL);
+        (max <= 8192 ? 30000000LL : max <= 262144 ? 60000000LL : 150000000LL);
+    deadline_us = picco_heavy_deadline_min(deadline_us, task_deadline_us);
     size_t total = 0;
     int64_t want = -1;
     int status = 0;
-    if (picco_http_open_follow(c) >= 0) {   /* follows GitHub's 302s to its CDN */
+    if (!picco_http_deadline_expired(deadline_us) &&
+        picco_http_open_follow_deadline(c, deadline_us) >= 0) {
         status = esp_http_client_get_status_code(c);
         if (status == 200) {
             want = esp_http_client_get_content_length(c);
             uint8_t buf[1024];   /* on the task's own stack */
-            int n;
+            int n = 0;
             err = ESP_OK;
-            while ((n = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0) {
+            while (!picco_http_deadline_expired(deadline_us) &&
+                   (n = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0) {
                 if (esp_timer_get_time() > deadline_us) { err = ESP_FAIL; break; }
                 total += (size_t)n;
                 if (total > max || fwrite(buf, 1, (size_t)n, f) != (size_t)n) { err = ESP_FAIL; break; }
@@ -322,10 +332,14 @@ static void finish(void)
 
 static void refresh_task(void *arg)
 {
+    /* Up to 5 catalogs under one claim: one whole-task budget,
+     * not 5 x 60 s deadlines (census 2026-12-29). */
+    int64_t task_deadline_us = picco_http_deadline_in_ms(150000);
     ensure_dirs();
     set_status("Getting the catalog...");
     esp_err_t e = fetch_to_file(STORE_INDEX_URL, STORE_INDEX, NULL,
-                                128 * 1024, catalog_file_ok);
+                                128 * 1024, catalog_file_ok,
+                                task_deadline_us);
     int sources = 1;
     FILE *sf = fopen(STORE_SOURCES, "rb");
     if (!sf) {
@@ -357,7 +371,7 @@ static void refresh_task(void *arg)
                 char path[64];
                 snprintf(path, sizeof(path), STORE_DIR "/index_%d.json", sources);
                 fetch_to_file(u->valuestring, path, NULL, 128 * 1024,
-                              catalog_file_ok);
+                              catalog_file_ok, task_deadline_us);
                 sources++;
             }
             for (int i = sources; i < STORE_MAX_SOURCES; ++i) {
@@ -396,7 +410,8 @@ static void install_task(void *arg)
     item_dest(it, dest, sizeof(dest));
     snprintf(msg, sizeof(msg), "Installing %.40s...", it->name);
     set_status(msg);
-    esp_err_t e = fetch_to_file(it->url, dest, it->sha256, MAX_ITEM_BYTES, NULL);
+    esp_err_t e = fetch_to_file(it->url, dest, it->sha256, MAX_ITEM_BYTES, NULL,
+                                picco_http_deadline_in_ms(150000));
     if (e == ESP_OK) snprintf(msg, sizeof(msg), "Installed %.40s", it->name);
     else if (e == ESP_ERR_INVALID_CRC) snprintf(msg, sizeof(msg), "%.40s failed its checksum", it->name);
     else snprintf(msg, sizeof(msg), "Couldn't download %.40s", it->name);
@@ -518,11 +533,20 @@ static void text_task(void *arg)
      * Wi-Fi"): radio may be napping after sleep. Un-nap, re-apply
      * saved network, wait for association, then fetch; one retry
      * after a fresh apply if the first attempt still fails. */
+    /* Whole-task budget, Wi-Fi waits counted inside: two
+     * attempts of (20 s wait + fetch) used to cross the heavy
+     * claim's 180 s expiry on the normal Apps Script redirect
+     * (census 2026-12-29). */
+    int64_t task_deadline_us = picco_http_deadline_in_ms(150000);
     esp_err_t e = ESP_FAIL;
-    for (int attempt = 0; attempt < 2 && e != ESP_OK; attempt++) {
+    for (int attempt = 0; attempt < 2 && e != ESP_OK &&
+                    !picco_http_deadline_expired(task_deadline_us);
+         attempt++) {
         muse_wifi_nap(false);
         muse_wifi_apply();
-        for (int i = 0; i < 40 && !muse_wifi_connected(); i++)
+        for (int i = 0; i < 40 && !muse_wifi_connected() &&
+                        !picco_http_deadline_expired(task_deadline_us);
+             i++)
             vTaskDelay(pdMS_TO_TICKS(500));
         /* No association after the wake wait (offline outside):
          * a fetch can only burn its 20 s timeout holding the
@@ -532,7 +556,8 @@ static void text_task(void *arg)
         if (!muse_wifi_connected()) continue;
         e = fetch_to_file(s_text_url, path, NULL, 4096,
                           strcmp(kind, "weather") == 0 ? weather_file_ok
-                                                        : dashboard_file_ok);
+                                                        : dashboard_file_ok,
+                          task_deadline_us);
     }
     if (e == ESP_OK && !load_text_file(path, kind)) e = ESP_FAIL;
     set_status_for(kind, e == ESP_OK ? "Updated"

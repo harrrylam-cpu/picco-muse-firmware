@@ -11,6 +11,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 #ifdef __cplusplus
@@ -372,10 +373,14 @@ int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
 /* Returns count, 0 on failure, -1 for a valid Reddit reply with
  * no usable posts (empty sub / all-video pics page; cursor in
  * after_out may still advance). */
+/* deadline_us caps every fetch in the call (0 = per-call
+ * deadlines only): the worker's whole-task budget under its
+ * heavy claim. */
 int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
                             int max_posts, char *err, size_t err_cap,
                             bool *from_reddit, const char *after_in,
-                            char *after_out, size_t after_cap);
+                            char *after_out, size_t after_cap,
+                            int64_t deadline_us);
 /* Download a post image to the card cache (or reuse it).
  * Returns true with img_path set. Worker-task only. */
 void picco_reddit_image_cancel(void);
@@ -385,13 +390,15 @@ bool picco_reddit_image(const picco_reddit_post_t *post,
  * also used to prefetch the next gallery pic). Cache key includes
  * the width. Worker-task only. */
 bool picco_reddit_image_url(const char *url, int width,
-                            char *img_path, size_t img_cap);
+                            char *img_path, size_t img_cap,
+                            int64_t deadline_us);
 /* Fetch exact top comments for one Ask thread (top sort, cached
  * top few; UI packs several short ones per page to fill screen).
  * Returns count. Worker-task only (TLS). */
 int picco_reddit_fetch_comments(picco_reddit_post_t *post,
                                 picco_reddit_comment_t *out,
-                                int max_comments, bool *loaded);
+                                int max_comments, bool *loaded,
+                                int64_t deadline_us);
 /* One batch of exact top comments at offset (Harry: "I want
  * all comments" - More comments appends the next batch). Writes
  * into out, returns count (negative on transport/error reply, so
@@ -400,7 +407,8 @@ int picco_reddit_fetch_comments(picco_reddit_post_t *post,
 int picco_reddit_fetch_comments_page(picco_reddit_post_t *post,
                                      picco_reddit_comment_t *out,
                                      int max_comments, int offset,
-                                     bool *more, int *consumed);
+                                     bool *more, int *consumed,
+                                     int64_t deadline_us);
 /* Search subreddits via Code.gs. 0 if unreachable/configured,
  * negative for a valid reply with no matches. */
 int picco_reddit_search_subs(const char *query,

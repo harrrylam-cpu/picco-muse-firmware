@@ -83,6 +83,12 @@ static inline bool picco_http_is_redirect(esp_http_client_handle_t c)
 extern "C" {
 #endif
 int picco_http_open_follow(esp_http_client_handle_t c);  /* out-of-line: one copy, see .c (step 2b) */
+/* Deadline-aware follow: no hop starts after deadline_us (0 =
+ * none), so a caller's whole-task budget bounds the redirect
+ * phase too, not just the body reads after it. Overshoot is at
+ * most one in-flight op's timeout_ms. */
+int picco_http_open_follow_deadline(esp_http_client_handle_t c,
+                                    int64_t deadline_us);
 #ifdef __cplusplus
 }
 #endif

@@ -73,6 +73,31 @@ int main(void)
     assert(!picco_heavy_stale(PICCO_HEAVY_COMICS, 1000000, 1000000 + 999000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_NONE, 1000000, 1000000 + 999000000LL));
     assert(!picco_heavy_stale(PICCO_HEAVY_DASH, 0, 999000000LL));
+    /* Census 2026-12-29: DASH (600 s turn cap, subscription
+     * open) and PAIR (600 s sign-in poll) are legitimately long
+     * and exempt; CARDS/STORE are NOT exempt — their whole-task
+     * budgets release before expiry, so a claim past 180 s is a
+     * hung worker and expires. Same for the other budgeted
+     * owners. */
+    assert(!picco_heavy_stale(PICCO_HEAVY_DASH, 1000000, 1000000 + 999000000LL));
+    assert(!picco_heavy_stale(PICCO_HEAVY_PAIR, 1000000, 1000000 + 999000000LL));
+    const picco_heavy_t budgeted[] = {PICCO_HEAVY_CARDS, PICCO_HEAVY_STORE,
+        PICCO_HEAVY_BRIEFING, PICCO_HEAVY_SOURCES, PICCO_HEAVY_AI,
+        PICCO_HEAVY_LOGS};
+    for (int i = 0; i < 6; i++) {
+        assert(picco_heavy_stale(budgeted[i], 1000000,
+                                 1000000 + 181000000LL));
+        assert(!picco_heavy_stale(budgeted[i], 1000000,
+                                  1000000 + 179000000LL));
+    }
+    /* Budget arithmetic: deadline from start; min with 0 = none. */
+    assert(picco_heavy_budget_deadline_us(1000000, 150000) ==
+           1000000 + 150000000LL);
+    assert(picco_heavy_deadline_min(0, 42) == 42);
+    assert(picco_heavy_deadline_min(42, 0) == 42);
+    assert(picco_heavy_deadline_min(0, 0) == 0);
+    assert(picco_heavy_deadline_min(30, 42) == 30);
+    assert(picco_heavy_deadline_min(42, 30) == 30);
     printf("test_picco_heavy: ok\n");
     return 0;
 }

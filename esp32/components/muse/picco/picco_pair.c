@@ -58,7 +58,7 @@ static cJSON *get_json(const char *url, int64_t deadline_us)
         .max_redirection_count = 5,
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
-    int code = c ? picco_http_open_follow(c) : 0;
+    int code = c ? picco_http_open_follow_deadline(c, deadline_us) : 0;
     size_t len = 0;
     /* Wall-clock deadline as well as the per-read timeout: a server
      * trickling one byte per timeout window held the heavy slot and

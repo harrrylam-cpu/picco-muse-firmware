@@ -1282,7 +1282,7 @@ static char *fetch_json(const char *url, int64_t task_deadline_us,
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     size_t total = 0;
     bool ok = false;
-    int code = c ? picco_http_open_follow(c) : -1;
+    int code = c ? picco_http_open_follow_deadline(c, deadline_us) : -1;
     s_last_http_code = code;
     s_last_bytes = 0;
     if (code != 200)
@@ -1421,9 +1421,15 @@ static void fetch_task(void *arg)
     /* Wake Wi-Fi before card fetches (weather especially): a
      * napping radio made every fetch fail and only stale cache
      * showed. Wait for association, bounded. */
+    /* Whole-task budget starts before the Wi-Fi wait: the wait
+     * used to sit outside the 150 s, so 20 s wait + 150 s cards
+     * + one unchecked redirect hop crossed the heavy claim's
+     * 180 s expiry with TLS open (census 2026-12-29). */
+    int64_t task_deadline_us = picco_http_deadline_in_ms(150000);
     muse_wifi_nap(false);
     muse_wifi_apply();
-    for (int w = 0; w < 40 && !muse_wifi_connected(); w++)
+    for (int w = 0; w < 40 && !muse_wifi_connected() &&
+                    !picco_http_deadline_expired(task_deadline_us); w++)
         vTaskDelay(pdMS_TO_TICKS(500));
     mkdir("/sdcard/.picco_state", 0775);
     /* Date-bound cards first: a wake cut short (battery cap,
@@ -1441,8 +1447,8 @@ static void fetch_task(void *arg)
      * 150 s covers a slow-but-real refresh of every card; past
      * it the remaining cards stay stale for the next wake (the
      * date-bound ones already went first) and are NOT put into
-     * failure backoff for a budget they did not spend. */
-    int64_t task_deadline_us = picco_http_deadline_in_ms(150000);
+     * failure backoff for a budget they did not spend. The
+     * deadline is set above, before the Wi-Fi wait. */
     for (int oi = 0; oi < PICCO_API_COUNT; oi++) {
         int i = ORDER[oi];
         const api_src_t *src = &SOURCES[i];

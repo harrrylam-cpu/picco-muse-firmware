@@ -337,13 +337,17 @@ static esp_err_t http_ev_handler(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-char *picco_http_get(const char *url, int timeout_ms)
+char *picco_http_get_deadline(const char *url, int timeout_ms,
+                              int64_t deadline_cap_us)
 {
     s_last_http_code = 0;   /* a failure reason must be this fetch's */
     s_last_http_too_big = false;
     if (!url || !url[0]) return NULL;
     http_buf_t body = {0};
     body.deadline_us = http_deadline_us(timeout_ms);
+    if (deadline_cap_us && deadline_cap_us < body.deadline_us)
+        body.deadline_us = deadline_cap_us;
+    if (esp_timer_get_time() > body.deadline_us) return NULL;
     esp_http_client_config_t cfg = {
         .url = url,
         .event_handler = http_ev_handler,
@@ -370,6 +374,11 @@ char *picco_http_get(const char *url, int timeout_ms)
         body.buf = (char *)heap_caps_calloc(1, 1, MALLOC_CAP_SPIRAM);
     }
     return body.buf;
+}
+
+char *picco_http_get(const char *url, int timeout_ms)
+{
+    return picco_http_get_deadline(url, timeout_ms, 0);
 }
 
 /* Keep-alive client reused across download chunks (sync task only):
@@ -487,13 +496,19 @@ static char *gas_url_build(const char *action, const char *extra)
     return url;
 }
 
-char *picco_gas_get(const char *action, const char *extra, int timeout_ms)
+char *picco_gas_get_deadline(const char *action, const char *extra,
+                             int timeout_ms, int64_t deadline_us)
 {
     char *url = gas_url_build(action, extra);
     if (!url) return NULL;
-    char *resp = picco_http_get(url, timeout_ms);
+    char *resp = picco_http_get_deadline(url, timeout_ms, deadline_us);
     free(url);
     return resp;
+}
+
+char *picco_gas_get(const char *action, const char *extra, int timeout_ms)
+{
+    return picco_gas_get_deadline(action, extra, timeout_ms, 0);
 }
 
 bool picco_sync_configured(void)

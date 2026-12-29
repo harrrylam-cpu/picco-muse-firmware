@@ -7161,6 +7161,15 @@ static void reddit_worker(void *arg)
     auto stale = [&]() {
         return !picco_reddit_gen_current(gen, s_reddit_gen);
     };
+    /* Whole-worker budget under the REDDIT heavy claim (not
+     * exempt, expires at 180 s): list pages, comment batches,
+     * top-comments and images all share 140 s, so expiry never
+     * frees the slot under live TLS (census 2026-12-29: the
+     * comments loop alone was server-driven and unbounded).
+     * The hung-worker watchdog abandons at 175 s, past this
+     * budget plus one op's overshoot. */
+    const int64_t worker_deadline_us =
+        esp_timer_get_time() + 140000000LL;
     char err[128] = {0};
     /* Fetch staging: heap transient, freed at job end (was 20
      * posts static EXT_RAM forever). */
@@ -7193,6 +7202,7 @@ static void reddit_worker(void *arg)
         if (!stage || !reddit_detail_arena_ensure())
             failed = true;
         while (!failed && !stale() &&
+               esp_timer_get_time() < worker_deadline_us &&
                added < PICCO_REDDIT_MAX_COMMENTS &&
                s_reddit_detail_count + added <
                    REDDIT_DETAIL_MAX_COMMENTS) {
@@ -7206,7 +7216,7 @@ static void reddit_worker(void *arg)
             int base = s_reddit_detail_count + added;
             int n = picco_reddit_fetch_comments_page(
                 &s_reddit_posts[s_reddit_at], stage, room, offset,
-                &batch_more, &consumed);
+                &batch_more, &consumed, worker_deadline_us);
             if (stale()) break;  /* apply nothing */
             if (n < 0) { failed = true; break; }
             if (consumed > 0) offset += consumed;
@@ -7238,6 +7248,11 @@ static void reddit_worker(void *arg)
             if (!more || consumed == 0) break;
         }
         free(stage);
+        /* Budget spent before any batch landed: More stays alive
+         * for a retry instead of declaring the thread done. */
+        if (!failed && added == 0 &&
+            esp_timer_get_time() >= worker_deadline_us)
+            failed = true;
         if (!stale()) {
         if (pool_full) more = false;
         s_reddit_detail_offset = offset;
@@ -7311,7 +7326,8 @@ static void reddit_worker(void *arg)
         int n = picco_reddit_fetch_page(mode, more, 20, err,
                                         sizeof(err), &from_reddit,
                                         s_reddit_after, next_after,
-                                        sizeof(next_after));
+                                        sizeof(next_after),
+                                        worker_deadline_us);
         if (stale()) n = 0, err[0] = '\0', next_after[0] = '\0';
         if (n != 0 && next_after[0])
             /* Valid page (even no usable posts): advance cursor.
@@ -7410,7 +7426,7 @@ static void reddit_worker(void *arg)
             int got = picco_reddit_fetch_page(
                 mode, more, 20, err, sizeof(err),
                 &from_reddit, s_reddit_after, next_after,
-                sizeof(next_after));
+                sizeof(next_after), worker_deadline_us);
             if (stale()) { n = 0; err[0] = '\0'; break; }
             if (got < 0) {
                 /* Valid reply, nothing usable (empty / all-video
@@ -7474,7 +7490,8 @@ static void reddit_worker(void *arg)
                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             int c = stage ? picco_reddit_fetch_comments(
                 &s_reddit_posts[s_reddit_at], stage,
-                PICCO_REDDIT_TOP_CACHE, &loaded) : 0;
+                PICCO_REDDIT_TOP_CACHE, &loaded,
+                worker_deadline_us) : 0;
             if (stage && !stale()) {
                 memcpy(s_reddit_top, stage,
                        PICCO_REDDIT_TOP_CACHE *
@@ -7524,7 +7541,7 @@ static void reddit_worker(void *arg)
             char img_path[160] = {0};
             bool dl = picco_reddit_image_url(
                 post.imgs[s_reddit_img_at], 800, img_path,
-                sizeof(img_path));
+                sizeof(img_path), worker_deadline_us);
             ESP_LOGI("picco.reddit", "pics at=%d img=%d/%d download=%d",
                      s_reddit_at, s_reddit_img_at + 1, nimg, (int)dl);
             if (dl) {
@@ -7543,7 +7560,8 @@ static void reddit_worker(void *arg)
                     remove(img_path);
                     if (picco_reddit_image_url(post.imgs[s_reddit_img_at],
                                                800, img_path,
-                                               sizeof(img_path)))
+                                               sizeof(img_path),
+                                               worker_deadline_us))
                         rc = picco_comics_render_bw1(img_path, s_reddit_bw1,
                                                      COMIC_W, COMIC_H);
                     if (rc == PICCO_COMIC_RENDER_UNDECODABLE)
@@ -7563,7 +7581,8 @@ static void reddit_worker(void *arg)
                     char next_path[160] = {0};
                     picco_reddit_image_url(
                         post.imgs[s_reddit_img_at + 1], 800,
-                        next_path, sizeof(next_path));
+                        next_path, sizeof(next_path),
+                        worker_deadline_us);
                 }
                 break;
             }
@@ -7674,13 +7693,14 @@ static void start_reddit_job(bool fetch_list, bool append,
         /* Hung fetch watchdog (Harry 2026-12-22: "Reddit app
          * doesnt work"): a worker stuck in TLS left busy set
          * forever and every tap said "Still loading". After
-         * 120 s the job is abandoned (generation guard stops
+         * 175 s (worker budget 140 s + one op's overshoot) the
+         * job is abandoned (generation guard stops
          * its late clear from killing the new job). */
-        if (esp_timer_get_time() - s_reddit_started_us < 120000000LL) {
+        if (esp_timer_get_time() - s_reddit_started_us < 175000000LL) {
             if (!auto_comments) toast("Still loading posts");
             return;
         }
-        ESP_LOGW("picco.hub", "reddit fetch hung >120s: abandoning");
+        ESP_LOGW("picco.hub", "reddit fetch hung >175s: abandoning");
         s_reddit_gen = s_reddit_gen + 1;
         s_reddit_busy = false;
         picco_heavy_release(PICCO_HEAVY_REDDIT);

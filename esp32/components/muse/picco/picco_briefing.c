@@ -57,7 +57,7 @@ static void fetch_task(void *arg)
     esp_err_t err = ESP_FAIL;
     size_t total = 0;
     int64_t want = -1;
-    if (c && f && picco_http_open_follow(c) >= 0 &&
+    if (c && f && picco_http_open_follow_deadline(c, deadline_us) >= 0 &&
         esp_http_client_get_status_code(c) == 200) {
         want = esp_http_client_get_content_length(c);
         uint8_t buf[1024];

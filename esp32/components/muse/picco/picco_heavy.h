@@ -50,24 +50,46 @@ void picco_heavy_release(picco_heavy_t who);
 bool picco_heavy_transfer(picco_heavy_t from, picco_heavy_t to);
 picco_heavy_t picco_heavy_owner(void);
 /* A claim older than 180 s is stale for every owner except the
- * legitimately long jobs: Sync, Update, and a Comics
- * load+prefetch — all pass 180 s healthy
- * on slow Wi-Fi, and expiring them let a second TLS job overlap
- * the running download (the internal-heap crash class this
- * arbiter exists to prevent; each is bounded by per-request
- * timeouts and its own busy/cancel flags). For the rest, a worker
- * that hung in TLS must not block Reddit/books-adjacent jobs
- * forever (Harry 2026-12-22 basics trio). picco_heavy_owner()
- * expires stale claims on device; pure helper so host tests pin
- * the rule. */
+ * legitimately long jobs, each bounded by its own cap: Sync,
+ * Update, and a Comics load+prefetch pass 180 s healthy on slow
+ * Wi-Fi; a live dash turn is capped at 600 s absolute with its
+ * subscription open throughout, and sign-in pairing polls for
+ * up to 600 s waiting for Harry's phone tap — expiring any of
+ * them lets a second TLS job overlap the running one (the
+ * internal-heap crash class this arbiter exists to prevent).
+ * Every other owner now carries a whole-task budget (Wi-Fi wait
+ * counted inside it, deadline-aware open_follow) sized so the
+ * claim is released before 180 s even with one in-flight op's
+ * overshoot: CARDS/STORE/LOGS 150 s, REDDIT 140 s, AI 90 s,
+ * BRIEFING 45 s, SOURCES one call <=135 s (census 2026-12-29).
+ * For those, a worker that hung in TLS must not block
+ * Reddit/books-adjacent jobs forever (Harry 2026-12-22 basics
+ * trio). picco_heavy_owner() expires stale claims on device;
+ * pure helper so host tests pin the rule. */
 static inline bool picco_heavy_stale(picco_heavy_t who,
                                      int64_t claimed_us, int64_t now_us)
 {
     if (who == PICCO_HEAVY_NONE || who == PICCO_HEAVY_SYNC ||
         who == PICCO_HEAVY_OTA || who == PICCO_HEAVY_COMICS ||
+        who == PICCO_HEAVY_DASH || who == PICCO_HEAVY_PAIR ||
         claimed_us <= 0)
         return false;
     return now_us - claimed_us > 180000000LL;
+}
+
+/* Whole-task budget arithmetic for non-exempt owners: deadline
+ * from task start, and the earlier of two deadlines (0 = none).
+ * Pure helpers so host tests pin the accounting. */
+static inline int64_t picco_heavy_budget_deadline_us(int64_t start_us,
+                                                     int64_t budget_ms)
+{
+    return start_us + budget_ms * 1000;
+}
+static inline int64_t picco_heavy_deadline_min(int64_t a, int64_t b)
+{
+    if (!a) return b;
+    if (!b) return a;
+    return a < b ? a : b;
 }
 const char *picco_heavy_name(picco_heavy_t who);
 

@@ -173,7 +173,8 @@ static _Atomic bool s_uploading;
  * the 302. (That also means an old script without the action looks the
  * same as success — sheet logging just silently no-ops until deployed.) */
 static bool post_action(const char *gas, const char *tok, const char *action,
-                        const char *body, size_t len)
+                        const char *body, size_t len,
+                        int64_t task_deadline_us)
 {
     char url[512];
     int un = snprintf(url, sizeof(url), "%s?action=%s&token=%s&device=Picco", gas, action, tok);
@@ -182,6 +183,9 @@ static bool post_action(const char *gas, const char *tok, const char *action,
      * timeout on every chunk and holds the upload task (and its
      * heavy-slot claim) without limit. 65 s wall clock ends it. */
     picco_http_deadline_t dl = { picco_http_deadline_in_ms(65000), false };
+    dl.deadline_us = picco_heavy_deadline_min(dl.deadline_us,
+                                              task_deadline_us);
+    if (picco_http_deadline_expired(dl.deadline_us)) return false;
     esp_http_client_config_t cfg = {
         .url = url,
         .method = HTTP_METHOD_POST,
@@ -236,7 +240,8 @@ static void json_addf(char *json, size_t cap, size_t *o, const char *fmt, ...)
  * the tab (log_session), later calls append only lines not yet sent
  * (log_append, one JSON batch). Throttled to once a minute unless a crash
  * report is pending; runs inside the upload claim, never on the UI task. */
-static void sheet_sync(const char *gas, const char *tok)
+static void sheet_sync(const char *gas, const char *tok,
+                       int64_t task_deadline_us)
 {
     int64_t now_ms = esp_timer_get_time() / 1000;
     if (s_sheet_started && !s_prev_pending && now_ms - s_sheet_last_ms < 60000) return;
@@ -249,7 +254,8 @@ static void sheet_sync(const char *gas, const char *tok)
                          picco_safemode_reason());
         if (n < 0) return;
         if (n >= (int)sizeof(body)) n = (int)sizeof(body) - 1;
-        if (!post_action(gas, tok, "log_session", body, (size_t)n)) return;
+        if (!post_action(gas, tok, "log_session", body, (size_t)n,
+                         task_deadline_us)) return;
         s_sheet_started = true;
         s_sheet_sent = 0;
     }
@@ -332,7 +338,8 @@ static void sheet_sync(const char *gas, const char *tok)
          * (used to rescan the same blanks on every upload forever). */
         s_sheet_sent = total - (seg - raw_consumed);
         s_prev_sent += prev_consumed;
-    } else if (post_action(gas, tok, "log_append", json, o)) {
+    } else if (post_action(gas, tok, "log_append", json, o,
+                           task_deadline_us)) {
         /* Only advance past bytes actually sent; lines past the
          * 400-line/buffer cap go in the next batch, not dropped.
          * The crash tail resumes at s_prev_sent, not from the top. */
@@ -344,6 +351,14 @@ static void sheet_sync(const char *gas, const char *tok)
 }
 
 bool picco_logs_upload(const char *why)
+{
+    /* Synchronous sync-finish upload: runs under the exempt SYNC
+     * claim, per-POST 65 s deadlines only. The async path below
+     * passes a whole-task budget instead. */
+    return picco_logs_upload_budget(why, 0);
+}
+
+bool picco_logs_upload_budget(const char *why, int64_t task_deadline_us)
 {
     /* One upload at a time, claimed here so the synchronous sync-finish
      * upload and the async crash-retry upload can't run together (both
@@ -381,9 +396,10 @@ bool picco_logs_upload(const char *why)
 
     if (n < 0) n = 0;
     if (n >= (int)cap) n = (int)cap - 1;
-    bool ok = post_action(gas, tok, "log", body, (size_t)n);
+    bool ok = post_action(gas, tok, "log", body, (size_t)n,
+                          task_deadline_us);
     free(body);
-    sheet_sync(gas, tok);   /* Logs tab mirror; failure never blocks the above */
+    sheet_sync(gas, tok, task_deadline_us);   /* Logs tab mirror */
     if (ok) s_prev_pending = false;   /* reported; buffer kept, see s_prev */
     atomic_store(&s_uploading, false);
     return ok;
@@ -405,8 +421,13 @@ static void upload_task(void *arg)
         picco_task_exit();
         return;
     }
-    /* picco_logs_upload claims/releases s_uploading itself. */
-    bool ok = picco_logs_upload((const char *)arg);
+    /* Whole-task budget: first upload stacks log + log_session
+     * + log_append at 65 s each = 195 s, past the claim's 180 s
+     * expiry (census 2026-12-29). Unsent lines stay unsent and
+     * go in the next batch; s_sheet_sent only advances on a
+     * landed POST. */
+    bool ok = picco_logs_upload_budget(
+        (const char *)arg, picco_http_deadline_in_ms(150000));
     picco_heavy_release(PICCO_HEAVY_LOGS);
     ESP_LOGI("picco.logs", "log upload %s", ok ? "stored in Drive" : "failed");
     picco_task_exit();
