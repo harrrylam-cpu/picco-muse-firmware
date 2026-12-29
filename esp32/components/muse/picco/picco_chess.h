@@ -572,6 +572,30 @@ static inline void picco_chess_notation(const picco_chess_t *g,
 static int picco_chess_nodes;
 static inline int picco_chess_ai_nodes(void) { return picco_chess_nodes; }
 
+/* Search scratch lives in static PSRAM, one slot per ply, never on
+ * the UI stack: mv[256] + score[256] + light copy made a 1,696 B
+ * search frame (xtensa -fstack-usage), and hard difficulty recurses
+ * three deep under hub/render frames — an estimated ~10,600 B chain
+ * that exceeds the 10,240 B reduced UI-stack fallback taken when
+ * internal RAM is short at boot. Slot 0 is ai_move's own move list;
+ * slots 1..3 are search plies 1..3 (ai_move depth <= 3). Chess AI
+ * runs only on the UI task and picco_chess_nodes is already a plain
+ * static, so this scratch is not reentrant either. */
+#if defined(ESP_PLATFORM)
+#include "esp_attr.h"
+#define PICCO_CHESS_EXT EXT_RAM_BSS_ATTR
+#else
+#define PICCO_CHESS_EXT
+#endif
+#define PICCO_CHESS_SCRATCH_PLIES 4
+typedef struct {
+    picco_chess_move_t mv[PICCO_CHESS_MAX_MOVES];
+    int16_t score[PICCO_CHESS_MAX_MOVES];
+    picco_chess_light_t light;
+} picco_chess_scratch_t;
+static PICCO_CHESS_EXT picco_chess_scratch_t
+    picco_chess_scratch[PICCO_CHESS_SCRATCH_PLIES];
+
 static inline int picco_chess_eval(const picco_chess_t *g)
 {
     /* PSTs from White's side, rank 1 first. */
@@ -650,16 +674,22 @@ static inline int picco_chess_search(picco_chess_t *g, int depth,
     if (++picco_chess_nodes > PICCO_CHESS_NODE_CAP)
         return picco_chess_eval(g);
     if (g->halfmove >= 100) return 0;
-    picco_chess_move_t mv[PICCO_CHESS_MAX_MOVES];
+    /* Scratch slot per ply (see above); ai_move depth <= 3 keeps
+     * ply in 1..3. Out-of-range ply is unreachable from ai_move —
+     * refuse by evaluating rather than aliasing another ply's
+     * scratch mid-recursion. */
+    if (ply < 1 || ply >= PICCO_CHESS_SCRATCH_PLIES)
+        return picco_chess_eval(g);
+    picco_chess_scratch_t *sc = &picco_chess_scratch[ply];
+    picco_chess_move_t *mv = sc->mv;
     int n = picco_chess_legal_moves(g, mv, PICCO_CHESS_MAX_MOVES);
     if (!n)
         return picco_chess_in_check(g, g->side) ? -100000 + ply : 0;
     if (depth == 0) return picco_chess_eval(g);
     /* Captures first (MVV-LVA-ish) for alpha-beta pruning.
      * int16 is exact here: victim <= 900 (queen) + 800 (promo),
-     * attacker term >= -56 (900/16), so score stays in [-56, 1700].
-     * Halves this array in every search frame (3 deep on hard). */
-    int16_t score[PICCO_CHESS_MAX_MOVES];
+     * attacker term >= -56 (900/16), so score stays in [-56, 1700]. */
+    int16_t *score = sc->score;
     for (int i = 0; i < n; i++) {
         int victim = picco_chess_piece_value(g->board[mv[i].to]);
         if (mv[i].promo) victim += 800;
@@ -675,8 +705,7 @@ static inline int picco_chess_search(picco_chess_t *g, int depth,
             int16_t ts = score[i]; score[i] = score[best];
             score[best] = ts;
         }
-        picco_chess_light_t light;
-        picco_chess_t *copy = picco_chess_copy_light(&light, g);
+        picco_chess_t *copy = picco_chess_copy_light(&sc->light, g);
         picco_chess_do(copy, mv[i]);
         int v = -picco_chess_search(copy, depth - 1, -beta, -alpha,
                                     ply + 1);
@@ -689,7 +718,12 @@ static inline int picco_chess_search(picco_chess_t *g, int depth,
 static inline int picco_chess_ai_move(const picco_chess_t *g,
                                       picco_chess_move_t *out)
 {
-    picco_chess_move_t mv[PICCO_CHESS_MAX_MOVES];
+    /* Slot 0 scratch (see above): this frame held mv[256] +
+     * reply[256] + light on the UI stack under the search chain.
+     * reply borrows slot 1's mv — it is dead before search ply 1
+     * reuses that slot. */
+    picco_chess_scratch_t *sc = &picco_chess_scratch[0];
+    picco_chess_move_t *mv = sc->mv;
     int n = picco_chess_legal_moves(g, mv, PICCO_CHESS_MAX_MOVES);
     if (!n) return 0;
     int depth = g->difficulty == 0 ? 1 : g->difficulty == 1 ? 2 : 3;
@@ -699,11 +733,10 @@ static inline int picco_chess_ai_move(const picco_chess_t *g,
      * seeded from the position (no RNG state to persist). */
     uint32_t seed = picco_chess_hash(g) ^ (uint32_t)g->hist_n * 2654435761u;
     for (int i = 0; i < n; i++) {
-        picco_chess_light_t light;
-        picco_chess_t *copy = picco_chess_copy_light(&light, g);
+        picco_chess_t *copy = picco_chess_copy_light(&sc->light, g);
         picco_chess_do(copy, mv[i]);
         int v;
-        picco_chess_move_t reply[PICCO_CHESS_MAX_MOVES];
+        picco_chess_move_t *reply = picco_chess_scratch[1].mv;
         if (!picco_chess_legal_moves(copy, reply,
                                      PICCO_CHESS_MAX_MOVES) &&
             picco_chess_in_check(copy, copy->side))
