@@ -586,6 +586,19 @@ typedef enum {
     PICCO_OPEN_DISCARD,           /* cancelled: leave screen alone */
     PICCO_OPEN_DISCARD_AND_NEXT,  /* superseded: start the queue */
 } picco_open_finish_t;
+/* Adopting the running job makes it the latest tap again, so a
+ * different doc queued behind it must drop: tap A, tap B (queued,
+ * A cancelled), tap A (adopt, un-cancelled) otherwise finished
+ * into DISCARD_AND_NEXT and landed B, the doc Harry last tapped
+ * away from. Adopting the queued job keeps it -- it already is
+ * the latest tap. (A queued job naming the same doc is adopted
+ * itself, never the running one, so this never drops the tap.) */
+static inline bool picco_open_adopt_drops_queue(bool adopt_is_current,
+                                                bool has_queued)
+{
+    return adopt_is_current && has_queued;
+}
+
 static inline picco_open_finish_t picco_open_finish_action(
     bool cancelled, bool has_queued, bool queued_cancelled)
 {

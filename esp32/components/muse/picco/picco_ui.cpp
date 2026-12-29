@@ -5709,9 +5709,12 @@ static bool start_open_job(OpenJob *job)
          * mark, the entry simply stays quarantined (safe side:
          * the suspect record still re-quarantines on crash). */
         live->forgive_q = live->forgive_q || job->forgive_q;
-        if (live == s_open_job && s_open_queued &&
-            s_open_queued->cancelled) {
-            open_job_free(s_open_queued);   /* escaped queue: drop */
+        if (picco_open_adopt_drops_queue(live == s_open_job,
+                                         s_open_queued != nullptr)) {
+            /* Re-tapping the running doc is the latest tap: the
+             * doc queued behind it (escaped or not) drops, or
+             * finish would land it instead of this one. */
+            open_job_free(s_open_queued);
             s_open_queued = nullptr;
         }
         open_job_free(job);

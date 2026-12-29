@@ -473,6 +473,14 @@ int main(void)
            PICCO_OPEN_LAND);
     assert(picco_open_finish_action(true, true, true) ==
            PICCO_OPEN_DISCARD);
+    /* Adopt: re-tapping the RUNNING doc while another doc is
+     * queued (tap A, tap B, tap A again) makes A the latest tap,
+     * so the queued B must drop or finish lands B anyway.
+     * Adopting the queued doc keeps it (it is the latest). */
+    assert(picco_open_adopt_drops_queue(true, true));
+    assert(!picco_open_adopt_drops_queue(true, false));
+    assert(!picco_open_adopt_drops_queue(false, true));
+    assert(!picco_open_adopt_drops_queue(false, false));
 
     printf("all reader_logic tests passed\n");
     return 0;
