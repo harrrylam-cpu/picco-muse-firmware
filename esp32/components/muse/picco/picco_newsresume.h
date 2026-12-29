@@ -246,6 +246,22 @@ static inline bool picco_news_batch_ready(bool archive_nonempty,
     return archive_nonempty && !was_themed;
 }
 
+/* Zero-added automatic fetch backoff (2026-12-29): a dup-only
+ * batch lands nothing and must not stamp the archive fresh, but
+ * without a backoff the stale check re-prompts dash every
+ * 3-minute awake tick forever, burning battery and tokens.
+ * Landed articles clear it; manual taps never consult it. */
+static inline int64_t picco_news_zero_added_backoff_until(
+    int64_t now_us, int landed)
+{
+    return landed <= 0 ? now_us + 1800000000LL /* 30 min */ : 0;
+}
+static inline bool picco_news_auto_fetch_blocked(int64_t now_us,
+                                                 int64_t blocked_until_us)
+{
+    return now_us < blocked_until_us;
+}
+
 static inline bool picco_news_stale(int64_t now, int64_t epoch,
                                     int64_t max_age_s)
 {

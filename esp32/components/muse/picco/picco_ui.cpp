@@ -2804,6 +2804,7 @@ static bool s_news_retry_prepend;    /* Retry replays a prepend, not a replace *
 static bool s_news_retry_append;
 static int s_news_topup_attempts = 0; /* chain cap per open (dup replies) */
 static int64_t s_news_topup_blocked_until_us = 0; /* zero-added backoff */
+static int64_t s_news_prepend_blocked_until_us = 0; /* ditto, prepend */
 static int64_t s_news_archive_epoch = 0; /* last fresh batch landed */
 /* Two-lane read state (Harry: RSS read/not-read, Dash News
  * content): headline hashes in read order, persisted on SD.
@@ -23117,12 +23118,21 @@ static bool news_merge_into_archive(const char *body, bool prepend,
      * before the 200 cap) must not stamp fresh either: it kept
      * the archive forever un-stale while the awake top-up tick
      * refetched every 3 minutes, landing nothing. Back automatic
-     * top-ups off instead; the stale prepend path stays open. */
-    if (!prepend && added <= 0)
+     * top-ups off instead. */
+    if (!prepend)
         s_news_topup_blocked_until_us =
-            esp_timer_get_time() + 1800000000LL;   /* 30 min */
-    else if (!prepend)
-        s_news_topup_blocked_until_us = 0;
+            picco_news_zero_added_backoff_until(esp_timer_get_time(),
+                                                added);
+    else if (!news_themed())
+        /* Prepend sibling (Boss gate 1, 2026-12-29): a dup-only
+         * fresh batch left the epoch stale, so the awake tick
+         * and every Dash News open re-prompted dash every
+         * 3 minutes landing nothing. Back automatic prepends
+         * off 30 min; a streaming merge that later lands new
+         * articles clears it, manual taps never consult it. */
+        s_news_prepend_blocked_until_us =
+            picco_news_zero_added_backoff_until(esp_timer_get_time(),
+                                                first_included);
     if (!news_themed() && total > 0 && now > 1700000000 &&
         (prepend ? first_included > 0 : added > 0))
         s_news_archive_epoch = (int64_t)now;
@@ -23763,7 +23773,10 @@ static void open_dash_news(bool force)
         /* Refresh in the background only if stale; otherwise
          * keep topping up toward 100 ready. */
         if (picco_news_stale((int64_t)time(nullptr),
-                             s_news_archive_epoch, 1500))
+                             s_news_archive_epoch, 1500) &&
+            !picco_news_auto_fetch_blocked(
+                esp_timer_get_time(),
+                s_news_prepend_blocked_until_us))
             news_start_prepend(true) /* jump to newest (Harry) */;
         else
             news_maybe_prefetch();
@@ -43576,9 +43589,12 @@ static bool hub_tick_inner(void)
             now_us - s_news_topup_try_us > 180000000LL) {
             s_news_topup_try_us = now_us;
             if (picco_news_stale((int64_t)time(nullptr),
-                                 s_news_archive_epoch, 1500))
+                                 s_news_archive_epoch, 1500) &&
+                !picco_news_auto_fetch_blocked(
+                    now_us, s_news_prepend_blocked_until_us))
                 news_start_prepend(true) /* jump to newest (Harry) */;
-            else if (now_us >= s_news_topup_blocked_until_us)
+            else if (!picco_news_auto_fetch_blocked(
+                         now_us, s_news_topup_blocked_until_us))
                 news_start_topup();
         }
     }

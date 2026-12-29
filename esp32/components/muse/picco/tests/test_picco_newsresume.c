@@ -121,6 +121,16 @@ int main(void)
     assert(jumped);
     assert(picco_news_jump_next(jumped, true, 2));    /* stays latched */
     assert(!picco_news_jump_next(false, false, 2));
+    /* Zero-added backoff: dup-only batch blocks automatic
+     * re-prompt for 30 min; landed articles clear it. */
+    assert(picco_news_zero_added_backoff_until(1000000LL, 0) ==
+           1000000LL + 1800000000LL);
+    assert(picco_news_zero_added_backoff_until(1000000LL, -1) ==
+           1000000LL + 1800000000LL);
+    assert(picco_news_zero_added_backoff_until(1000000LL, 3) == 0);
+    assert(picco_news_auto_fetch_blocked(1000000LL, 2000000LL));
+    assert(!picco_news_auto_fetch_blocked(2000000LL, 2000000LL));
+    assert(!picco_news_auto_fetch_blocked(2000000LL, 0));
     assert(picco_news_stale(1800000000LL, 0, 3600));
     assert(!picco_news_stale(0, 1800000000LL, 3600));
     assert(!picco_news_stale(1800000000LL, 1800000000LL - 1800, 3600));
