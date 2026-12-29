@@ -778,6 +778,49 @@ int main(void)
         picco_cbz_close();
     }
 
+    /* OPF in a folder whose literal name carries '#' (and a chapter
+     * folder literally named "Text%20notes"): the decoded directory
+     * is a literal archive path, not a URL, so joining a chapter
+     * href must not fragment-strip or percent-decode it a second
+     * time -- every chapter used to go missing. */
+    {
+        static const char *hopf =
+            "<?xml version=\"1.0\"?><package><manifest>"
+            "<item id=\"h1\" href=\"Text/ch%201.xhtml#frag\" "
+            "media-type=\"application/xhtml+xml\"/>"
+            "<item id=\"h2\" href=\"Text%2520notes/ch2.xhtml\" "
+            "media-type=\"application/xhtml+xml\"/>"
+            "</manifest><spine>"
+            "<itemref idref=\"h1\"/><itemref idref=\"h2\"/>"
+            "</spine></package>";
+        entry_t hents[] = {
+            {"mimetype", "application/epub+zip"},
+            {"META-INF/container.xml",
+             "<?xml version=\"1.0\"?><container><rootfiles>"
+             "<rootfile full-path=\"Vol%20%231/content.opf\" "
+             "media-type=\"application/oebps-package+xml\"/>"
+             "</rootfiles></container>"},
+            {"Vol #1/content.opf", hopf},
+            {"Vol #1/Text/ch 1.xhtml",
+             "<html><body><p>HASHDIRONE</p></body></html>"},
+            {"Vol #1/Text%20notes/ch2.xhtml",
+             "<html><body><p>HASHDIRTWO</p></body></html>"},
+        };
+        write_zip(ROOT "/hashdir.epub", hents, 5);
+        s_stop = false;
+        assert(picco_fmt_open_cache(ROOT "/hashdir.epub", 0, cache,
+                                    sizeof(cache), &info) == ESP_OK);
+        assert(picco_fmt_convert_rest(ROOT "/hashdir.epub", &s_stop, false,
+                                      NULL, NULL) == ESP_OK);
+        assert(picco_fmt_prog_info(ROOT "/hashdir.epub", &info, cache,
+                                   sizeof(cache)));
+        assert(info.complete);
+        text = read_all(cache, &tlen);
+        assert(count_sub(text, "HASHDIRONE") == 1);
+        assert(count_sub(text, "HASHDIRTWO") == 1);
+        free(text);
+    }
+
     puts("all epub fixture tests passed");
     return 0;
 }

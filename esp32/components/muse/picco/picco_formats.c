@@ -1141,29 +1141,41 @@ static void path_dir(const char *path, char *out, size_t cap)
 
 static void join_path(const char *dir, const char *href, char *out, size_t cap)
 {
-    char tmp[512];
-    /* A root-relative href ("/OEBPS/ch1.xhtml") ignores the folder. */
-    if (href[0] == '/' || href[0] == '\\') snprintf(tmp, sizeof(tmp), "%.511s", href + 1);
-    else snprintf(tmp, sizeof(tmp), "%.255s%.255s", dir, href);
-    /* strip fragment/query, percent-decode %20, collapse "dir/../" */
-    char *hash = strpbrk(tmp, "#?");
+    /* Only the href is a URL: strip its fragment/query and
+     * percent-decode it. The dir is an already-decoded literal
+     * archive path -- fragment-stripping or re-decoding it lost
+     * every chapter of a book whose OPF folder is literally
+     * "Vol #1" or "Text%20notes". A root-relative href
+     * ("/OEBPS/ch1.xhtml") ignores the folder. */
+    char rel[512];
+    snprintf(rel, sizeof(rel), "%.511s", href);
+    char *hash = strpbrk(rel, "#?");
     if (hash) *hash = '\0';
+    /* Decode in place: it only shrinks, so the write index never
+     * passes the read index (and the stack frame stays one buffer). */
+    char *dec = rel;
     size_t o = 0;
-    for (size_t i = 0; tmp[i] && o < cap - 1; ++i) {
-        if (tmp[i] == '%' && isxdigit((unsigned char)tmp[i + 1]) && isxdigit((unsigned char)tmp[i + 2])) {
-            char hx[3] = {tmp[i + 1], tmp[i + 2], 0};
-            char dec = (char)strtol(hx, NULL, 16);
+    for (size_t i = 0; rel[i]; ++i) {
+        if (rel[i] == '%' && isxdigit((unsigned char)rel[i + 1]) && isxdigit((unsigned char)rel[i + 2])) {
+            char hx[3] = {rel[i + 1], rel[i + 2], 0};
+            char d = (char)strtol(hx, NULL, 16);
             /* %00 must not truncate the path; %5C is a Windows
              * separator, and entry names normalize '\\' to '/'. */
-            out[o++] = !dec ? '_' : dec == '\\' ? '/' : dec;
+            dec[o++] = !d ? '_' : d == '\\' ? '/' : d;
             i += 2;
         } else {
             /* Windows-style href ("Text\ch1.xhtml") must match the
              * normalized entry name, like picco_zip_name_normalize. */
-            out[o++] = tmp[i] == '\\' ? '/' : tmp[i];
+            dec[o++] = rel[i] == '\\' ? '/' : rel[i];
         }
     }
-    out[o] = '\0';
+    dec[o] = '\0';
+    if (dec[0] == '/') {
+        strlcpy(out, dec + 1, cap);
+    } else {
+        strlcpy(out, dir, cap);
+        strlcat(out, dec, cap);
+    }
     /* Collapse "." and ".." segments properly (OEBPS/pkg/../text -> OEBPS/text). */
     char norm[512];
     size_t no = 0;
