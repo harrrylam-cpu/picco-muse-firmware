@@ -456,3 +456,8 @@ enum picco_draw_draft_pick picco_draw_draft_pick(
         return PICCO_DRAW_DRAFT_PICK_UNKNOWN;
     return PICCO_DRAW_DRAFT_PICK_NONE;
 }
+
+bool picco_draw_draft_unseen(bool draft_checked, bool draft_exists)
+{
+    return !draft_checked && draft_exists;
+}

@@ -18781,15 +18781,26 @@ static int s_draw_last_x = -1, s_draw_last_y = -1;
 static bool s_draw_dirty;       /* canvas changed since save/load */
 static bool s_draw_draft_dirty; /* canvas differs from draft file */
 static bool s_draw_draft_unknown; /* draft exists, unreadable */
+static bool s_draw_draft_checked; /* probe ran / user resolved it */
+static bool draw_draft_exists(void)
+{
+    struct stat st;
+    return stat("/sdcard/drawings/.draft.pdr", &st) == 0 ||
+           stat("/sdcard/drawings/.draft.pdr.bak", &st) == 0;
+}
 static bool draw_draft_remove_checked(void)
 {
+    /* Unmounted stat() fails for every path, which read as "gone"
+     * and cleared the guard over a draft still on the card. */
+    if (!picco_sd_mounted()) { s_draw_draft_dirty = true; return false; }
     remove("/sdcard/drawings/.draft.pdr");
     remove("/sdcard/drawings/.draft.pdr.bak");
-    struct stat st;
-    bool gone = stat("/sdcard/drawings/.draft.pdr", &st) != 0 &&
-                stat("/sdcard/drawings/.draft.pdr.bak", &st) != 0;
+    bool gone = !draw_draft_exists();
     s_draw_draft_dirty = !gone;
-    if (gone) s_draw_draft_unknown = false;
+    if (gone) {
+        s_draw_draft_unknown = false;
+        s_draw_draft_checked = true;
+    }
     return gone;
 }
 static int64_t s_draw_clear_armed_until_us;
@@ -19146,6 +19157,16 @@ static void draw_draft_save(void)
     if (!s_draw_bits || !picco_sd_mounted() || s_draw_draft_unknown ||
         picco_usbdrive_state() != PICCO_USBDRIVE_OFF)
         return;
+    if (picco_draw_draft_unseen(s_draw_draft_checked,
+                                draw_draft_exists())) {
+        /* Pad opened with SD unmounted, so the stored draft was
+         * never shown; overwriting (or blank-removing) it here
+         * would lose that drawing. Protect it until Harry
+         * explicitly Saves or Clears. */
+        s_draw_draft_unknown = true;
+        return;
+    }
+    s_draw_draft_checked = true;
     enum picco_draw_draft_action act = picco_draw_draft_action(
         s_draw_draft_dirty, picco_draw_ink_count(s_draw_bits));
     if (act == PICCO_DRAW_DRAFT_NONE) return;
@@ -19189,6 +19210,7 @@ static void open_draw(void)
     if (!draw_ensure()) { toast("No memory for the drawing pad"); return; }
     if (!s_draw_dirty && !s_draw_draft_dirty &&
         picco_draw_ink_count(s_draw_bits) == 0 && picco_sd_mounted()) {
+        s_draw_draft_checked = true;
         /* Canonical first, .bak second: a crash mid-swap can park
          * the only draft copy in .bak. Try BOTH (parse only writes
          * the canvas on success, so a failed canonical leaves the
@@ -19254,6 +19276,14 @@ static void open_draw(void)
             s_draw_draft_unknown = true;
             break;
         }
+    } else if (picco_sd_mounted() &&
+               picco_draw_draft_unseen(s_draw_draft_checked,
+                                       draw_draft_exists())) {
+        /* Canvas already has ink (drawn while SD was unmounted)
+         * and a stored draft was never shown: keep it, and say
+         * how to resolve instead of silently not draft-saving. */
+        s_draw_draft_unknown = true;
+        toast("Kept old draft: Save or Clear");
     }
     s_draw_gallery = false;
     s_draw_page = 0;   /* gallery re-entry: newest first, page 1 */
@@ -19313,6 +19343,7 @@ static void draw_save(void)
     free(out);
     if (ok && rename(part, path) == 0) {
         s_draw_dirty = false;
+        s_draw_draft_checked = true;  /* explicit Save resolves */
         draw_draft_remove_checked();
         toast("Saved! Dash loves it");
     } else { remove(part); toast("Couldn't save the drawing"); }
@@ -19338,6 +19369,7 @@ static void draw_load(const char *name)
     if (read_ok && picco_draw_parse(buf, got, s_draw_bits)) {
         s_draw_gallery = false;
         s_draw_dirty = false;
+        s_draw_draft_checked = true;  /* explicit Load resolves */
         /* Loaded drawing replaces the draft: stale draft must not
          * resurrect over it later. */
         if (picco_usbdrive_state() == PICCO_USBDRIVE_OFF) {
@@ -19401,7 +19433,26 @@ static void draw_action(int row)
             toast("USB drive is on: eject it first");
             break;
         }
-        if (!s_draw_bits || picco_draw_ink_count(s_draw_bits) == 0) {
+        if (s_draw_bits && picco_draw_ink_count(s_draw_bits) == 0 &&
+            (s_draw_draft_unknown ||
+             (picco_sd_mounted() &&
+              picco_draw_draft_unseen(s_draw_draft_checked,
+                                      draw_draft_exists())))) {
+            /* Blank canvas but a kept draft behind it: Clear is
+             * the explicit discard, so it takes the same two
+             * taps as clearing ink instead of "already fresh". */
+            if (now >= s_draw_clear_armed_until_us) {
+                s_draw_clear_armed_until_us = now + 4000000;
+                toast("Tap again to discard kept draft");
+            } else {
+                s_draw_clear_armed_until_us = 0;
+                s_draw_dirty = false;
+                s_draw_draft_checked = true;
+                s_draw_draft_unknown = false;
+                draw_draft_remove_checked();
+                toast("Fresh page!");
+            }
+        } else if (!s_draw_bits || picco_draw_ink_count(s_draw_bits) == 0) {
             s_draw_dirty = false;
             toast("Already a fresh page");
         } else if (now >= s_draw_clear_armed_until_us) {
@@ -19411,6 +19462,8 @@ static void draw_action(int row)
             s_draw_clear_armed_until_us = 0;
             picco_draw_clear(s_draw_bits);
             s_draw_dirty = false;
+            s_draw_draft_checked = true;  /* explicit Clear */
+            s_draw_draft_unknown = false;
             draw_draft_remove_checked();
             s_draw_last_x = -1;
             toast("Fresh page!");
@@ -19630,7 +19683,10 @@ static void hub_drag_impl(int x, int y, bool down)
     s_draw_last_y = cy;
     s_draw_dirty = true;
     s_draw_draft_dirty = true;
-    s_draw_draft_unknown = false;  /* user chose a new canvas */
+    /* A stroke chooses a new canvas only over a draft Harry has
+     * seen (checked); an unseen kept draft stays protected until
+     * an explicit Save or Clear. */
+    if (s_draw_draft_checked) s_draw_draft_unknown = false;
     s_draw_clear_armed_until_us = 0;
     request_draw();
 }

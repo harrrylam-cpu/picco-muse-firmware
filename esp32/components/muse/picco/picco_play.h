@@ -142,6 +142,14 @@ enum picco_draw_draft_pick picco_draw_draft_pick(
     enum picco_draw_draft_file_state canonical,
     enum picco_draw_draft_file_state bak);
 
+/* Unseen-draft guard: the restore probe only runs with SD mounted
+ * on a blank canvas, so opening the pad during USB drive mode (or
+ * card out) and drawing leaves any stored draft never shown.
+ * While unchecked, an existing draft file blocks the pause save
+ * from overwriting it; only the probe itself or an explicit
+ * Save/Clear/Load marks the draft checked. */
+bool picco_draw_draft_unseen(bool draft_checked, bool draft_exists);
+
 #ifdef __cplusplus
 }
 #endif

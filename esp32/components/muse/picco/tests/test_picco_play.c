@@ -277,6 +277,16 @@ int main(void)
                                  PICCO_DRAW_DRAFT_FILE_ABSENT) ==
            PICCO_DRAW_DRAFT_PICK_UNKNOWN);
 
+    /* Unseen draft: opening the pad with SD unmounted (USB drive
+     * on / card out) skips the restore probe; drawing then
+     * remounting must not let the next pause overwrite the old
+     * never-shown draft. Only a checked probe (or an explicit
+     * Save/Clear/Load) clears the guard. */
+    assert(picco_draw_draft_unseen(false, true));
+    assert(!picco_draw_draft_unseen(false, false));
+    assert(!picco_draw_draft_unseen(true, true));
+    assert(!picco_draw_draft_unseen(true, false));
+
     printf("picco_play: all tests pass\n");
     return 0;
 }
