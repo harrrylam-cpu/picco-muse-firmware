@@ -3264,6 +3264,7 @@ static uint32_t s_news_dirty_since_s = 0;
 static bool s_news_retry_prepend;    /* Retry replays a prepend, not a replace */
 static bool s_news_retry_append;
 static int s_news_topup_attempts = 0; /* chain cap per open (dup replies) */
+static int64_t s_news_topup_blocked_until_us = 0; /* zero-added backoff */
 static int64_t s_news_archive_epoch = 0; /* last fresh batch landed */
 /* Two-lane read state (Harry: RSS read/not-read, Dash News
  * content): headline hashes in read order, persisted on SD.
@@ -24411,9 +24412,15 @@ static bool news_merge_into_archive(const char *body, bool prepend,
             free(scratch);
         }
     }
-    else
+    else {
+        /* first_included counts archive articles written, so
+         * total - first_included is genuinely new articles landed
+         * (0 for a dup-only batch or a byte-full archive). */
         total = picco_news_merge(tmp, NEWS_ARCHIVE_MAX, s_news_archive,
-                                 src, PICCO_NEWS_MAX_ARTICLES, NULL);
+                                 src, PICCO_NEWS_MAX_ARTICLES,
+                                 &first_included);
+        added = total - first_included;
+    }
     free(stamped);
     if (total <= 0 || !tmp[0]) { free(tmp); return false; }
     if (!news_themed()) {
@@ -24438,9 +24445,19 @@ static bool news_merge_into_archive(const char *body, bool prepend,
      * must not make a Trivia archive look like fresh news. */
     time_t now = time(nullptr);
     /* Never stamp fresh over a purge-to-zero merge: the empty
-     * archive must look stale so the next open fetches. */
+     * archive must look stale so the next open fetches. A
+     * zero-added append (dup-only batch, or archive byte-full
+     * before the 200 cap) must not stamp fresh either: it kept
+     * the archive forever un-stale while the awake top-up tick
+     * refetched every 3 minutes, landing nothing. Back automatic
+     * top-ups off instead; the stale prepend path stays open. */
+    if (!prepend && added <= 0)
+        s_news_topup_blocked_until_us =
+            esp_timer_get_time() + 1800000000LL;   /* 30 min */
+    else if (!prepend)
+        s_news_topup_blocked_until_us = 0;
     if (!news_themed() && total > 0 && now > 1700000000 &&
-        (!prepend || first_included > 0))
+        (prepend ? first_included > 0 : added > 0))
         s_news_archive_epoch = (int64_t)now;
     s_news_total = total;
     if (first_included_out) *first_included_out = first_included;
@@ -24589,6 +24606,7 @@ static void news_maybe_prefetch(void)
 {
     if (!s_news_mode || !news_ensure_archive() || !s_news_archive[0]) return;
     if (s_news_topup_attempts >= 20) return;
+    if (esp_timer_get_time() < s_news_topup_blocked_until_us) return;
     picco_muse_state_t ms = {};
     picco_muse_get_state(&ms);
     int total = news_archive_count();
@@ -57267,7 +57285,7 @@ static bool hub_tick_inner(void)
             if (picco_news_stale((int64_t)time(nullptr),
                                  s_news_archive_epoch, 1500))
                 news_start_prepend(true) /* jump to newest (Harry) */;
-            else
+            else if (now_us >= s_news_topup_blocked_until_us)
                 news_start_topup();
         }
     }

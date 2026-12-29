@@ -400,6 +400,18 @@ int main(void)
         n = picco_news_merge(out, sizeof(out), cached, fresh, 100, &fi);
         assert(n == 4 && fi == 3);
         assert(strstr(out, "Second newest headline") == out);
+        /* Zero-added append (2026-12-29): a dup-only top-up batch
+         * lands nothing new -- n - fi == 0 is how the UI knows not
+         * to refresh the fresh epoch or chain another fetch. Same
+         * when the archive is byte-full before the count cap. */
+        n = picco_news_merge(out, sizeof(out), cached, cached, 100, &fi);
+        assert(n == 3 && fi == 3 && n - fi == 0);
+        {
+            char full[64];
+            n = picco_news_merge(full, sizeof(full), cached, fresh,
+                                 100, &fi);
+            assert(n == fi && n - fi == 0);
+        }
         /* Byte cap: whole articles only, never a torn tail */
         char small[80];
         n = picco_news_merge(small, sizeof(small), fresh, cached, 100, &fi);
