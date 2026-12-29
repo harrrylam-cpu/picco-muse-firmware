@@ -1,4 +1,4 @@
-#include "../picco_newsresume.h"
+#include "../picco_newsresume.c"  /* out-of-line span/date (2b) */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

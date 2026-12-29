@@ -1,7 +1,7 @@
 /* Host tests for picco_store_text.h. Not built into firmware.
  *   cc -Wall -Wextra -Werror -I.. test_picco_store_text.c -o /tmp/t && /tmp/t
  */
-#include "picco_store_text.h"
+#include "../picco_store_text.c"  /* out-of-line bak_restore (2b) */
 
 #include <stdio.h>
 #include <string.h>

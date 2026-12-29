@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "../picco_formats_parse.h"
+#include "../picco_formats_parse.c"  /* out-of-line helpers (2b) */
 
 struct kept_pages {
     const char *names[4];

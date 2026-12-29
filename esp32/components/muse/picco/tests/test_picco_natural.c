@@ -1,4 +1,4 @@
-#include "../picco_natural.h"
+#include "../picco_natural.c"  /* out-of-line cmp (2b) */
 #include <assert.h>
 #include <stdio.h>
 

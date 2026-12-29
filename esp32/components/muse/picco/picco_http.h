@@ -79,43 +79,10 @@ static inline bool picco_http_is_redirect(esp_http_client_handle_t c)
 
 /* esp_http_client_open() never follows redirects by itself (only perform()
  * does). Open, follow up to 5 of them, and return the final status (or -1). */
-static inline int picco_http_open_follow(esp_http_client_handle_t c)
-{
-    /* An https start must stay https across redirects: catalogs and other
-     * unsigned bodies have no sha to catch a silent downgrade to http. */
-    char scheme[16] = "";
-    /* Case-insensitive: an "HTTPS://" start (accepted by the URL
-     * validators) must get the same downgrade protection, and a
-     * redirect back to "HTTPS://" is not a downgrade. */
-    bool started_https = esp_http_client_get_url(c, scheme, sizeof(scheme)) == ESP_OK &&
-                         strncasecmp(scheme, "https://", 8) == 0;
-    /* One shared drain budget for every hop: redirect bodies are
-     * small and arrive at once when the server is honest. */
-    int64_t flush_deadline_us = picco_http_deadline_in_ms(10000);
-    for (int i = 0; i < 6; ++i) {
-        if (esp_http_client_open(c, 0) != ESP_OK) return -1;
-        esp_http_client_fetch_headers(c);
-        if (esp_http_client_get_status_code(c) == 0) {   /* header fetch failed/timed out */
-            esp_http_client_close(c);
-            return -1;
-        }
-        if (!picco_http_is_redirect(c)) return esp_http_client_get_status_code(c);
-        if (esp_http_client_set_redirection(c) != ESP_OK) {   /* 3xx without Location */
-            picco_http_flush_bounded(c, flush_deadline_us);
-            esp_http_client_close(c);
-            return -1;
-        }
-        if (started_https) {
-            scheme[0] = '\0';
-            if (esp_http_client_get_url(c, scheme, sizeof(scheme)) != ESP_OK ||
-                strncasecmp(scheme, "https://", 8) != 0) {
-                picco_http_flush_bounded(c, flush_deadline_us);
-                esp_http_client_close(c);
-                return -1;
-            }
-        }
-        picco_http_flush_bounded(c, flush_deadline_us);
-        esp_http_client_close(c);
-    }
-    return -1;
+#ifdef __cplusplus
+extern "C" {
+#endif
+int picco_http_open_follow(esp_http_client_handle_t c);  /* out-of-line: one copy, see .c (step 2b) */
+#ifdef __cplusplus
 }
+#endif

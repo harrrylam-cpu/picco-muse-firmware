@@ -225,6 +225,9 @@ if(CONFIG_MUSE_ENABLED)
                              "picco/picco_dashworld.c"
                              "picco/picco_play.c" "picco/picco_focus.c" "picco/picco_qol.c"
                              "picco/picco_textnorm.c" "picco/picco_heavy.c"
+                             "picco/picco_natural.c" "picco/picco_newsresume.c"
+                             "picco/picco_formats_parse.c" "picco/picco_store_text.c"
+                             "picco/picco_http.c"
                              "picco/picco_ui.cpp")
         endif()
     elseif(CONFIG_MUSE_BOARD_WAVESHARE_S3_216)

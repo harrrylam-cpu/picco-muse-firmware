@@ -133,28 +133,13 @@ static inline picco_bak_t picco_bak_decide(bool main_ok, long main_size,
 
 /* Restore path.bak when needed. False = BLOCK: do not append,
  * rewrite, or export over the stranded history. */
-static inline bool picco_bak_restore(const char *path)
-{
-    char bak[224];
-    if (!path || snprintf(bak, sizeof(bak), "%s.bak", path) >=
-                     (int)sizeof(bak))
-        return false;
-    struct stat st, bst;
-    errno = 0;
-    bool main_ok = stat(path, &st) == 0 && S_ISREG(st.st_mode);
-    bool main_absent = errno == ENOENT;
-    errno = 0;
-    bool bak_ok = stat(bak, &bst) == 0 && S_ISREG(bst.st_mode);
-    bool bak_absent = errno == ENOENT;
-    picco_bak_t v = picco_bak_decide(
-        main_ok, main_ok ? (long)st.st_size : 0, main_absent,
-        bak_ok, bak_ok ? (long)bst.st_size : 0, bak_absent);
-    if (v == PICCO_BAK_RESTORE) {
-        if (main_ok) remove(path);   /* empty canonical */
-        return rename(bak, path) == 0;
-    }
-    return v != PICCO_BAK_BLOCK;
+#ifdef __cplusplus
+extern "C" {
+#endif
+bool picco_bak_restore(const char *path);  /* out-of-line: one copy, see .c (step 2b) */
+#ifdef __cplusplus
 }
+#endif
 
 /* ENOENT-vs-unknown probe (census bundle A): a transient SD error
  * must never read as "absent/empty", or the next rewrite replaces
