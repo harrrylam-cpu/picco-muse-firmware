@@ -3723,10 +3723,14 @@ esp_err_t picco_fmt_jpeg_file_bw1(const char *path, uint8_t *bw1)
     if (!head) { fclose(f); return ESP_ERR_NO_MEM; }
     size_t hn = fread(head, 1, 32768, f);
     bool jpeg = hn >= 2 && head[0] == 0xFF && head[1] == 0xD8;
-    int ori = jpeg ? picco_jpeg_exif_orientation(head, hn) : 1;
+    /* 0 = walk cut off by the 32 KB head (EXIF APP1 with thumbnail,
+     * or EXIF after a large ICC segment): orientation unknown, so
+     * refuse and let the gray path reorient from the whole file
+     * instead of rendering a sideways page upright here. */
+    int ori = jpeg ? picco_jpeg_exif_orientation_head(head, hn) : 1;
     free(head);
     if (!jpeg) { fclose(f); return ESP_ERR_NOT_SUPPORTED; }
-    if (ori > 1) { fclose(f); return ESP_ERR_NOT_SUPPORTED; }
+    if (ori != 1) { fclose(f); return ESP_ERR_NOT_SUPPORTED; }
     fseek(f, 0, SEEK_SET);
     const size_t pool_sz = 32 * 1024;
     void *pool = heap_caps_malloc(pool_sz,

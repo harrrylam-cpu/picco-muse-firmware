@@ -1265,10 +1265,16 @@ static inline bool picco_zip64_extra(const uint8_t *extra, size_t elen,
 }
 
 /* EXIF orientation (1-8) from a JPEG's APP1 segment, 1 when absent
- * or unparsable. Phone-photo pages in a CBZ/folder are stored
- * sideways with orientation 6/8; tjpgd ignores EXIF, so they showed
- * rotated. Walks header segments like picco_fmt_image_decodable. */
-static inline int picco_jpeg_exif_orientation(const uint8_t *img, size_t len)
+ * or unparsable, 0 when the buffer ends before the walk settles it
+ * (a segment reaching past the buffer, or no SOS seen yet): a head-
+ * only caller must not read that 0 as "upright", because a camera
+ * EXIF APP1 with thumbnail, or EXIF after a large ICC APP2, sits
+ * past a 32 KB head and the page is stored sideways. Phone-photo
+ * pages in a CBZ/folder carry orientation 6/8; tjpgd ignores EXIF,
+ * so they showed rotated. Walks header segments like
+ * picco_fmt_image_decodable. */
+static inline int picco_jpeg_exif_orientation_head(const uint8_t *img,
+                                                    size_t len)
 {
     if (!img || len < 4 || img[0] != 0xFF || img[1] != 0xD8) return 1;
     size_t i = 2;
@@ -1276,13 +1282,14 @@ static inline int picco_jpeg_exif_orientation(const uint8_t *img, size_t len)
         if (img[i] != 0xFF) return 1;
         size_t j = i + 1;
         while (j < len && img[j] == 0xFF) j++;
-        if (j >= len) return 1;
+        if (j >= len) return 0;   /* marker cut off by the buffer */
         uint8_t m = img[j];
         if (m == 0xDA || m == 0xD9) return 1;   /* scan/end: no EXIF */
         if (m == 0x01 || (m >= 0xD0 && m <= 0xD8)) { i = j + 1; continue; }
-        if (j + 2 >= len) return 1;
+        if (j + 2 >= len) return 0;   /* segment length cut off */
         size_t seg = ((size_t)img[j + 1] << 8) | img[j + 2];
-        if (seg < 2 || j + 1 + seg > len) return 1;
+        if (seg < 2) return 1;
+        if (j + 1 + seg > len) return 0;   /* segment past the buffer */
         const uint8_t *d = img + j + 3;         /* segment payload */
         size_t dn = seg - 2;
         if (m == 0xE1 && dn >= 14 && !memcmp(d, "Exif\0\0", 6)) {
@@ -1319,7 +1326,14 @@ static inline int picco_jpeg_exif_orientation(const uint8_t *img, size_t len)
         }
         i = j + 1 + seg;
     }
-    return 1;
+    return 0;   /* buffer ended before SOS: EXIF may still follow */
+}
+
+/* Whole-file form: an unsettled walk is just "no EXIF found". */
+static inline int picco_jpeg_exif_orientation(const uint8_t *img, size_t len)
+{
+    int ori = picco_jpeg_exif_orientation_head(img, len);
+    return ori > 0 ? ori : 1;
 }
 
 /* <pre> handling for html_to_text: verse, plays, letters and code in

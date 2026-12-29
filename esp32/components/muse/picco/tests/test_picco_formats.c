@@ -694,6 +694,29 @@ int main(void)
         exif_bad[16] = 200; exif_bad[17] = 0;
         exif_bad[18] = 0; exif_bad[19] = 0;         /* IFD past segment */
         assert(picco_jpeg_exif_orientation(exif_bad, sizeof(exif_bad)) == 1);
+        /* Head-limited walk: 0 = unsettled, never read as upright.
+         * A camera EXIF APP1 (with thumbnail) or EXIF behind a
+         * large ICC APP2 sits past the bw1 path's 32 KB head; the
+         * old parse returned 1 there and the strip path rendered
+         * the sideways page upright, blocking the gray reorient. */
+        assert(picco_jpeg_exif_orientation_head(exif_le,
+                                                sizeof(exif_le)) == 6);
+        assert(picco_jpeg_exif_orientation_head(exif_le, 10) == 0);
+        /* APP2 segment reaching past the buffer: EXIF may follow. */
+        static const uint8_t icc_head[] = {
+            0xFF, 0xD8, 0xFF, 0xE2, 0x9C, 0x40, 'I', 'C', 'C', '_'};
+        assert(picco_jpeg_exif_orientation_head(icc_head,
+                                                sizeof(icc_head)) == 0);
+        assert(picco_jpeg_exif_orientation(icc_head,
+                                           sizeof(icc_head)) == 1);
+        /* SOS reached with no EXIF: settled upright. */
+        static const uint8_t sos_head[] = {
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 'J', 'F',
+            0xFF, 0xDA, 0x00, 0x08};
+        assert(picco_jpeg_exif_orientation_head(sos_head,
+                                                sizeof(sos_head)) == 1);
+        /* Buffer ends right after a complete segment, before SOS. */
+        assert(picco_jpeg_exif_orientation_head(sos_head, 8) == 0);
     }
 
     /* <pre> verse/code: line breaks and indent survive conversion,
