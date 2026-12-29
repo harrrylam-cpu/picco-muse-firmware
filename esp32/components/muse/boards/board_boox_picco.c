@@ -49,6 +49,7 @@
 #include "picco/picco_hw.h"
 #include "picco/picco_input.h"
 #include "picco/picco_power.h"
+#include "picco/picco_sleep_policy.h"
 
 #define SCREEN_W 480
 #define SCREEN_H 800
@@ -1614,7 +1615,10 @@ static esp_err_t init(void)
         /* Quiet timer wakes (hourly sync/OTA) stay dark: apply 0 but keep
          * the restored level in s_fl_brightness so picco_frontlight_get
          * still reports Harry's level for the next interactive start. */
-        bool quiet_wake = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER;
+        /* Sole-cause timer only, matching the hub: Power+timer
+         * together is Harry waking it, so the light comes up. */
+        bool quiet_wake = picco_sleep_quiet_timer_wake(
+            esp_sleep_get_wakeup_causes(), 1u << ESP_SLEEP_WAKEUP_TIMER);
         /* Ramp like every other apply: full brightness in one step
          * at boot (Wi-Fi + SD inrush still to come) is a brownout
          * risk on battery. Caller holds the I2C lock here. */

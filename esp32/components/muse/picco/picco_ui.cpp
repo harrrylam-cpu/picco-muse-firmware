@@ -54282,8 +54282,9 @@ void picco_hub_setup(App &app)
          * (picco_power.h) instead of leaving the escape page dark
          * whenever saved was >= 30. */
         int safe_bri = picco_safe_frontlight_level(
-            bri, (esp_sleep_get_wakeup_causes() &
-                  (1u << ESP_SLEEP_WAKEUP_TIMER)) != 0);
+            bri, picco_sleep_quiet_timer_wake(
+                     esp_sleep_get_wakeup_causes(),
+                     1u << ESP_SLEEP_WAKEUP_TIMER));
         if (safe_bri) picco_frontlight_apply_temp((uint8_t)safe_bri, warm);
     } else {
         load_ui_state();
@@ -54291,7 +54292,8 @@ void picco_hub_setup(App &app)
          * re-lighting here would burn the frontlight through every
          * hourly sync/OTA. The loop-guard branch below re-applies if
          * this turns into a normal interactive start after all. */
-        if (!(esp_sleep_get_wakeup_causes() & (1u << ESP_SLEEP_WAKEUP_TIMER)))
+        if (!picco_sleep_quiet_timer_wake(esp_sleep_get_wakeup_causes(),
+                                          1u << ESP_SLEEP_WAKEUP_TIMER))
             apply_light_switch(s_last_slide_sw);
         refresh_counts();
     }
@@ -54302,8 +54304,11 @@ void picco_hub_setup(App &app)
      * loop (a timer left armed), so start normally instead of sleeping again. */
     static RTC_NOINIT_ATTR uint32_t s_twake_magic, s_twake_count;
     static RTC_NOINIT_ATTR int64_t s_twake_first_us;
-    bool timer_wake = (esp_sleep_get_wakeup_causes() &
-                       (1u << ESP_SLEEP_WAKEUP_TIMER)) != 0;
+    /* Sole-cause timer only: a Power press coinciding with the
+     * timer (both cause bits) is Harry waking it, not a quiet wake
+     * (picco_sleep_policy.h). */
+    bool timer_wake = picco_sleep_quiet_timer_wake(
+        esp_sleep_get_wakeup_causes(), 1u << ESP_SLEEP_WAKEUP_TIMER);
     app.on(ACT_PICCO_BACK, on_back);
     app.on(ACT_PICCO_HOME, on_home);
     app.on(ACT_PICCO_ASSIST, on_assist);

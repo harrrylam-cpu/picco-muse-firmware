@@ -126,6 +126,14 @@ int main(void)
     assert(!picco_sleep_quiet_ota_fallback(true, false, 90, 4000, true));
     assert(picco_sleep_quiet_cap_s(false) == 600);
     assert(picco_sleep_quiet_cap_s(true) == 1200);
+    /* Quiet timer wake: timer must be the sole cause. A Power
+     * (ext0) press coinciding with the timer sets both bits and
+     * must start interactively, not swallow Harry's press. */
+    assert(picco_sleep_quiet_timer_wake(1u << 3, 1u << 3));
+    assert(!picco_sleep_quiet_timer_wake((1u << 3) | (1u << 2), 1u << 3));
+    assert(!picco_sleep_quiet_timer_wake(1u << 2, 1u << 3));
+    assert(!picco_sleep_quiet_timer_wake(0, 1u << 3));
+    assert(!picco_sleep_quiet_timer_wake(0, 0));
     puts("sleep policy ok");
     return 0;
 }

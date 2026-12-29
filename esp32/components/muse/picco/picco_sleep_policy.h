@@ -143,6 +143,19 @@ static inline uint64_t picco_sleep_final_wake_us(bool safe_mode,
     return policy_us;
 }
 
+/* A quiet timer wake only when the timer is the SOLE wake cause.
+ * The armed sources are the timer and Power (ext0): a Power press
+ * landing as the timer fires sets both cause bits, and classifying
+ * that as a quiet wake swallows Harry's waking press -- the device
+ * stays dark on the sleep screen and he has to press again, the
+ * "wake button randomly doesn't work" failure. Any extra cause
+ * means someone/something woke it: start interactively. */
+static inline bool picco_sleep_quiet_timer_wake(uint32_t causes,
+                                                uint32_t timer_bit)
+{
+    return timer_bit != 0 && causes == timer_bit;
+}
+
 /* Hard cap on one quiet wake's work (OTA install excluded: it has
  * its own download deadline and must not be cut mid-flash). */
 static inline int picco_sleep_quiet_cap_s(bool plugged)
