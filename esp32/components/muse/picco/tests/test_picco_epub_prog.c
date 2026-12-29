@@ -169,6 +169,31 @@ int main(void)
     assert(picco_epub_page_turn(0, 0, 500000, true, false) ==
            PICCO_PAGE_ADVANCE);         /* 0 chars never finishes */
 
+    /* Truncated verdict: a cap finalize (too large / partial first
+     * chapter) leaves no trace in the meta state -- only the .trunc
+     * sidecar records it, and only once complete (a crash between
+     * sidecar write and rename leaves it beside a partial that may
+     * still finalize whole). Without this, a cap-truncated book
+     * reported untruncated and paging past its end marked it
+     * finished for Delete-all-read. */
+    {
+        picco_epub_prog_t whole = {.spine_total = 6, .next_spine = 6,
+                                   .chapters = 6, .complete = true};
+        assert(!picco_epub_prog_truncated(&whole, true, false));
+        assert(picco_epub_prog_truncated(&whole, true, true));
+        assert(!picco_epub_prog_truncated(&whole, false, true));
+        assert(!picco_epub_prog_truncated(NULL, false, true));
+        assert(picco_epub_prog_truncated(NULL, true, true));
+        whole.spine_missing = 1;
+        assert(picco_epub_prog_truncated(&whole, false, false));
+        whole.spine_missing = 0;
+        whole.pictures_capped = true;
+        assert(picco_epub_prog_truncated(&whole, true, false));
+        whole.pictures_capped = false;
+        whole.manifest_capped = true;
+        assert(picco_epub_prog_truncated(&whole, true, false));
+    }
+
     /* End-to-end state walk, as the converter drives it: a
      * 6-chapter book, first chunk = chapters 1-2 (front matter +
      * chapter 1), resume halfway inside the partial cache, extend

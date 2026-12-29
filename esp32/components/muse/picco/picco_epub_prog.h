@@ -223,6 +223,23 @@ static inline size_t picco_epub_window_len_after_load(size_t old_len,
     return 0;
 }
 
+/* Is the converted book known-incomplete? Missing spine items and
+ * picture/manifest caps live in the meta state, but a cap finalize
+ * (too large, or a partial first chapter kept whole) does not: only
+ * the <cache>.trunc sidecar records it. The sidecar counts only
+ * once complete -- finalize writes it before the rename, so a crash
+ * in between leaves it beside a partial that may still finalize
+ * whole (which removes it). Reporting a cap-truncated book as
+ * untruncated let paging past its end mark it finished. */
+static inline bool picco_epub_prog_truncated(const picco_epub_prog_t *s,
+                                             bool complete,
+                                             bool trunc_sidecar)
+{
+    if (complete && trunc_sidecar) return true;
+    return s && (s->spine_missing > 0 || s->pictures_capped ||
+                 s->manifest_capped);
+}
+
 typedef enum {
     PICCO_PAGE_ADVANCE = 0,  /* next page exists in converted text */
     PICCO_PAGE_WAIT,         /* converted end, more book still converting */

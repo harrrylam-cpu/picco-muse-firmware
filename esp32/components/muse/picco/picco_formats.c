@@ -1252,8 +1252,13 @@ static void epub_cache_paths(const char *src, char *dst, size_t dst_cap,
     if (staging) { strlcpy(staging, dst, staging_cap); strlcat(staging, ".chap", staging_cap); }
 }
 
+/* dst is the complete-cache path: a cap finalize records its
+ * truncation only in the <dst>.trunc sidecar, never in the meta
+ * state, so every info path must consult it (picco_fmt_prog_info
+ * did; open/background paths did not, and a cap-truncated book
+ * paged to its end marked itself finished). */
 static void epub_info_fill(const picco_epub_prog_t *st, bool complete,
-                           picco_fmt_prog_info_t *info)
+                           const char *dst, picco_fmt_prog_info_t *info)
 {
     if (!info) return;
     memset(info, 0, sizeof(*info));
@@ -1265,7 +1270,15 @@ static void epub_info_fill(const picco_epub_prog_t *st, bool complete,
     info->converted_bytes = st ? st->bytes : 0;
     info->est_total = st ? picco_epub_prog_est_total(st) : 0;
     if (complete) info->est_total = info->converted_bytes;
-    info->truncated = st && (st->spine_missing > 0 || st->pictures_capped || st->manifest_capped);
+    bool trunc_sidecar = false;
+    if (complete && dst) {
+        char tp[112];
+        snprintf(tp, sizeof(tp), "%s.trunc", dst);
+        struct stat ts;
+        trunc_sidecar = stat(tp, &ts) == 0;
+    }
+    info->truncated = picco_epub_prog_truncated(st, complete,
+                                                trunc_sidecar);
     info->spine_done = st ? st->next_spine : 0;
     info->spine_total = st ? st->spine_total : 0;
 }
@@ -1786,7 +1799,7 @@ static esp_err_t epub_convert_until_locked(const char *src, epub_mode_t mode,
         epub_meta_load(s->meta, &st, NULL, 0, NULL);
         st.bytes = (uint32_t)dst_st.st_size;
         if (st.spine_total > 0) st.next_spine = st.spine_total;
-        epub_info_fill(&st, true, info);
+        epub_info_fill(&st, true, s->dst, info);
         if (out_path) strlcpy(out_path, s->dst, out_cap);
         free(s);
         return ESP_OK;
@@ -1830,7 +1843,7 @@ static esp_err_t epub_convert_until_locked(const char *src, epub_mode_t mode,
             if (r == EPUB_ITEM_COMMITTED) {
                 if (progress) {
                     picco_fmt_prog_info_t pi;
-                    epub_info_fill(&s->st, false, &pi);
+                    epub_info_fill(&s->st, false, s->dst, &pi);
                     progress(ctx, &pi);
                 }
                 continue;
@@ -1856,7 +1869,7 @@ static esp_err_t epub_convert_until_locked(const char *src, epub_mode_t mode,
         }
     } else {   /* EPUB_MODE_REST: background / on-demand extension */
         if (s->st.attempts >= PICCO_EPUB_PROG_MAX_ATTEMPTS && !urgent) {
-            epub_info_fill(&s->st, false, info);   /* stalled */
+            epub_info_fill(&s->st, false, s->dst, info);   /* stalled */
             if (out_path) strlcpy(out_path, s->prog, out_cap);
             epub_sess_close(s);
             return ESP_OK;
@@ -1884,7 +1897,7 @@ static esp_err_t epub_convert_until_locked(const char *src, epub_mode_t mode,
             if (r == EPUB_ITEM_COMMITTED) {
                 if (progress) {
                     picco_fmt_prog_info_t pi;
-                    epub_info_fill(&s->st, false, &pi);
+                    epub_info_fill(&s->st, false, s->dst, &pi);
                     progress(ctx, &pi);
                 }
                 if (!urgent) vTaskDelay(pdMS_TO_TICKS(30));
@@ -1913,13 +1926,13 @@ static esp_err_t epub_convert_until_locked(const char *src, epub_mode_t mode,
         }
         if (progress && err == ESP_OK) {
             picco_fmt_prog_info_t pi;
-            epub_info_fill(&s->st, finalized, &pi);
+            epub_info_fill(&s->st, finalized, s->dst, &pi);
             progress(ctx, &pi);
         }
     }
 
     if (err == ESP_OK) {
-        epub_info_fill(&s->st, finalized, info);
+        epub_info_fill(&s->st, finalized, s->dst, info);
         if (out_path)
             strlcpy(out_path, finalized ? s->dst : s->prog, out_cap);
     }
@@ -1987,7 +2000,7 @@ esp_err_t picco_fmt_open_cache(const char *src_path, size_t cover_offset,
         picco_epub_prog_t pst;
         memset(&pst, 0, sizeof(pst));
         if (stat(dst, &cs) == 0) pst.bytes = (uint32_t)cs.st_size;
-        epub_info_fill(&pst, true, info);
+        epub_info_fill(&pst, true, dst, info);
         if (info) info->truncated = trunc;
         strlcpy(out_path, dst, cap);
         return ESP_OK;
@@ -2021,7 +2034,7 @@ bool picco_fmt_prog_info(const char *src_path, picco_fmt_prog_info_t *info,
         epub_meta_load(meta, &st, NULL, 0, NULL);
         st.bytes = (uint32_t)cs.st_size;
         if (st.spine_total > 0) st.next_spine = st.spine_total;
-        epub_info_fill(&st, true, info);
+        epub_info_fill(&st, true, dst, info);
         if (info) {
             char tp[112];
             snprintf(tp, sizeof(tp), "%s.trunc", dst);
@@ -2037,7 +2050,7 @@ bool picco_fmt_prog_info(const char *src_path, picco_fmt_prog_info_t *info,
     if (st.bytes > 0 &&
         (stat(prog, &cs) != 0 || cs.st_size < (long)st.bytes))
         return false;   /* corrupt partial: no trustworthy prefix */
-    epub_info_fill(&st, false, info);
+    epub_info_fill(&st, false, dst, info);
     if (read_path) strlcpy(read_path, prog, cap);
     return true;
 }
