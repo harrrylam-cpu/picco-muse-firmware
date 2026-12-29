@@ -1,25 +1,25 @@
 dash briefing - Tue Dec 29, 2026,
-12:08 p.m. MST
+12:40 p.m. MST
 
-Hey Harry - dash here: Cuba asked the
-UN Security Council to stop more U.S.
-attacks, Washington defended its
-strikes, and no Council decision is
-verified; Metro Vancouver flooding
-runs Tuesday; Quebec outages passed
-116,000.
+Hey Harry - dash here: Gaza's toll
+reached 75,000; a Mocha strike toll
+rose to 28; a projectile exploded
+near a tanker off Iraq Tuesday;
+Quebec outages eased to about
+106,700 by noon Eastern.
 
 - RICHMOND/B.C.: Environment Canada's
   yellow coastal flooding warning
-  continues for Metro Vancouver:
-  moderate flooding possible Tuesday 9
-  a.m.-2 p.m. Pacific around the 11:07
-  a.m. 5.0-metre Vancouver high tide,
-  minor to moderate Wednesday
-  (Environment Canada). Vancouver
-  closed some downtown and South
-  Vancouver streets Tuesday, including
-  Oak St. south of Kent Ave. South
+  continues for Metro Vancouver,
+  including Richmond: moderate
+  flooding possible Tuesday 9 a.m.-2
+  p.m. Pacific around the 11:07 a.m.
+  5.0-metre Vancouver high tide, minor
+  to moderate Wednesday (Environment
+  Canada). Vancouver closed some
+  downtown and South Vancouver streets
+  Tuesday 10 a.m.-noon, including Oak
+  St. south of Kent Ave. South
   (CityNews Vancouver, CTV News).
 
 - CUBA: Cuba asked the UN Security
@@ -34,14 +34,15 @@ runs Tuesday; Quebec outages passed
   the strikes broke international law
   and urged diplomacy; no vote or
   decision was reported (UN News).
-  Cuba severed diplomatic relations
-  and will order American diplomats
-  out (AFP, The Guardian). The FAA
-  bar on U.S. airlines in Cuban
-  airspace runs to 2 p.m. Eastern
-  Tuesday (FAA); Canada recommended
-  its operators stay out through
-  Dec. 31.
+  Cuba severed relations and will
+  order American diplomats out (AFP).
+  The FAA
+  order barring U.S. airlines from
+  Cuban airspace ran to 2 p.m. Eastern
+  Tuesday (FAA); American Airlines
+  stays paused through Jan. 1
+  (Reuters). Canada recommended its
+  operators stay out through Dec. 31.
 
 - CANADA: Ottawa's highest advisory,
   avoid all Cuba travel, stands;
@@ -50,55 +51,61 @@ runs Tuesday; Quebec outages passed
   limited, do not count on evacuations
   (Global Affairs Canada). Global
   Affairs says 1,526 Canadians are
-  registered in Cuba, with no reports
-  of Canadians affected (Global News).
-  Canada, Brazil and Mexico jointly
-  oppose further military action
-  (Global Affairs Canada). In Quebec,
-  116,535 Hydro-Quebec addresses
-  were without power at about 10:20
-  a.m. Tuesday, up from about 71,000
-  earlier, nearly half in Mauricie, with 30-50 cm of
-  snow forecast in some regions and
-  gusts to 100 km/h (Hydro-Quebec,
-  Environment Canada, The Canadian
-  Press).
+  registered in Cuba, none reported
+  affected (Global News).
+  In Quebec, outages eased to 106,697
+  households by noon Eastern Tuesday,
+  down from over 120,000 late morning,
+  with about 500 Hydro-Quebec workers
+  restoring power (Global News).
+  In Montreal, a 36-year-old father,
+  his 1-year-old daughter and the
+  85-year-old driver died after a car
+  veered into Macdonald Park Monday;
+  police do not yet know why (CBC
+  News, The Canadian Press).
 
-- WORLD: Two tankers transiting Hormuz
-  were struck Monday off Oman (UKMTO,
-  Reuters). India says seafarer Tudar
-  Bellarmine Fernando died of injuries
-  from a drone attack on the Ocean
-  Freedom; its other 16 Indian crew
-  are safe (India's shipping
-  minister). Qatar's Nakilat says its
-  LNG carrier Bu Samra was damaged by
-  several unidentified objects Monday,
-  crew unhurt (Nakilat, Al Jazeera). A
-  U.S. aircraft destroyed an Iranian
-  sea drone suspected of mine-laying
-  Monday (CENTCOM, Reuters).
+- WORLD: An unidentified projectile
+  exploded near a tanker's starboard
+  side Tuesday 42 nautical miles south
+  of Iraq's Al Faw, with no damage,
+  casualties or environmental impact
+  reported (UKMTO, Reuters). UKMTO
+  also reported an outbound tanker
+  struck Monday off Khasab, Oman, its
+  fire extinguished, no casualties
+  (UKMTO, Reuters). India says
+  seafarer Tudar Bellarmine Fernando
+  died of injuries from a drone attack
+  on the Ocean Freedom; its other 16
+  Indian crew are safe (India's
+  shipping minister). In Yemen, the
+  Houthi-run health ministry says
+  Monday's strike on Mocha killed 28
+  and wounded 12, blaming Saudi
+  Arabia; a Saudi-backed government
+  official denied civilians were
+  targeted, and Reuters could not
+  independently verify the toll
+  (Reuters).
 
-- WORLD 2: Overnight Russian strikes
-  killed at least seven people and
-  injured 14 across Ukraine into
-  Tuesday (regional officials);
-  Ukraine's Air Force says 169 attack
-  drones were launched from Monday
-  evening and 130 were downed or
-  suppressed by 7:30 a.m. Tuesday.
-  Lavrov ruled out a permanent
-  ceasefire Monday (TASS, Reuters).
-  Zelenskyy says Russia is preparing a
-  strike of around 70 missiles on
-  energy and water systems this week
-  (Al Jazeera), and a 700-prisoner
-  swap is set for Dec. 30 (Reuters).
-  Putin apologized to Finland's
-  President Stubb Monday for a missile
-  entering Finnish airspace, blaming a
-  malfunction (The Canadian Press, CBC
-  News).
+- WORLD 2: Gaza's Health Ministry
+  said Monday the war death toll
+  reached 75,000, excluding deaths
+  from cold, malnutrition, disease,
+  severe weather or building collapse;
+  the 75,000th recorded death was
+  nurse Anwar Abu Riala, shot Monday
+  in northern Gaza City (AP, AFP).
+  Overnight Russian strikes killed at
+  least seven people and injured 14
+  across Ukraine into Tuesday
+  (regional officials); Ukraine's Air
+  Force says 169 attack drones were
+  launched from Monday evening and 130
+  were downed or suppressed by 7:30
+  a.m. Tuesday. A 700-prisoner swap is
+  set for Dec. 30 (Reuters).
 
 - TECH: Taiwan pushed back Tuesday on
   Trump's suggestions it is part of
@@ -109,9 +116,8 @@ runs Tuesday; Quebec outages passed
   law Jan. 1 unsigned (AP, Reuters).
   Singapore charged Megaspeed Monday
   over alleged illegal transfer of 576
-  Nvidia-chip servers worth about
-  US$161.84 million; court Feb. 22
-  (Reuters). Canadian Blood Services
+  Nvidia-chip servers (Reuters).
+  Canadian Blood Services
   asks walk-in donors to help after a
   Dec. 21 cyber incident took bookings
   offline (CBC News).
@@ -121,10 +127,8 @@ runs Tuesday; Quebec outages passed
   Chiaki Omigawa voicing Ruri Aoki
   (Shueisha, Kyoto Animation).
   Tsuburaya announced NEXT GRIDMAN
-  PROJECT, a fresh Gridman anime by
-  TriF Studio, not Studio Trigger,
-  with no date or format yet
-  (Tsuburaya Productions). KADOKAWA
+  PROJECT, by TriF Studio, no date
+  or format yet (Tsuburaya). KADOKAWA
   released a trailer Tuesday for the
   NIKKE: OVER ZONE manga, starting
   Jan. 27 (PR TIMES).
@@ -134,5 +138,5 @@ Tap one. - dash
 OPTIONS:
 1. New items
 2. Categories
-3. Cuba and Canada airspace
+3. Gaza, Yemen and Hormuz
 4. B.C. flooding and Quebec storm
