@@ -144,6 +144,15 @@ int main(void)
     assert(!picco_epub_window_serves(100000, 262144, 100500, 1000000)); /* back thin */
     assert(!picco_epub_window_serves(100000, 262144, 99999, 1000000));  /* outside */
     assert(picco_epub_window_serves(0, 5000, 4000, 5000));   /* whole book */
+    /* Load outcome: full read = new window, zero-byte failure
+     * keeps the old window, partial read invalidates it (the
+     * live buffer is already spliced; len 0 forces a reload). */
+    assert(picco_epub_window_len_after_load(262144, 262144, 262144) == 262144);
+    assert(picco_epub_window_len_after_load(262144, 0, 262144) == 262144);
+    assert(picco_epub_window_len_after_load(262144, 1000, 262144) == 0);
+    assert(!picco_epub_window_serves(100000,
+        picco_epub_window_len_after_load(262144, 1000, 262144),
+        150000, 1000000));
 
     /* Page turn at the converted end waits; only a complete,
      * untruncated book finishes. */

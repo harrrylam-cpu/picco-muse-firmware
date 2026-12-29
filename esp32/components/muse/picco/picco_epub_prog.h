@@ -208,6 +208,21 @@ static inline bool picco_epub_window_serves(size_t base, size_t len,
     return true;
 }
 
+/* Window length to keep after a load read got of want bytes into
+ * the live window buffer: a full read is the new window; a
+ * zero-byte failure never touched the buffer, so the old window
+ * still serves; a partial read spliced new bytes over the old
+ * window, so nothing may serve until a reload succeeds (len 0
+ * makes window_serves false and page-text retry the load). */
+static inline size_t picco_epub_window_len_after_load(size_t old_len,
+                                                      size_t got,
+                                                      size_t want)
+{
+    if (got >= want) return want;
+    if (got == 0) return old_len;
+    return 0;
+}
+
 typedef enum {
     PICCO_PAGE_ADVANCE = 0,  /* next page exists in converted text */
     PICCO_PAGE_WAIT,         /* converted end, more book still converting */

@@ -1148,13 +1148,22 @@ static bool doc_window_load(size_t offset)
     }
     if (!f) return false;
     bool ok = fseek(f, (long)base, SEEK_SET) == 0;
-    size_t got = ok ? fread(s_doc_buf, 1, want, f) : 0;
+    size_t got = 0;
+    while (ok && got < want) {
+        size_t n = fread(s_doc_buf + got, 1, want - got, f);
+        if (n == 0) break;
+        got += n;
+    }
     fclose(f);
     if (got < want) {
-        /* Short read (SD hiccup): keep the old window rather than
-         * present a torn page; the next turn retries the load. */
+        /* Short read (SD hiccup). The read lands in the live
+         * buffer, so a partial read has already overwritten the
+         * old window: invalidate it (len 0) so no torn page is
+         * served and the next page-text/turn retries the load.
+         * A zero-byte failure left the old window intact. */
         ESP_LOGW(TAG, "%s: window short read %u of %u at %u",
                  s_doc_path, (unsigned)got, (unsigned)want, (unsigned)base);
+        s_doc_len = picco_epub_window_len_after_load(s_doc_len, got, want);
         return false;
     }
     s_doc_buf[got] = '\0';
