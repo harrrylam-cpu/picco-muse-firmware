@@ -49,6 +49,26 @@ size_t picco_textnorm_utf8(const char *in, size_t len, char *out, size_t cap);
  * untouched books keep their exact saved offsets). */
 int picco_textnorm_needed(const char *in, size_t len);
 
+/* Plain-text books saved as UTF-16 (Windows Notepad "Unicode",
+ * many CJK .txt novels) carry a byte-order mark. Parsed as bytes,
+ * the BOM drew as junk and every non-ASCII character garbled.
+ * Returns 1 for a UTF-16LE BOM, -1 for UTF-16BE, 0 otherwise
+ * (no BOM, no guess: a BOM-less file stays on the byte path). */
+int picco_textnorm_utf16_bom(const char *in, size_t len);
+
+/* Exact UTF-8 length of transcoding a BOM-marked UTF-16 buffer
+ * (BOM excluded), or 0 when there is no UTF-16 BOM. */
+size_t picco_textnorm_utf16_len(const char *in, size_t len);
+
+/* Transcode BOM-marked UTF-16 to UTF-8 in out[0..cap),
+ * NUL-terminated when cap > 0, never split mid-sequence.
+ * Lone surrogates become '?', embedded NULs drop, a trailing
+ * odd byte (window cut mid-unit) is ignored. Returns bytes
+ * written, 0 when there is no UTF-16 BOM. The result still
+ * wants picco_textnorm_utf8 for glyph normalization. */
+size_t picco_textnorm_utf16_utf8(const char *in, size_t len,
+                                 char *out, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

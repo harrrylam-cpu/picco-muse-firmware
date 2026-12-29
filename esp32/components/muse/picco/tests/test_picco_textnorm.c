@@ -130,6 +130,37 @@ int main(void)
     /* Hyphenation point drops; double low line reads as =. */
     check("hy\xE2\x80\xA7phen a\xE2\x80\x97" "b", "hyphen a=b");
 
+    /* UTF-16 plain-text books: BOM-marked LE/BE transcode to UTF-8
+     * (CJK intact, BOM gone); no BOM means no guess. */
+    {
+        const char le[] = "\xFF\xFE" "H\0i\0 \0" "\x2D\x4E\x87\x65" "\n\0";
+        const char be[] = "\xFE\xFF" "\0H\0i\0 " "\x4E\x2D\x65\x87" "\0\n";
+        const char *want = "Hi \xE4\xB8\xAD\xE6\x96\x87\n";
+        char out[256];
+        assert(picco_textnorm_utf16_bom(le, sizeof(le) - 1) == 1);
+        assert(picco_textnorm_utf16_bom(be, sizeof(be) - 1) == -1);
+        assert(picco_textnorm_utf16_bom("Hi", 2) == 0);
+        assert(picco_textnorm_utf16_bom("\xFF", 1) == 0);
+        assert(picco_textnorm_utf16_len(le, sizeof(le) - 1) == strlen(want));
+        assert(picco_textnorm_utf16_utf8(le, sizeof(le) - 1, out,
+                                         sizeof(out)) == strlen(want));
+        assert(strcmp(out, want) == 0);
+        assert(picco_textnorm_utf16_utf8(be, sizeof(be) - 1, out,
+                                         sizeof(out)) == strlen(want));
+        assert(strcmp(out, want) == 0);
+        /* Surrogate pair, lone surrogate, embedded NUL, odd tail. */
+        const char mix[] = "\xFF\xFE" "\x3D\xD8\x00\xDE"  /* U+1F600 */
+                           "A\0" "\x00\xD8" "B\0" "\0\0" "C";
+        assert(picco_textnorm_utf16_utf8(mix, sizeof(mix) - 1, out,
+                                         sizeof(out)) == 7);
+        assert(memcmp(out, "\xF0\x9F\x98\x80" "A?B", 7) == 0);
+        /* Small cap truncates on a character boundary. */
+        assert(picco_textnorm_utf16_utf8(le, sizeof(le) - 1, out, 5) == 3);
+        assert(strcmp(out, "Hi ") == 0);
+        assert(picco_textnorm_utf16_utf8("Hi", 2, out, sizeof(out)) == 0);
+        assert(picco_textnorm_utf16_len("\xFF\xFE", 2) == 0);
+    }
+
     printf("picco_textnorm OK\n");
     return 0;
 }

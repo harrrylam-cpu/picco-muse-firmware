@@ -353,3 +353,58 @@ int picco_textnorm_needed(const char *in, size_t len)
     }
     return 0;
 }
+
+int picco_textnorm_utf16_bom(const char *in, size_t len)
+{
+    if (!in || len < 2) return 0;
+    const unsigned char *b = (const unsigned char *)in;
+    if (b[0] == 0xFF && b[1] == 0xFE) return 1;
+    if (b[0] == 0xFE && b[1] == 0xFF) return -1;
+    return 0;
+}
+
+/* Shared UTF-16 walker: out == NULL just measures. */
+static size_t utf16_walk(const char *in, size_t len, char *out, size_t cap)
+{
+    int bom = picco_textnorm_utf16_bom(in, len);
+    if (!bom) return 0;
+    const unsigned char *b = (const unsigned char *)in;
+    size_t o = 0;
+    for (size_t i = 2; i + 1 < len; i += 2) {
+        uint32_t cp = bom > 0 ? (uint32_t)(b[i] | (b[i + 1] << 8))
+                              : (uint32_t)((b[i] << 8) | b[i + 1]);
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+            uint32_t lo = 0;
+            if (i + 3 < len)
+                lo = bom > 0 ? (uint32_t)(b[i + 2] | (b[i + 3] << 8))
+                             : (uint32_t)((b[i + 2] << 8) | b[i + 3]);
+            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                i += 2;
+            } else cp = '?';
+        } else if (cp >= 0xDC00 && cp <= 0xDFFF) cp = '?';
+        if (cp == 0 || cp == 0xFEFF) continue;   /* NUL / stray BOM */
+        char enc[4];
+        size_t n = put_cp(enc, sizeof(enc), cp);
+        if (out) {
+            if (o + n >= cap) break;      /* keep room for NUL */
+            memcpy(out + o, enc, n);
+        }
+        o += n;
+    }
+    if (out && cap > 0) out[o < cap ? o : cap - 1] = '\0';
+    return o;
+}
+
+size_t picco_textnorm_utf16_len(const char *in, size_t len)
+{
+    return utf16_walk(in, len, NULL, 0);
+}
+
+size_t picco_textnorm_utf16_utf8(const char *in, size_t len,
+                                 char *out, size_t cap)
+{
+    if (!out || cap == 0) return 0;
+    if (!in) { out[0] = '\0'; return 0; }
+    return utf16_walk(in, len, out, cap);
+}

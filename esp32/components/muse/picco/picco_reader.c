@@ -1460,6 +1460,22 @@ esp_err_t picco_reader_open_text(const char *file_path)
     }
     s_doc_buf[s_doc_len] = '\0';
 
+    /* UTF-16 plain-text book (BOM-marked): transcode to UTF-8
+     * first, or the BOM draws as junk and every non-ASCII
+     * character garbles. Exact-size allocation; on failure the
+     * original buffer opens as before. Saved offsets live in
+     * transcoded space, consistent across opens. */
+    if (picco_textnorm_utf16_bom(s_doc_buf, s_doc_len)) {
+        size_t nlen = picco_textnorm_utf16_len(s_doc_buf, s_doc_len);
+        char *nbuf = nlen ? (char *)heap_caps_malloc(nlen + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+        if (nbuf) {
+            s_doc_len = picco_textnorm_utf16_utf8(s_doc_buf, s_doc_len,
+                                                  nbuf, nlen + 1);
+            free(s_doc_buf);
+            s_doc_buf = nbuf;
+        }
+    }
+
     /* No tofu boxes: rewrite glyphs the font chain can't draw (curly
      * quotes, em dashes, CP1252 bytes, emoji...) to renderable text.
      * Untouched books keep their buffer and exact saved offsets; on
