@@ -23110,7 +23110,23 @@ static bool news_merge_into_archive(const char *body, bool prepend,
         added = total - first_included;
     }
     free(stamped);
-    if (total <= 0 || !tmp[0]) { free(tmp); return false; }
+    if (total <= 0 || !tmp[0]) {
+        /* Zero landed (junk reply over a junk/empty archive, or
+         * alloc failure): arm the same backoff as a dup-only
+         * batch, else the awake tick re-prompts dash every
+         * 3 minutes landing nothing. A later merge that lands
+         * new articles clears it; manual taps never consult it. */
+        if (!prepend)
+            s_news_topup_blocked_until_us =
+                picco_news_zero_added_backoff_until(
+                    esp_timer_get_time(), 0);
+        else if (!news_themed())
+            s_news_prepend_blocked_until_us =
+                picco_news_zero_added_backoff_until(
+                    esp_timer_get_time(), 0);
+        free(tmp);
+        return false;
+    }
     if (!news_themed()) {
         /* Purge read articles from the merged archive in place
          * (tmp -> archive, no alias): old read articles go, and
@@ -23236,8 +23252,14 @@ static int news_preload_adopt(void)
     s_news_prepend_pending = false;
     const char *body = news_body_and_options(picco_muse_reply(), true);
     if (!picco_news_has_text(body) ||
-        picco_news_hash(body) == s_news_old_hash)
+        picco_news_hash(body) == s_news_old_hash) {
+        /* Failed/blank/dup quiet turn landed nothing: arm the
+         * backoff so no automatic path re-prompts this wake. */
+        s_news_prepend_blocked_until_us =
+            picco_news_zero_added_backoff_until(esp_timer_get_time(),
+                                                0);
         return 0;
+    }
     s_news_live_seen_hash = picco_news_hash(body);
     if (!news_merge_into_archive(body, true, true)) {
         if (!news_ensure_archive()) return 0;
@@ -24403,22 +24425,36 @@ static void render_muse_chat(Screen &screen)
                 toast("dash reply arrived");
             }
         }
+        /* Zero-landed settles (failed/blank/dup turn) arm the
+         * automatic backoff like a dup-only batch: without it
+         * the awake tick re-prompted dash every 3 minutes
+         * indefinitely. Manual taps never consult the backoff. */
         if (!st.busy && s_news_expect_new &&
             (!live || !body_has_text ||
-             picco_news_hash(body) == s_news_old_hash))
+             picco_news_hash(body) == s_news_old_hash)) {
             s_news_expect_new = false;   /* failed/dup/blank: keep old */
+        }
         if (!st.busy && !live) s_news_adopting = false;
         if (!st.busy && s_news_append_pending &&
             (!live || !body_has_text ||
-             picco_news_hash(body) == s_news_old_hash))
+             picco_news_hash(body) == s_news_old_hash)) {
             /* Failed prefetch (no reply) or duplicate batch: clear,
              * else prefetch never fires again and Next at the end
              * dead-ends instead of loading more. */
             s_news_append_pending = false;
+            s_news_topup_blocked_until_us =
+                picco_news_zero_added_backoff_until(
+                    esp_timer_get_time(), 0);
+        }
         if (!st.busy && s_news_prepend_pending &&
             (!live || !body_has_text ||
-             picco_news_hash(body) == s_news_old_hash))
+             picco_news_hash(body) == s_news_old_hash)) {
             s_news_prepend_pending = false;   /* keep cached archive */
+            if (!news_themed())
+                s_news_prepend_blocked_until_us =
+                    picco_news_zero_added_backoff_until(
+                        esp_timer_get_time(), 0);
+        }
         if (s_news_archive[0]) body = s_news_archive;
         body_has_text = picco_news_has_text(body);
     }
@@ -42582,6 +42618,10 @@ static bool quiet_sync_step(void)
             ESP_LOGW("picco.hub", "quiet news preload timed out: cancelling");
             picco_muse_cancel();
             s_news_prepend_pending = false;
+            /* Zero landed: arm the automatic backoff. */
+            s_news_prepend_blocked_until_us =
+                picco_news_zero_added_backoff_until(
+                    esp_timer_get_time(), 0);
         } else {
             int ready = news_preload_adopt();
             s_quiet_news_batches++;
