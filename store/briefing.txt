@@ -1,16 +1,16 @@
-dash briefing - Wed Dec 30, 2026, 7:53 a.m. MST
+dash briefing - Wed Dec 30, 2026, 10:09 a.m. MST
 
-Hey Harry - dash here: Russia and Ukraine swapped 350 prisoners each; Turkey says its Russian S-400s have left; coastal flooding risk peaks late morning Pacific.
+Hey Harry - dash here: Russia says a strike on Lgov killed 10 ahead of tonight's truce; Russia and Ukraine swapped 350 prisoners each; coastal flooding risk peaks late morning Pacific.
 
-- RICHMOND/B.C.: Environment Canada's yellow coastal flooding warning continues for Metro Vancouver including Richmond, peak risk 9 a.m.-2 p.m. Pacific around high tide (Environment Canada). BC Ferries says Wednesday's 4 p.m. Tsawwassen and 6 p.m. Swartz Bay sailings are at risk from high winds, not yet cancelled (BC Ferries). Avalanche warning to Jan. 4 for B.C. Interior/western Alberta (Avalanche Canada).
+- RICHMOND/B.C.: Environment Canada's yellow coastal flooding warning continues for Metro Vancouver including Richmond, peak risk 9 a.m.-2 p.m. Pacific around high tide (Environment Canada). BC Ferries says Wednesday's 4 p.m. Tsawwassen and 6 p.m. Swartz Bay sailings are at risk from high winds, not yet cancelled (BC Ferries). TransLink buses, SkyTrain and SeaBus will be free 5 p.m. Dec. 31 to 5 a.m. Jan. 1, with extra service (CBC British Columbia). Avalanche warning to Jan. 4 for B.C. Interior/western Alberta (Avalanche Canada).
 
 - VANCOUVER: Police confirmed Tuesday an 82-year-old pedestrian critically injured in an alleged Dec. 8 hit-and-run near East Broadway/Rupert died Dec. 23; footage still sought (Vancouver Police). Police seek Comox Street dashcam footage 5-6 p.m. Dec. 23 for Robert Keith Peterson, 46, missing since leaving near Denman and Comox by bike (Vancouver Police).
 
-- CUBA/CANADA: Pope Leo XIV called Wednesday for sincere U.S.-Cuba dialogue, saying Cuban welfare and sovereignty must guide decisions (AP, Reuters). Cuba's President Miguel Diaz-Canel rejected Washington's drone-threat justification as slanderous and false, saying Cuba has no offensive weapons to attack the U.S. (BBC News). Trump said Tuesday Secretary of State Marco Rubio is holding "extremely good" daily talks with Cuban officials (AP, BBC World); Cuba's UN envoy denied talks. Ottawa's avoid-all-travel advisory stands; 1,526 Canadians registered in Cuba, none reported affected (Global Affairs Canada).
+- CUBA/CANADA: Pope Leo XIV called Wednesday for sincere U.S.-Cuba dialogue, saying Cuban welfare and sovereignty must guide decisions (AP, Reuters). Cuba's President Miguel Diaz-Canel rejected Washington's drone-threat justification as slanderous and false (BBC News). Trump said Tuesday Secretary of State Marco Rubio is holding "extremely good" daily talks with Cuban officials (AP, BBC World); Cuba's UN envoy denied talks. Ottawa's avoid-all-travel advisory stands; 1,526 Canadians registered in Cuba, none reported affected (Global Affairs Canada).
 
-- CANADA: Quebec outages were about 27,000 homes/businesses Wednesday morning, down from over 120,000 Tuesday (Canadian Press, Hydro-Quebec). Canadian Blood Services says the Dec. 21 cyberattack is contained, no personal health or financial information compromised; online booking still down, walk-in donors urged (Globe and Mail, Canadian Blood Services). Sherritt closed up 75% at C$0.35 Tuesday; its Cuban Moa mine and Alberta refinery remain halted, no restart licence yet (CBC News, Reuters).
+- CANADA: Quebec outages were 23,671 homes/businesses at 7:30 a.m. ET Wednesday, down from over 120,000 Tuesday; Hydro-Quebec expects most remaining customers restored by 5 p.m. ET if no new damage (Hydro-Quebec via Le Journal de Quebec, 98.5 FM). About 3,900 customers in New Brunswick and Nova Scotia remained without power Wednesday morning (Global News). Canadian Blood Services says the Dec. 21 cyberattack is contained, no personal health or financial information compromised; online booking still down, walk-in donors urged (Globe and Mail, Canadian Blood Services).
 
-- WORLD: Russia and Ukraine exchanged 350 prisoners of war each Wednesday in Belarus, first half of the 700-for-700 stage due Dec. 30-31, ahead of a 48-hour New Year truce from 11:01 p.m. Kyiv time Wednesday (AP, Reuters). All 223 miners trapped in Kryvyi Rih by the overnight blackout reached the surface by 11:59 a.m. Kyiv time Wednesday (Kyiv Independent). Russia's overnight strike killed one in Boryspil and injured people in Kyiv (Reuters, CNN).
+- WORLD: Russia's Kursk governor says a Ukrainian drone strike on Lgov killed 10 people and injured 27 Wednesday, hitting a grocery store and police station; Ukraine has not commented and the toll is not independently verified (Reuters, AP, BBC). Russia and Ukraine exchanged 350 prisoners of war each Wednesday in Belarus, first half of the 700-for-700 stage due Dec. 30-31, ahead of a 48-hour New Year truce from 11:01 p.m. Kyiv time Wednesday (AP, Reuters). Russia's overnight barrage of about 55 missiles and nearly 350 drones left more than 420,000 Ukrainian households without power and killed one in Boryspil (President Zelenskyy via AP, Reuters).
 
 - WORLD 2: Turkey's Defense Ministry said Wednesday its Russian-made S-400 air defence systems have left the country, potentially clearing a major hurdle to U.S. F-35 jets; destination undisclosed, Washington must still confirm (AP). Iran's IRGC Navy said two more tankers exploded and caught fire from dawn Wednesday near Hormuz, accusing them of smuggling; no independent confirmation (IRGC via Mehr, Al Jazeera). A projectile struck a tanker at Saudi Aramco's Jazan refinery early Wednesday UTC, crew safe (UKMTO, Reuters).
 
@@ -23,5 +23,5 @@ Tap one
 OPTIONS:
 1. New items
 2. Categories
-3. Prisoner swap and truce
+3. Lgov strike and truce
 4. Turkey S-400s and F-35s
