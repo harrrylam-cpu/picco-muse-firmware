@@ -5090,13 +5090,21 @@ static esp_err_t manga_open_and_decode(OpenJob *job, const char *path,
                                        bool manga_dir, int manga_page)
 {
     picco_reader_stop_conversion();   /* switching to manga stops EPUB conversion */
+    /* Persist nothing until landing: escaping this open (Back/
+     * Home) must not overwrite the chapter's saved place or mark
+     * it finished unseen -- prev-chapter decodes the explicit
+     * last page. finish_async_open applies on landing only. */
+    picco_manga_set_save_suppressed(true);
     s_manga_gen = s_manga_gen + 1;   /* prefetch cache dies with the old chapter */
     manga_cache_lock();
     s_manga_cache_page[0] = s_manga_cache_page[1] = -1;
     manga_cache_unlock();
     esp_err_t err = manga_dir ? picco_manga_open_dir(path)
                               : picco_manga_open_cbz(path);
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK) {
+        picco_manga_set_save_suppressed(false);
+        return err;
+    }
     /* Per-series zoom before the first page renders, CBZ included. */
     zoom_apply_series(path);
     int count = picco_manga_page_count();
@@ -5110,6 +5118,7 @@ static esp_err_t manga_open_and_decode(OpenJob *job, const char *path,
     job->result_count = count;
     if (!open_superseded(job))
         manga_decode_page(pg, &job->zoom_dropped, false);
+    picco_manga_set_save_suppressed(false);
     return ESP_OK;
 }
 
@@ -43089,6 +43098,25 @@ static void open_hint_maybe(void)
  * without touching his screen, or hand the worker to the queued
  * tap. Loops only for a queued job whose worker spawn failed
  * (reported as its error instead of freezing on a sync retry). */
+/* Landing apply for a manga open whose worker decode persisted
+ * nothing (suppressed): seen page may finish, placeholder saves
+ * place only, journal opened for Recent. Cancelled jobs never
+ * reach here (discard paths), and the helper refuses them. */
+static void manga_open_landing_apply(const OpenJob *job)
+{
+    switch (picco_manga_open_apply(job->cancelled, s_manga_bw1_ok)) {
+    case PICCO_MANGA_OPEN_APPLY_SEEN:
+        picco_manga_note_seen(job->result_page);
+        break;
+    case PICCO_MANGA_OPEN_APPLY_SAVE:
+        picco_manga_save_current();
+        break;
+    case PICCO_MANGA_OPEN_APPLY_NONE:
+        return;
+    }
+    picco_manga_note_opened();
+}
+
 static bool finish_async_open(void)
 {
     if (!s_open_done || !s_open_job) return false;
@@ -43136,6 +43164,7 @@ static bool finish_async_open(void)
              * Harry's chapter and page back in s_manga_bw1. */
             strlcpy(s_doc_title, job->prev_title,
                     sizeof(s_doc_title));
+            manga_open_landing_apply(job);
             s_manga_page_saved = job->result_page;
             s_page = HUB_MANGA_READ;
             apply_orientation();
@@ -43233,6 +43262,7 @@ static bool finish_async_open(void)
         s_cont_cover_state = 0;
         if (job->manga) {
             s_doc_manga = true;
+            manga_open_landing_apply(job);
             s_manga_page_saved = job->result_page;
             s_doc_pct = job->result_count > 0
                 ? (job->result_page + 1) * 100 / job->result_count

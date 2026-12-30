@@ -227,6 +227,15 @@ int main(void)
     assert(!picco_manga_finish_ok(43, 44, true, false, 43));
     assert(!picco_manga_finish_ok(43, 44, false, true, 43));
     assert(!picco_manga_finish_ok(0, 0, false, false, 0));
+    /* Async open landing: worker decode persists nothing, so a
+     * cancelled prev-chapter open (explicit last page) applies
+     * nothing -- no .mpos overwrite, no unseen finish. A landed
+     * decoded page is seen (may finish); a landed placeholder
+     * saves its place only. */
+    assert(picco_manga_open_apply(true, true) == PICCO_MANGA_OPEN_APPLY_NONE);
+    assert(picco_manga_open_apply(true, false) == PICCO_MANGA_OPEN_APPLY_NONE);
+    assert(picco_manga_open_apply(false, true) == PICCO_MANGA_OPEN_APPLY_SEEN);
+    assert(picco_manga_open_apply(false, false) == PICCO_MANGA_OPEN_APPLY_SAVE);
     /* Prefetch PSRAM gate: XIP text+rodata reserve ~4.94 MB of the
      * 8 MB PSRAM, so the heap is only ~2.7 MB and a 1.5 MB gate
      * blocked next-page prefetch in normal reading (every turn

@@ -179,6 +179,25 @@ static inline bool picco_manga_finish_ok(int idx, int count,
            !preserve && seen_idx == idx;
 }
 
+/* Async-open landing apply: the open worker decodes with saves
+ * suppressed, so nothing persists until the job lands. A
+ * cancelled job (Back/Home escape, superseded tap) applies
+ * nothing -- its explicit last page (prev chapter) must not
+ * overwrite .mpos or mark the chapter finished unseen. A landed
+ * decoded page is seen; a landed placeholder saves place only. */
+enum picco_manga_open_apply {
+    PICCO_MANGA_OPEN_APPLY_NONE,
+    PICCO_MANGA_OPEN_APPLY_SEEN,
+    PICCO_MANGA_OPEN_APPLY_SAVE,
+};
+static inline enum picco_manga_open_apply
+picco_manga_open_apply(bool cancelled, bool decoded_ok)
+{
+    if (cancelled) return PICCO_MANGA_OPEN_APPLY_NONE;
+    return decoded_ok ? PICCO_MANGA_OPEN_APPLY_SEEN
+                      : PICCO_MANGA_OPEN_APPLY_SAVE;
+}
+
 /* Jump by delta pages (Harry: -10/+10), clamped to the chapter. */
 static inline int picco_manga_jump(int page, int delta, int count)
 {

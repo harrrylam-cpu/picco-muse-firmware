@@ -98,6 +98,7 @@ static bool s_manga_pos_no_save;   /* .mpos unreadable at load: do not overwrite
 static int s_manga_preserved_idx; /* clamped display page while preserving */
 static bool s_manga_preserve_moved; /* saved another page since clamp */
 static int s_manga_seen_idx = -1;  /* page whose render succeeded this open */
+static volatile bool s_manga_save_suppressed; /* async-open worker: persist on landing only */
 static char s_manga_src[192];
 static char s_mpag_src[192];     /* chapter the saved .mpag total belongs to */
 static int s_mpag_count;
@@ -638,6 +639,7 @@ static enum journal_finish journal_finish_state(const char *path)
  * every newly synced unread chapter. pct>=1: never a tombstone. */
 static void journal_opened(const char *path)
 {
+    if (s_manga_save_suppressed) return;   /* cancelled open: no Recent pollution */
     if (!path || (strncmp(path, "/sdcard/books/", 14) != 0 &&
                   strncmp(path, "/sdcard/manga/", 14) != 0))
         return;
@@ -748,6 +750,11 @@ static enum picco_state_probe state_probe(const char *sp,
 /* Manga/CBZ page position, keyed by chapter path like the text offset. */
 static void manga_save_pos(void)
 {
+    /* Async-open worker decode: .mpos/.mpag/.mread/journal all
+     * wait for landing (finish_async_open), so escaping a
+     * prev-chapter open cannot overwrite the saved place or
+     * finish the chapter unseen. */
+    if (s_manga_save_suppressed) return;
     if (!s_manga_src[0] || s_manga_count <= 0 || !picco_sd_mounted()) return;
     /* Still sitting on the clamped page of a partially-synced
      * chapter: persisting it (or the partial .mpag total) would
@@ -2244,6 +2251,26 @@ void picco_manga_note_seen(int page_idx)
         if (page_idx == s_manga_idx) manga_save_pos();
     }
     manga_unlock();
+}
+/* Async-open worker: suppress every manga persist (save_pos,
+ * journal opened) until the job lands; finish_async_open then
+ * applies seen/save/opened for the landed chapter only. */
+void picco_manga_set_save_suppressed(bool suppressed)
+{
+    s_manga_save_suppressed = suppressed;
+}
+/* Landing apply for a placeholder page: persist current place
+ * without marking it seen (no finish). */
+void picco_manga_save_current(void)
+{
+    manga_lock();
+    manga_save_pos();
+    manga_unlock();
+}
+/* Landing apply: journal the open for Recent ordering. */
+void picco_manga_note_opened(void)
+{
+    if (s_manga_src[0]) journal_opened(s_manga_src);
 }
 const char *picco_manga_page_name(void)
 {
