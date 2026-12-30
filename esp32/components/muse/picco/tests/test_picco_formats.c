@@ -658,12 +658,30 @@ int main(void)
         assert(!picco_pdf_stream_keyword_at(endkw, strlen(endkw), 3));
         const char *word = " upstream\n";
         assert(!picco_pdf_stream_keyword_at(word, strlen(word), 4));
-        const char *sfx = " streamx\n";
-        assert(!picco_pdf_stream_keyword_at(sfx, strlen(sfx), 1));
-        const char *cronly = " stream\rBT";
-        assert(!picco_pdf_stream_keyword_at(cronly, strlen(cronly), 1));
-        const char *tail = " stream";
-        assert(!picco_pdf_stream_keyword_at(tail, strlen(tail), 1));
+        const char *sfx = ">> streamx\n";
+        assert(!picco_pdf_stream_keyword_at(sfx, strlen(sfx), 3));
+        /* The word at a line end inside annotation text is not a
+         * keyword either: no dictionary close before it. */
+        const char *annot = "<< /Contents (the stream\nflows) >> endobj\n"
+                            "<< /Length 9 >>\nstream\nBT text\nendstream\n";
+        hit = strstr(annot, "stream");
+        assert(hit && !picco_pdf_stream_keyword_at(
+                          annot, strlen(annot), (size_t)(hit - annot)));
+        hit = strstr(hit + 6, "stream");
+        assert(hit && picco_pdf_stream_keyword_at(
+                          annot, strlen(annot), (size_t)(hit - annot)));
+        /* Real keywords with non-spec EOLs still count: rejecting
+         * one drops its page with no failed-stream mark. */
+        const char *cronly = ">> stream\rBT";
+        assert(picco_pdf_stream_keyword_at(cronly, strlen(cronly), 3));
+        const char *spaced = ">> stream \nBT";
+        assert(picco_pdf_stream_keyword_at(spaced, strlen(spaced), 3));
+        const char *tabbed = ">>\nstream\t\r\nBT";
+        assert(picco_pdf_stream_keyword_at(tabbed, strlen(tabbed), 3));
+        const char *junk = ">> stream x\nBT";
+        assert(!picco_pdf_stream_keyword_at(junk, strlen(junk), 3));
+        const char *tail = ">> stream";
+        assert(!picco_pdf_stream_keyword_at(tail, strlen(tail), 3));
         const char *head = "stream\nBT";
         assert(!picco_pdf_stream_keyword_at(head, strlen(head), 0));
         assert(!picco_pdf_stream_keyword_at(NULL, 0, 0));

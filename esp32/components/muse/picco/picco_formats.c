@@ -2408,6 +2408,7 @@ static esp_err_t pdf_to_text(const char *src, const char *dst,
         }
         if (bound) dict = bound;
         const char *s = p + 6;
+        while (*s == ' ' || *s == '\t') s++;   /* tolerated EOL padding */
         if (*s == '\r') s++;
         if (*s == '\n') s++;
         const char *e = mem_find(s, end, "endstream");
