@@ -123,9 +123,7 @@ bool picco_draw_draft_dirty_after(bool draft_dirty, bool action_ok);
 /* Draft restore pick from the canonical/.bak file states at open:
  * the first parse-ok file with ink wins (canonical first); absent
  * or readable-blank files hold nothing to protect, so they never
- * block saving the next drawing; unknown (saving latched off to
- * protect the file) only when a file is unreadable and neither
- * copy restored. */
+ * block saving the next drawing. */
 enum picco_draw_draft_file_state {
     PICCO_DRAW_DRAFT_FILE_ABSENT,
     PICCO_DRAW_DRAFT_FILE_BLANK,
@@ -139,6 +137,19 @@ enum picco_draw_draft_pick {
     PICCO_DRAW_DRAFT_PICK_UNKNOWN,
 };
 enum picco_draw_draft_pick picco_draw_draft_pick(
+    enum picco_draw_draft_file_state canonical,
+    enum picco_draw_draft_file_state bak);
+
+/* Unknown protection after the restore pick: an unreadable
+ * canonical may be the intact NEWER draft behind a transient
+ * SD/OOM failure, so restoring the older .bak must keep saving
+ * latched off — otherwise the next pause swap demotes canonical
+ * to .bak, installs the older drawing, and canonical-ink-wins
+ * picks bury the newer copy until a later swap overwrites it.
+ * Only explicit Save/Clear/Load resolves it. A readable-blank or
+ * absent canonical holds nothing to protect, and canonical ink
+ * wins over an unreadable older .bak. */
+bool picco_draw_draft_unknown_on_pick(
     enum picco_draw_draft_file_state canonical,
     enum picco_draw_draft_file_state bak);
 

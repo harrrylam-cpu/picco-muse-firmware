@@ -457,6 +457,15 @@ enum picco_draw_draft_pick picco_draw_draft_pick(
     return PICCO_DRAW_DRAFT_PICK_NONE;
 }
 
+bool picco_draw_draft_unknown_on_pick(
+    enum picco_draw_draft_file_state canonical,
+    enum picco_draw_draft_file_state bak)
+{
+    if (canonical == PICCO_DRAW_DRAFT_FILE_UNREADABLE) return true;
+    return bak == PICCO_DRAW_DRAFT_FILE_UNREADABLE &&
+           canonical != PICCO_DRAW_DRAFT_FILE_INK;
+}
+
 bool picco_draw_draft_unseen(bool draft_checked, bool draft_exists)
 {
     return !draft_checked && draft_exists;

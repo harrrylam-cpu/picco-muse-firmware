@@ -277,6 +277,30 @@ int main(void)
                                  PICCO_DRAW_DRAFT_FILE_ABSENT) ==
            PICCO_DRAW_DRAFT_PICK_UNKNOWN);
 
+    /* Unreadable canonical + ink .bak: restoring the older .bak
+     * must keep unknown protection, or the next pause swap demotes
+     * the possibly-intact newer canonical to .bak and installs the
+     * older drawing, which then wins every later pick until the
+     * newer copy is overwritten. Blank/absent canonical holds
+     * nothing to protect; canonical ink wins over an unreadable
+     * older .bak. */
+    assert(picco_draw_draft_unknown_on_pick(
+        PICCO_DRAW_DRAFT_FILE_UNREADABLE, PICCO_DRAW_DRAFT_FILE_INK));
+    assert(!picco_draw_draft_unknown_on_pick(
+        PICCO_DRAW_DRAFT_FILE_BLANK, PICCO_DRAW_DRAFT_FILE_INK));
+    assert(!picco_draw_draft_unknown_on_pick(
+        PICCO_DRAW_DRAFT_FILE_ABSENT, PICCO_DRAW_DRAFT_FILE_INK));
+    assert(!picco_draw_draft_unknown_on_pick(
+        PICCO_DRAW_DRAFT_FILE_INK, PICCO_DRAW_DRAFT_FILE_UNREADABLE));
+    assert(picco_draw_draft_unknown_on_pick(
+        PICCO_DRAW_DRAFT_FILE_UNREADABLE, PICCO_DRAW_DRAFT_FILE_ABSENT));
+    assert(picco_draw_draft_unknown_on_pick(
+        PICCO_DRAW_DRAFT_FILE_BLANK, PICCO_DRAW_DRAFT_FILE_UNREADABLE));
+    assert(!picco_draw_draft_unknown_on_pick(
+        PICCO_DRAW_DRAFT_FILE_INK, PICCO_DRAW_DRAFT_FILE_INK));
+    assert(!picco_draw_draft_unknown_on_pick(
+        PICCO_DRAW_DRAFT_FILE_ABSENT, PICCO_DRAW_DRAFT_FILE_ABSENT));
+
     /* Unseen draft: opening the pad with SD unmounted (USB drive
      * on / card out) skips the restore probe; drawing then
      * remounting must not let the next pause overwrite the old

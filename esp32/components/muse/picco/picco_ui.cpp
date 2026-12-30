@@ -18166,8 +18166,15 @@ static void open_draw(void)
              * restore re-lands it next pause. */
             s_draw_draft_dirty =
                 draft_state[0] != PICCO_DRAW_DRAFT_FILE_INK;
-            s_draw_draft_unknown = false;
-            toast("Draft restored");
+            /* Unreadable canonical + restored older .bak: the
+             * canonical may be the intact newer draft, so keep
+             * pause-saving latched off (it would demote canonical
+             * and bury it) until explicit Save/Clear/Load. */
+            s_draw_draft_unknown = picco_draw_draft_unknown_on_pick(
+                draft_state[0], draft_state[1]);
+            toast(s_draw_draft_unknown
+                      ? "Kept old draft: Save or Clear"
+                      : "Draft restored");
             break;
         case PICCO_DRAW_DRAFT_PICK_NONE:
             /* Absent/readable-blank: nothing to protect, saving
