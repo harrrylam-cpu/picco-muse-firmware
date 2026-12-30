@@ -2387,16 +2387,33 @@ static esp_err_t pdf_to_text(const char *src, const char *dst,
             continue;
         }
         const char *dict_end = p;
-        const char *dict = dict_end;
-        while (dict > pdf && dict > dict_end - 600 && !(dict[0] == '<' && dict[1] == '<')) dict--;
-        bool flate = mem_find(dict, dict_end, "/FlateDecode") != NULL;
-        bool skip = mem_find(dict, dict_end, "/Image") || mem_find(dict, dict_end, "/Length1") ||
-                    mem_find(dict, dict_end, "/ObjStm") || mem_find(dict, dict_end, "/XRef") ||
-                    mem_find(dict, dict_end, "/FontFile");
+        /* Dictionary may run well past 600 B (long /DecodeParms,
+         * metadata): search back to the previous object boundary,
+         * capped, or a long-dict Flate stream reads as unfiltered
+         * and its page vanishes without a failed-stream mark. */
+        const char *dict = dict_end - 16384;
+        if (dict < pdf) dict = pdf;
+        const char *bound = mem_find(dict, dict_end, "endobj");
+        const char *bound2 = mem_find(dict, dict_end, "endstream");
+        while (bound2 && (!bound || bound2 > bound)) {
+            bound = bound2;
+            bound2 = mem_find(bound + 9, dict_end, "endstream");
+        }
+        while (bound) {
+            const char *next = mem_find(bound + 6, dict_end, "endobj");
+            if (!next) break;
+            bound = next;
+        }
+        if (bound) dict = bound;
         const char *s = p + 6;
         if (*s == '\r') s++;
         if (*s == '\n') s++;
         const char *e = mem_find(s, end, "endstream");
+        int action = picco_pdf_stream_action(
+            dict, (size_t)(dict_end - dict),
+            e && mem_find(s, e, "BT") != NULL);
+        bool flate = action == 1;
+        bool skip = action == 0;
         if (!e) { if (!skip) failed_streams++; break; }
         if (!skip) {
             size_t clen = (size_t)(e - s);
@@ -2420,10 +2437,14 @@ static esp_err_t pdf_to_text(const char *src, const char *dst,
                     if (cap >= 8 * 1024 * 1024) { failed_streams++; break; }
                     olen = cap * 2;
                 }
-            } else if (mem_find(s, e, "BT")) {
+            } else if (action == 2) {
                 fputc('\f', out);
                 pdf_stream_text(s, clen, &t);
                 streams++;
+            } else {
+                /* Filtered but not Flate: undecodable here, fail
+                 * closed instead of dropping the page silently. */
+                failed_streams++;
             }
         }
         p = e + 9;

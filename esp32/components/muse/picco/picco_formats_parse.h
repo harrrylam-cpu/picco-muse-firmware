@@ -1087,6 +1087,41 @@ static inline void picco_cover_neg_record(picco_cover_neg_t *slots, int n,
 /* PDF text is partial when conversion aborted, any candidate
  * stream failed to inflate, or the file read came up short:
  * downstream must not present it as the whole book. */
+/* Classify one PDF stream by its dictionary: 0 = not a text
+ * candidate (image/font/object/xref stream, or unfiltered with
+ * no text operators), 1 = FlateDecode (inflate it), 2 = raw
+ * text stream, 3 = filtered but not Flate (LZW/ASCII85/
+ * RunLength/...): we cannot decode it, so it must count as a
+ * failed stream and fail closed. Silently skipping it dropped
+ * whole pages while the book was marked complete. */
+static inline bool picco_pdf_dict_has(const char *dict, size_t len,
+                                      const char *needle)
+{
+    size_t n = 0;
+    while (needle[n]) n++;
+    if (!dict || n == 0 || len < n) return false;
+    for (size_t i = 0; i + n <= len; i++) {
+        size_t j = 0;
+        while (j < n && dict[i + j] == needle[j]) j++;
+        if (j == n) return true;
+    }
+    return false;
+}
+
+static inline int picco_pdf_stream_action(const char *dict, size_t len,
+                                          bool has_bt)
+{
+    if (picco_pdf_dict_has(dict, len, "/Image") ||
+        picco_pdf_dict_has(dict, len, "/Length1") ||
+        picco_pdf_dict_has(dict, len, "/ObjStm") ||
+        picco_pdf_dict_has(dict, len, "/XRef") ||
+        picco_pdf_dict_has(dict, len, "/FontFile"))
+        return 0;
+    if (picco_pdf_dict_has(dict, len, "/FlateDecode")) return 1;
+    if (picco_pdf_dict_has(dict, len, "/Filter")) return 3;
+    return has_bt ? 2 : 0;
+}
+
 static inline bool picco_pdf_text_partial(bool aborted,
                                           int failed_streams,
                                           bool short_read)

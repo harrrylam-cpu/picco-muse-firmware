@@ -627,6 +627,16 @@ int main(void)
     picco_cover_neg_record(neg, 3, 0, 1000);           /* key 0 = empty slot */
     assert(picco_cover_neg_hit(neg, 3, 0, 100));
     assert(!picco_cover_neg_hit(NULL, 3, 42, 100));
+    /* Non-Flate filtered content streams must fail closed, not
+     * vanish: LZW/ASCII85/RunLength pages were silently dropped
+     * and the book marked complete over unseen pages. */
+    assert(picco_pdf_stream_action("<< /Filter /LZWDecode >>", strlen("<< /Filter /LZWDecode >>"), false) == 3);
+    assert(picco_pdf_stream_action("<< /Filter /ASCII85Decode >>", strlen("<< /Filter /ASCII85Decode >>"), false) == 3);
+    assert(picco_pdf_stream_action("<< /Filter /RunLengthDecode >>", strlen("<< /Filter /RunLengthDecode >>"), false) == 3);
+    assert(picco_pdf_stream_action("<< /Filter /FlateDecode >>", strlen("<< /Filter /FlateDecode >>"), false) == 1);
+    assert(picco_pdf_stream_action("<< /Subtype /Image /Filter /DCTDecode >>", strlen("<< /Subtype /Image /Filter /DCTDecode >>"), false) == 0);
+    assert(picco_pdf_stream_action("<< /Length 42 >>", strlen("<< /Length 42 >>"), true) == 2);
+    assert(picco_pdf_stream_action("<< /Length 42 >>", strlen("<< /Length 42 >>"), false) == 0);
     assert(!picco_pdf_text_partial(false, 0, false));
     assert(picco_pdf_text_partial(true, 0, false));
     assert(picco_pdf_text_partial(false, 1, false));
