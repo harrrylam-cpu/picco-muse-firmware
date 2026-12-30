@@ -7728,7 +7728,8 @@ static void start_reddit_job(bool fetch_list, bool append,
          * 175 s (worker budget 140 s + one op's overshoot) the
          * job is abandoned (generation guard stops
          * its late clear from killing the new job). */
-        if (esp_timer_get_time() - s_reddit_started_us < 175000000LL) {
+        if (!picco_reddit_busy_hung(true, s_reddit_started_us,
+                                    esp_timer_get_time())) {
             if (!auto_comments) toast("Still loading posts");
             return;
         }
@@ -8087,7 +8088,7 @@ static void reddit_maybe_prefetch_comments(void)
                      true);
 }
 
-struct RedditSearchJob { char query[48]; };
+struct RedditSearchJob { char query[48]; int gen; };
 /* Case-insensitive substring (label or sub name). */
 static bool reddit_sub_match(const char *hay, const char *query)
 {
@@ -8109,12 +8110,20 @@ static void reddit_search_worker(void *arg)
     RedditSearchJob *job = static_cast<RedditSearchJob *>(arg);
     char query[48];
     strlcpy(query, job->query, sizeof(query));
+    int gen = job->gen;
     delete job;
     /* Render fits 10 rows: never fetch unreachable results. */
     int n = picco_reddit_search_subs(query, s_reddit_sub_results, 10);
     bool valid_empty = n < 0;
     int online = n > 0 ? n : 0;
     n = online;
+    if (!picco_reddit_gen_current(gen, s_reddit_gen)) {
+        /* Abandoned as hung: apply nothing, clear nothing --
+         * busy/heavy belong to the successor job now. */
+        s_reddit_workers = s_reddit_workers - 1;
+        picco_task_exit();
+        return;
+    }
     /* Always merge built-in/suggested matches into online results:
      * online search dropped over-18 subs (Code.gs fixed too, deploy
      * owed), so searching gonewild/hentai missed them whenever SFW
@@ -8164,9 +8173,12 @@ static void reddit_search_worker(void *arg)
     else
         strlcpy(s_reddit_status, "No matches in the built-in list",
                 sizeof(s_reddit_status));
-    s_reddit_sub_result_count = n;
-    picco_heavy_release(PICCO_HEAVY_REDDIT);
-    s_reddit_busy = false;
+    if (picco_reddit_gen_current(gen, s_reddit_gen)) {
+        s_reddit_sub_result_count = n;
+        picco_heavy_release(PICCO_HEAVY_REDDIT);
+        s_reddit_busy = false;
+    }
+    s_reddit_workers = s_reddit_workers - 1;
     request_draw();
     picco_task_exit();
 }
@@ -8183,7 +8195,10 @@ static void start_reddit_search(const char *query)
     s_reddit_job_sub[0] = '\0';
     auto *job = new RedditSearchJob{};
     strlcpy(job->query, query, sizeof(job->query));
+    job->gen = s_reddit_gen;
     s_reddit_busy = true;
+    s_reddit_workers = s_reddit_workers + 1;
+    s_reddit_started_us = esp_timer_get_time();
     s_reddit_sub_result_count = 0;
     strlcpy(s_reddit_status, "Searching subreddits...",
             sizeof(s_reddit_status));
@@ -8191,6 +8206,7 @@ static void start_reddit_search(const char *query)
     if (!picco_task_spawn(reddit_search_worker, "picco_rsearch",
                           10240, job, 3)) {
         delete job;
+        s_reddit_workers = s_reddit_workers - 1;
         picco_heavy_release(PICCO_HEAVY_REDDIT);
         s_reddit_busy = false;
         toast("Out of memory");
@@ -8198,6 +8214,28 @@ static void start_reddit_search(const char *query)
     }
 }
 
+
+/* Reachable hung-worker watchdog, UI task from hub tick:
+ * every start caller busy-guards first, so the in-start
+ * watchdog alone never fired and a hung worker wedged
+ * Reddit (and sleep, via sleep_blocked) until reboot. */
+static void reddit_abandon_if_hung(void)
+{
+    if (!picco_reddit_busy_hung(s_reddit_busy, s_reddit_started_us,
+                                esp_timer_get_time()))
+        return;
+    ESP_LOGW("picco.hub", "reddit fetch hung >175s: abandoning");
+    s_reddit_gen = s_reddit_gen + 1;
+    s_reddit_busy = false;
+    picco_heavy_release(PICCO_HEAVY_REDDIT);
+    s_reddit_pending_turn = 0;
+    s_reddit_doom_advance = false;
+    s_reddit_detail_advance = false;
+    s_reddit_doom_prefetch = 2;
+    strlcpy(s_reddit_status, "Reddit timed out - tap to retry",
+            sizeof(s_reddit_status));
+    request_draw();
+}
 
 static int reddit_unread_count(void)
 {
@@ -42941,6 +42979,7 @@ static void loading_anim_step(void)
 bool picco_hub_tick(void)
 {
     picco_ui_heartbeat();
+    reddit_abandon_if_hung();
     loading_anim_step();
     nvs_coalesce_tick();   /* 30 s coalesced app-use/recent flush */
     /* Muse's idle auto-sleep only darkens the light and leaves the last page on

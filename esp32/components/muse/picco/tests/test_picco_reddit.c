@@ -1405,6 +1405,13 @@ int main(void)
      * once no worker (stale included) is alive. */
     CHECK(picco_reddit_gen_current(3, 3));
     CHECK(!picco_reddit_gen_current(3, 4));
+    /* Reachable watchdog: busy past 175 s (140 s worker budget
+     * + overshoot) is hung; idle or just-started never is. */
+    CHECK(!picco_reddit_busy_hung(false, 0, 1000000000LL));
+    CHECK(!picco_reddit_busy_hung(true, 1000000LL, 1000000LL));
+    CHECK(!picco_reddit_busy_hung(true, 0, 174999999LL));
+    CHECK(picco_reddit_busy_hung(true, 0, 175000000LL));
+    CHECK(picco_reddit_busy_hung(true, 5000000LL, 1000000000LL));
     CHECK(picco_reddit_arena_may_free(0, true, false));
     CHECK(!picco_reddit_arena_may_free(1, true, false));
     CHECK(!picco_reddit_arena_may_free(2, true, false));

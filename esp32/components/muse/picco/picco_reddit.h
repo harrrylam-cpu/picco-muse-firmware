@@ -34,6 +34,16 @@ static inline bool picco_reddit_gen_current(int job_gen, int cur_gen)
 {
     return job_gen == cur_gen;
 }
+/* Reachable hung-worker watchdog: worker budget is 140 s, so
+ * busy at 175 s means hung in TLS past every deadline. The
+ * check must run where busy is observed (hub tick), not only
+ * inside start, whose callers all busy-guard first. */
+static inline bool picco_reddit_busy_hung(bool busy,
+                                          int64_t started_us,
+                                          int64_t now_us)
+{
+    return busy && now_us - started_us >= 175000000LL;
+}
 static inline bool picco_reddit_arena_may_free(int workers_alive,
                                                bool pending_free,
                                                bool detail_open)
