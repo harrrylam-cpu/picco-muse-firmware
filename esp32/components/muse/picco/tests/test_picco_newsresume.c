@@ -660,6 +660,63 @@ int main(void)
         assert(picco_news_purge_read(out, sizeof(out), arch,
                                      hashes, 3) == 0);
         assert(out[0] == '\0');
+        /* Net kept-new (2026-12-29): filtering read repeats from
+         * the incoming batch BEFORE merge means an all-read
+         * batch counts zero landed (backoff arms, no fresh
+         * stamp) and cannot evict unread tail articles at the
+         * cap; a mixed batch counts only its unread articles. */
+        char batch[1024], filtered[1024];
+        snprintf(batch, sizeof(batch), "%s", arch);
+        kept = picco_news_batch_without_read(filtered,
+                                             sizeof(filtered),
+                                             batch, hashes, 3);
+        assert(kept == 0 && filtered[0] == '\0');
+        int first_inc = -1;
+        mn = picco_news_merge(merged, sizeof(merged), filtered,
+                              arch, 3, &first_inc);
+        assert(mn == 3 && first_inc == 0);
+        assert(picco_news_zero_added_backoff_until(1000, first_inc)
+               > 1000);
+        assert(strstr(merged, "Gamma headline") != NULL);
+        kept = picco_news_batch_without_read(filtered,
+                                             sizeof(filtered),
+                                             batch, read02, 2);
+        assert(kept == 1);
+        assert(strstr(filtered, "Beta headline") == filtered);
+        /* Dup-of-unread sibling: a batch repeating unread
+         * archive articles counts zero genuinely-new (no jump,
+         * epoch stamp, toast, or backoff clear), while a batch
+         * with a new headline counts it once. Settle re-merge
+         * after a streaming prefix landed must not re-arm. */
+        uint32_t pre[3], fin[4], in_dup[2], in_mix[3];
+        int npre = picco_news_article_hashes(arch, pre, 3);
+        assert(npre == 3);
+        mn = picco_news_merge(merged, sizeof(merged),
+            "Alpha headline here\n- repeat\n- b\n\n"
+            "Beta headline here\n- repeat\n- b\n",
+            arch, 100, &first_inc);
+        assert(first_inc == 2);   /* merge counts repeats... */
+        int nfin = picco_news_article_hashes(merged, fin, 4);
+        int nin = picco_news_article_hashes(
+            "Alpha headline here\n- repeat\n- b\n\n"
+            "Beta headline here\n- repeat\n- b\n", in_dup, 2);
+        assert(picco_news_genuinely_new(in_dup, nin, fin, nfin,
+                                        pre, npre) == 0);
+        mn = picco_news_merge(merged, sizeof(merged),
+            "Delta headline here\n- a\n- b\n\n"
+            "Delta headline here\n- a\n- b\n\n"
+            "Alpha headline here\n- repeat\n- b\n",
+            arch, 100, &first_inc);
+        nfin = picco_news_article_hashes(merged, fin, 4);
+        nin = picco_news_article_hashes(
+            "Delta headline here\n- a\n- b\n\n"
+            "Delta headline here\n- a\n- b\n\n"
+            "Alpha headline here\n- repeat\n- b\n", in_mix, 3);
+        assert(picco_news_genuinely_new(in_mix, nin, fin, nfin,
+                                        pre, npre) == 1);
+        assert(picco_news_should_arm_zero_backoff(0, 0));
+        assert(!picco_news_should_arm_zero_backoff(0, 5));
+        assert(!picco_news_should_arm_zero_backoff(1, 0));
         assert(PICCO_NEWS_READ_KEEP == 25);
         char head[64];
         assert(picco_news_headline_at(arch, 1, head, sizeof(head)));

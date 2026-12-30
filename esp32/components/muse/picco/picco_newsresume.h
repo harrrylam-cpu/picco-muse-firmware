@@ -1675,6 +1675,57 @@ static inline int picco_news_purge_read(char *out, size_t cap,
                                     nread);
 }
 
+/* Incoming batch without already-read repeats, applied BEFORE
+ * the merge (2026-12-29): merging first counted read repeats
+ * in added/first_included, so a batch netting zero kept-new
+ * cleared the zero-added backoff and stamped the archive
+ * fresh -- automatic paths re-prompted dash every tick landing
+ * nothing -- and the repeats evicted oldest unread tail
+ * articles at the cap before the post-merge purge removed
+ * them. Filtered first, merge counts are net kept-new. */
+static inline int picco_news_batch_without_read(
+    char *out, size_t cap, const char *batch,
+    const uint32_t *read_hashes, int nread)
+{
+    return picco_news_drop_articles(out, cap, batch, read_hashes,
+                                    nread);
+}
+
+/* Genuinely-new articles a merge landed: distinct incoming
+ * headline hashes present in the final archive that were not
+ * in the pre-merge archive. A dup-of-unread batch counts zero
+ * here even though merge first_included/added counted the
+ * repeats -- jump-to-#1, fresh epoch stamp, "Newest" toast and
+ * backoff clearing must all key on this, not on repeats. */
+static inline int picco_news_genuinely_new(
+    const uint32_t *incoming, int nincoming,
+    const uint32_t *final_hashes, int nfinal,
+    const uint32_t *pre_hashes, int npre)
+{
+    if (!incoming || !final_hashes) return 0;
+    int landed = 0;
+    for (int i = 0; i < nincoming; i++) {
+        if (picco_news__hash_in(incoming, i, incoming[i]))
+            continue;   /* distinct incoming only */
+        if (picco_news__hash_in(pre_hashes, npre, incoming[i]))
+            continue;
+        if (picco_news__hash_in(final_hashes, nfinal, incoming[i]))
+            landed++;
+    }
+    return landed;
+}
+
+/* Zero-landed backoff arming after a merge: arm only when
+ * nothing genuinely new landed AND this is not the settle
+ * re-merge of a batch whose streaming prefix already landed
+ * articles (stream_merged > 0) -- that prefix cleared the
+ * backoff and the settle dup-count must not re-arm it. */
+static inline bool picco_news_should_arm_zero_backoff(
+    int genuinely_new, int stream_merged)
+{
+    return genuinely_new <= 0 && stream_merged <= 0;
+}
+
 
 
 /* ---- Topic filter chips (Harry): Canada / World / Manga on the

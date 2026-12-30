@@ -23104,6 +23104,69 @@ static bool news_merge_into_archive(const char *body, bool prepend,
     char *stamped = news_stamped_copy(body, (int64_t)time(nullptr));
     const char *src = stamped ? stamped : body;
     if (first_included_out) *first_included_out = 0;
+    /* Drop already-read repeats from the incoming batch BEFORE
+     * merging: merged first, they counted in added/
+     * first_included, so a batch netting zero kept-new cleared
+     * the zero-added backoff and stamped fresh (automatic paths
+     * re-prompted dash every tick landing nothing), and the
+     * repeats evicted oldest unread tail articles at the cap
+     * before the post-merge purge. Filtered first, the merge
+     * counts below are net kept-new; landed new still clears
+     * the backoff, manual taps never consult it. Themed
+     * archives keep read articles, unfiltered. Alloc failure
+     * falls back to the unfiltered batch (content preserved). */
+    char *filtered = nullptr;
+    if (!news_themed()) {
+        news_read_load();
+        if (s_news_read_count > 0 &&
+            picco_news_article_count(src) > 0) {
+            filtered = (char *)heap_caps_malloc(
+                strlen(src) + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (filtered) {
+                int kept_new = picco_news_batch_without_read(
+                    filtered, strlen(src) + 1, src,
+                    s_news_read_hashes, s_news_read_count);
+                if (kept_new == 0) {
+                    /* Entire batch already read: landed nothing.
+                     * Arm the backoff and keep the archive --
+                     * returning false here would raw-adopt the
+                     * read batch into an empty archive. */
+                    if (picco_news_should_arm_zero_backoff(
+                            0, s_news_stream_merged)) {
+                        if (!prepend)
+                            s_news_topup_blocked_until_us =
+                                picco_news_zero_added_backoff_until(
+                                    esp_timer_get_time(), 0);
+                        else
+                            s_news_prepend_blocked_until_us =
+                                picco_news_zero_added_backoff_until(
+                                    esp_timer_get_time(), 0);
+                    }
+                    free(filtered);
+                    free(stamped);
+                    free(tmp);
+                    return true;
+                }
+                src = filtered;
+            }
+        }
+    }
+    /* Pre-merge snapshot for the genuinely-new count below:
+     * a dup-of-unread batch must not jump Harry to #1, stamp
+     * the epoch, toast Newest, or clear the backoff. Hash
+     * arrays in PSRAM (3 x 200 x 4 B), never UI stack. Alloc
+     * failure falls back to the merge counts. */
+    uint32_t *hash_block = (uint32_t *)heap_caps_malloc(
+        3 * PICCO_NEWS_MAX_ARTICLES * sizeof(uint32_t),
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int n_pre_hashes = 0, n_in_hashes = 0;
+    if (hash_block) {
+        n_pre_hashes = picco_news_article_hashes(
+            s_news_archive, hash_block, PICCO_NEWS_MAX_ARTICLES);
+        n_in_hashes = picco_news_article_hashes(
+            src, hash_block + PICCO_NEWS_MAX_ARTICLES,
+            PICCO_NEWS_MAX_ARTICLES);
+    }
     /* Article on screen, for append page-keeping across the
      * read purge / roll drop below. */
     uint32_t cur_hash = 0;
@@ -23139,6 +23202,7 @@ static bool news_merge_into_archive(const char *body, bool prepend,
                                  &first_included);
         added = total - first_included;
     }
+    free(filtered);
     free(stamped);
     if (total <= 0 || !tmp[0]) {
         /* Zero landed (junk reply over a junk/empty archive, or
@@ -23154,6 +23218,7 @@ static bool news_merge_into_archive(const char *body, bool prepend,
             s_news_prepend_blocked_until_us =
                 picco_news_zero_added_backoff_until(
                     esp_timer_get_time(), 0);
+        free(hash_block);
         free(tmp);
         return false;
     }
@@ -23175,6 +23240,24 @@ static bool news_merge_into_archive(const char *body, bool prepend,
     strlcpy(s_news_archive_theme, s_news_theme,
             sizeof(s_news_archive_theme));
     free(tmp);
+    /* Replace merge counts with genuinely-new landed (final
+     * hashes vs pre-merge snapshot): dup-of-unread repeats
+     * counted in first_included/added, jumping Harry to #1,
+     * stamping fresh, toasting Newest and clearing the backoff
+     * for a batch that brought nothing new. */
+    if (hash_block) {
+        int n_final = picco_news_article_hashes(
+            s_news_archive,
+            hash_block + 2 * PICCO_NEWS_MAX_ARTICLES,
+            PICCO_NEWS_MAX_ARTICLES);
+        int genuinely_new = picco_news_genuinely_new(
+            hash_block + PICCO_NEWS_MAX_ARTICLES, n_in_hashes,
+            hash_block + 2 * PICCO_NEWS_MAX_ARTICLES, n_final,
+            hash_block, n_pre_hashes);
+        if (prepend) first_included = genuinely_new;
+        else added = genuinely_new;
+        free(hash_block);
+    }
     /* Epoch is the Fresh-news preload stamp: a themed top-up
      * must not make a Trivia archive look like fresh news. */
     time_t now = time(nullptr);
@@ -23185,20 +23268,31 @@ static bool news_merge_into_archive(const char *body, bool prepend,
      * the archive forever un-stale while the awake top-up tick
      * refetched every 3 minutes, landing nothing. Back automatic
      * top-ups off instead. */
-    if (!prepend)
-        s_news_topup_blocked_until_us =
-            picco_news_zero_added_backoff_until(esp_timer_get_time(),
-                                                added);
-    else if (!news_themed())
+    /* Landed genuinely-new clears the backoff; zero landed
+     * arms it -- except the settle re-merge of a batch whose
+     * streaming prefix already landed (s_news_stream_merged
+     * > 0), which must not re-arm what the prefix cleared. */
+    if (!prepend) {
+        if (added > 0 ||
+            picco_news_should_arm_zero_backoff(added,
+                                               s_news_stream_merged))
+            s_news_topup_blocked_until_us =
+                picco_news_zero_added_backoff_until(
+                    esp_timer_get_time(), added);
+    } else if (!news_themed()) {
         /* Prepend sibling (Boss gate 1, 2026-12-29): a dup-only
          * fresh batch left the epoch stale, so the awake tick
          * and every Dash News open re-prompted dash every
          * 3 minutes landing nothing. Back automatic prepends
          * off 30 min; a streaming merge that later lands new
          * articles clears it, manual taps never consult it. */
-        s_news_prepend_blocked_until_us =
-            picco_news_zero_added_backoff_until(esp_timer_get_time(),
-                                                first_included);
+        if (first_included > 0 ||
+            picco_news_should_arm_zero_backoff(first_included,
+                                               s_news_stream_merged))
+            s_news_prepend_blocked_until_us =
+                picco_news_zero_added_backoff_until(
+                    esp_timer_get_time(), first_included);
+    }
     if (!news_themed() && total > 0 && now > 1700000000 &&
         (prepend ? first_included > 0 : added > 0))
         s_news_archive_epoch = (int64_t)now;
