@@ -102,6 +102,12 @@ int main(void)
         assert(bad == LIMIT);
     }
 
+    /* Boot check runs exactly once per boot: the early (pre-board)
+     * check increments/samples, the later hub-setup call must not
+     * increment again or re-sample the force buttons. */
+    assert(picco_safemode_boot_check_should_run(false));
+    assert(!picco_safemode_boot_check_should_run(true));
+
     printf("safemode ok\n");
     return 0;
 }

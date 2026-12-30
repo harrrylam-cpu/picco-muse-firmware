@@ -27,6 +27,16 @@ static inline picco_safe_reset_t picco_safemode_classify(
     return PICCO_SAFE_RESET_CLEAN;
 }
 
+/* The boot check (counter increment + side-button force sample)
+ * runs exactly once per boot, at the earliest NVS-up point before
+ * board/settings init, so a blessed build crashing pre-hub still
+ * moves the counter toward safe mode. The hub-setup call later in
+ * the same boot must not increment or re-sample a second time. */
+static inline bool picco_safemode_boot_check_should_run(bool already_ran)
+{
+    return !already_ran;
+}
+
 typedef enum {
     PICCO_SAFE_STORED_OK = 0,     /* counter read back fine */
     PICCO_SAFE_STORED_ABSENT,     /* first boot / cleared: counter is 0 */

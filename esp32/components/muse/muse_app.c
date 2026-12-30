@@ -50,6 +50,9 @@
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 #include "wg1200_weather.h"
 #endif
+#if CONFIG_MUSE_BOARD_BOOX_PICCO && CONFIG_MUSE_PICCO_HUB
+#include "picco/picco_safemode.h"
+#endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
 #include "muse_review.h"
 #endif
@@ -121,6 +124,11 @@ void muse_app_run(const muse_board_t *board)
 {
     muse_board = board;
     ESP_LOGI(TAG, "board: %s", board->name);
+#if CONFIG_MUSE_BOARD_BOOX_PICCO && CONFIG_MUSE_PICCO_HUB
+    /* Bad-boot count + side-button force sample before board init:
+     * a blessed build crashing pre-hub must still reach safe mode. */
+    picco_safemode_early_boot_check();
+#endif
     muse_boot_mark("board_init");
     ESP_ERROR_CHECK(board->init());
     muse_boot_mark("board_ready");

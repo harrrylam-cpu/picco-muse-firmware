@@ -28,9 +28,17 @@ extern "C" {
 
 #define PICCO_SAFEMODE_BAD_LIMIT 3
 
-/* Early in hub setup (UI task, internal stack: NVS writes happen here).
- * Increments the bad-boot counter, samples the side buttons for a forced
- * entry, logs the verdict. Returns true when this boot is safe mode. */
+/* Earliest boot point, before board/settings init: brings NVS up
+ * itself, then runs the boot check so a crash in board/SD/I2C/
+ * touch/display init still counts toward safe mode. If NVS cannot
+ * come up here, the hub-setup call below retries once settings
+ * has it up. */
+void picco_safemode_early_boot_check(void);
+
+/* Increments the bad-boot counter, samples the side buttons for a
+ * forced entry, logs the verdict. Exactly once per boot: after the
+ * early check this only returns the recorded verdict. Returns true
+ * when this boot is safe mode. */
 bool picco_safemode_boot_check(void);
 
 bool picco_safemode_active(void);

@@ -40774,9 +40774,10 @@ void picco_hub_setup(App &app)
         if (esp_timer_create(&targs, &s_pending_timer) != ESP_OK)
             s_pending_timer = nullptr;   /* frame tick still fires it */
     }
-    /* Boot-loop guard first: count this start-up before anything that
-     * could crash (SD/JSON parsing included), and skip the automatic
-     * machinery in safe mode. NVS is already up (muse_settings). */
+    /* Boot-loop guard: counted pre-board-init by
+     * picco_safemode_early_boot_check; this call only reads the
+     * verdict (exactly once per boot) to skip the automatic
+     * machinery in safe mode. */
     const bool safe = picco_safemode_boot_check();
     picco_sync_load_config();
     if (!safe) picco_sources_load_cache();

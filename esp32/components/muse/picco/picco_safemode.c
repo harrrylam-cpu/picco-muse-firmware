@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "nvs_flash.h"
 
 static const char *TAG = "picco.safe";
 
@@ -24,6 +25,7 @@ static const char *TAG = "picco.safe";
  * released long before this; only a held button delays start-up. */
 #define FORCE_HOLD_MS 700
 
+static bool s_boot_checked;   /* increment+force-sample done this boot */
 static bool s_active;
 static bool s_crash_reset;    /* this boot followed a panic/watchdog */
 static bool s_cleared;        /* counter already cleared this boot */
@@ -73,8 +75,37 @@ static bool side_button_held(void)
     return true;
 }
 
+void picco_safemode_early_boot_check(void)
+{
+    if (!picco_safemode_boot_check_should_run(s_boot_checked)) return;
+    /* NVS up before board/settings ESP_ERROR_CHECKs and SD/I2C/
+     * touch/display init: a blessed build crashing in any of those
+     * every boot used to never move the counter (the check lived
+     * in hub setup), so safe mode was unreachable and only a
+     * reflash recovered. Layout-change erase mirrors
+     * muse_settings_init, which would erase the same way later;
+     * doing it here means the next boot can count again. */
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
+        err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS layout changed, erasing");
+        if (nvs_flash_erase() == ESP_OK) err = nvs_flash_init();
+    }
+    if (err != ESP_OK) {
+        /* Leave s_boot_checked clear: hub setup retries the check
+         * once muse_settings has NVS up. */
+        ESP_LOGE(TAG, "early NVS init failed (%s); boot check deferred",
+                 esp_err_to_name(err));
+        return;
+    }
+    picco_safemode_boot_check();
+}
+
 bool picco_safemode_boot_check(void)
 {
+    if (!picco_safemode_boot_check_should_run(s_boot_checked))
+        return s_active;
+    s_boot_checked = true;
     nvs_handle_t h;
     s_bad = 0;
     picco_safe_stored_t stored = PICCO_SAFE_STORED_ABSENT;
