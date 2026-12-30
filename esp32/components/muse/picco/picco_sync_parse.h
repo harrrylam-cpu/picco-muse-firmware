@@ -244,6 +244,21 @@ static inline bool picco_sync_mirror_eligible(const char *rel)
     return picco_sync_rel_path_ok(rel);
 }
 
+/* Missing-id seen guard: a manifest entry with a valid path but a
+ * missing/non-string id is skipped by the download pass (queue and
+ * direct loop alike) before its seen_add, so mirror deletion read
+ * the card copy as gone from Drive and deleted it (comics/maps/
+ * inbox eligible; one bad entry trips no wrong-list guard). Such
+ * an entry must still reach the seen list. Valid-id entries take
+ * the normal path (no duplicate seen record); news/ belongs to
+ * the RSS purge, not the seen list; unsafe paths never record. */
+static inline bool picco_sync_seen_guard(bool id_is_string, const char *rel)
+{
+    if (id_is_string || !rel) return false;
+    if (strncasecmp(rel, "news/", 5) == 0) return false;
+    return picco_sync_rel_path_ok(rel);
+}
+
 /* RSS-era news files (Harry cleanup): Dash News replaced the RSS
  * lane, so a full sync purges /sdcard/news instead of downloading
  * more of it. Only plain files under news/ qualify -- never

@@ -181,6 +181,23 @@ int main(void)
     CHECK(!picco_sync_mirror_eligible("../news/x.txt"));
     CHECK(!picco_sync_mirror_eligible(NULL));
 
+    /* Missing-id guard: a manifest entry with a valid path but no
+     * string id is skipped by the download pass, so it must still
+     * reach the seen list or mirror deletion treats its card copy
+     * as gone from Drive. Valid-id entries take the normal path
+     * (no duplicate seen record); news/ is the RSS purge's lane;
+     * unsafe paths are never recorded. */
+    CHECK(picco_sync_seen_guard(false, "comics/xkcd/1.png"));
+    CHECK(picco_sync_seen_guard(false, "maps/home.png"));
+    CHECK(picco_sync_seen_guard(false, "books/Dune.epub"));
+    CHECK(!picco_sync_seen_guard(true, "comics/xkcd/1.png"));
+    CHECK(!picco_sync_seen_guard(false, "news/2026-12-19.txt"));
+    CHECK(!picco_sync_seen_guard(false, "NEWS/2026-12-19.txt"));
+    CHECK(!picco_sync_seen_guard(false, "../comics/x.png"));
+    CHECK(!picco_sync_seen_guard(false, ".picco_state/x.txt"));
+    CHECK(!picco_sync_seen_guard(false, NULL));
+    CHECK(!picco_sync_seen_guard(false, ""));
+
     /* Chunk bookkeeping: full, legacy, partial, malformed. */
     {
         picco_sync_chunk_t c;

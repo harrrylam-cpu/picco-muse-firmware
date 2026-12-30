@@ -1636,6 +1636,26 @@ static void download_items(cJSON *items, bool news)
         if (s_status.total < 0) s_status.total = 0;
         s_sync_news_expected = todo;
     }
+    /* Missing-id entries never reach seen_add in the pass below
+     * (the queue build and the direct loop both skip them), so
+     * record them here or mirror deletion deletes their card
+     * copies as if Drive had dropped them. Item-filtered entries
+     * stay out: an item-only sync never mirror-deletes anyway. */
+    if (!news) {
+        for (cJSON *it = cJSON_IsArray(items) ? items->child : NULL;
+             it; it = it->next) {
+            cJSON *j_path = cJSON_GetObjectItem(it, "path");
+            const char *rel = cJSON_IsString(j_path)
+                                  ? j_path->valuestring : NULL;
+            if (picco_sync_seen_guard(
+                    cJSON_IsString(cJSON_GetObjectItem(it, "id")), rel) &&
+                item_filter_ok(rel)) {
+                ESP_LOGW(TAG, "manifest entry without id, keeping card copy: %s",
+                         rel);
+                seen_add(rel);
+            }
+        }
+    }
     sync_queue_t *queue = NULL;
     int qn = 0;
     if (!news && todo > 0) {
