@@ -686,13 +686,20 @@ static void manga_compute_read_states(void)
         s_item_pages[i] = (int16_t)pages;
     }
     /* Journal read lane: finished stays finished across syncs even
-     * if the .mread/.bread marker was mirrored away. */
+     * if the .mread/.bread marker was mirrored away -- but only
+     * over unread (0). A demotion to in-progress (1) means the
+     * chapter/book grew, is incomplete, or was replaced after
+     * finishing; the journal must not promote unseen pages back
+     * into the Read deletion queue. Same join for books. */
     if (index_load()) {
-        for (int i = 0; i < n; i++)
-            if (s_item_read[i] != 2 && index_finished(s_items[i].path)) {
-                s_item_read[i] = 2;
+        for (int i = 0; i < n; i++) {
+            int joined = picco_journal_overlay_state(
+                s_item_read[i], index_finished(s_items[i].path));
+            if (joined != s_item_read[i]) {
+                s_item_read[i] = (uint8_t)joined;
                 if (s_cur_lib == PICCO_LIB_BOOKS) s_item_page[i] = 100;
             }
+        }
     }
     /* Series shelf: progress % + NEW badge per series folder.
      * Bounded scan (chapters capped) so a huge library stays snappy. */

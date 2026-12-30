@@ -287,6 +287,19 @@ static inline int picco_manga_state_decide(unsigned mread_total,
     return 1;
 }
 
+/* Journal read-lane overlay: a journal finish restores Read (2)
+ * only over an unread marker state (0) -- the .mread/.bread marker
+ * was mirrored away by sync. It must never override a demotion to
+ * in-progress (1): a chapter/book that grew, is incomplete, or was
+ * replaced after finishing has unseen pages, and promoting it back
+ * to Read puts them in the manual deletion queue. */
+static inline int picco_journal_overlay_state(int state,
+                                              bool journal_finished)
+{
+    if (state == 0 && journal_finished) return 2;
+    return state;
+}
+
 /* Fit w x h into W x H keeping shape (upscaling small pages too:
  * a 240x400 BMP used to sit in the top-left corner), centred. */
 static inline void picco_bmp_fit_dims(int w, int h, int W, int H,

@@ -291,6 +291,20 @@ int main(void)
         assert(picco_manga_state_decide(0, true, 99, 48, &pg, &pgs) == 1);
         assert(pg == 48 && pgs == 48);
         assert(picco_manga_state_decide(48, true, 47, -3, NULL, NULL) == 2);
+        /* Journal overlay: a journal finish restores Read only when
+         * the marker state says unread (marker mirrored away). It
+         * must never override a demotion to in-progress -- a grown,
+         * incomplete, or replaced chapter/book re-entering the Read
+         * deletion queue loses unseen pages. Same join for books. */
+        assert(picco_journal_overlay_state(0, true) == 2);
+        assert(picco_journal_overlay_state(0, false) == 0);
+        assert(picco_journal_overlay_state(1, true) == 1);
+        assert(picco_journal_overlay_state(1, false) == 1);
+        assert(picco_journal_overlay_state(2, true) == 2);
+        assert(picco_journal_overlay_state(2, false) == 2);
+        /* End to end: grown chapter demotes to 1, overlay keeps 1. */
+        int grown = picco_manga_state_decide(44, true, 43, 50, &pg, &pgs);
+        assert(grown == 1 && picco_journal_overlay_state(grown, true) == 1);
     }
 
     /* BMP header: good, top-down, truncated tail ok; crafted
