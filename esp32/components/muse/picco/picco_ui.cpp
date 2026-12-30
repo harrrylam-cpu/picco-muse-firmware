@@ -368,6 +368,15 @@ static int s_last_tap_x = 240, s_last_tap_y = 400;  /* finger coords (note_tap) 
 static int s_turn_frame = PICCO_QOL_TURN_FRAMES, s_turn_dir = 1;
 static int64_t s_turn_next_us = 0;
 static EXT_RAM_BSS_ATTR int64_t s_perf_turn_us;  /* page-turn start, for settle log */
+/* Flip profiling split (Boss/Harry loading, 2026-12-30): one log
+ * line per manga turn at first present: queue (input stamp ->
+ * turn start) / decode (hit-wait-miss, in manga page line) /
+ * present (decode end -> panel present). Settle log then covers
+ * decode+fold, not fold alone. */
+static EXT_RAM_BSS_ATTR int64_t s_flip_start_us;
+static EXT_RAM_BSS_ATTR int64_t s_flip_decode_end_us;
+static EXT_RAM_BSS_ATTR int s_flip_queue_ms;
+static EXT_RAM_BSS_ATTR int s_flip_page;
 static char s_resume_app[96];                 /* app path/type to reopen */
 static char s_current_app_id[48];             /* hub child / app actually up */
 static HubPage s_current_sub_return = HUB_APPS;
@@ -4437,7 +4446,11 @@ static void manga_prefetch_task(void *arg)
         s_manga_cache_writing_page[i] = want;
         s_manga_cache_writing_gen[i] = gen;
         manga_cache_unlock();
+        int64_t pf_t0 = esp_timer_get_time();
         esp_err_t err = picco_manga_prefetch_bw1(want, s_manga_cache[i]);
+        ESP_LOGI("picco.hub", "manga prefetch %s page %d %s %dms",
+                 i ? "next" : "prev", want, esp_err_to_name(err),
+                 (int)((esp_timer_get_time() - pf_t0) / 1000));
         manga_cache_lock();
         s_manga_cache_writing[i] = false;
         s_manga_cache_writing_page[i] = -1;
@@ -4540,6 +4553,7 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped,
     if (!s_manga_bw1) s_manga_bw1 = (uint8_t *)heap_caps_malloc(60 * 800, MALLOC_CAP_SPIRAM);
     if (!s_manga_bw1) return ESP_ERR_NO_MEM;
     esp_err_t err = ESP_FAIL;
+    int64_t wait_t0 = t0, wait_end = t0;
     if (!s_manga_zoom) {
         /* A finished slot is usable even while the other decodes:
          * claim + memcpy under the cache mutex, which the prefetch
@@ -4554,6 +4568,7 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped,
          * (OOM/placeholder handling unchanged). The cap only
          * guards a stuck writing flag -- the old path waited on
          * the decoder lock without one. */
+        wait_t0 = esp_timer_get_time();
         for (int wait = 0; wait < 6000 && err != ESP_OK; ++wait) {
             bool writing_target = false;
             manga_cache_lock();
@@ -4575,6 +4590,7 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped,
             src = "wait";   /* adopting the in-flight prefetch */
             vTaskDelay(pdMS_TO_TICKS(10));
         }
+        wait_end = esp_timer_get_time();
         if (err == ESP_OK) {
             if (strcmp(src, "wait") != 0) src = "hit";
             picco_manga_note_seen(page);   /* cached page is a seen page */
@@ -4631,9 +4647,13 @@ static esp_err_t manga_decode_page(int page, bool *zoom_dropped,
         }
     }
     s_manga_bw1_ok = err == ESP_OK;
-    ESP_LOGI("picco.hub", "manga page %d %s src=%s %dms psram %uK int %uK",
-             page, esp_err_to_name(err), src,
-             (int)((esp_timer_get_time() - t0) / 1000),
+    int total_ms = (int)((esp_timer_get_time() - t0) / 1000);
+    int wait_ms = (int)((wait_end - wait_t0) / 1000);
+    if (wait_ms > total_ms) wait_ms = total_ms;
+    ESP_LOGI("picco.hub",
+             "manga page %d %s src=%s %dms wait=%d render=%d psram %uK int %uK",
+             page, esp_err_to_name(err), src, total_ms, wait_ms,
+             total_ms - wait_ms,
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
     return err;
@@ -21897,6 +21917,11 @@ static void draw_end_card(Screen &screen)
 /* A manga page turn; zoomed, the next quarter first (manga order), then the next page. */
 static void manga_turn(int dir)
 {
+    s_flip_start_us = esp_timer_get_time();
+    s_flip_decode_end_us = 0;
+    s_flip_queue_ms = s_perf_key_us
+        ? (int)((s_flip_start_us - s_perf_key_us) / 1000) : -1;
+    s_perf_turn_us = s_flip_start_us;
     note_reading_today();
     /* Stats count page turns, not zoom pans or first/last-page
      * bumps: note_page_turn fires on the paths that move. */
@@ -21943,10 +21968,11 @@ static void manga_turn(int dir)
         static const int pan[4][2] = {{750,250},{250,250},{750,750},{250,750}};
         s_zoom_cx = pan[s_zoom_q][0]; s_zoom_cy = pan[s_zoom_q][1];
     }
+    s_flip_page = np;
     show_manga_page(np);
+    s_flip_decode_end_us = esp_timer_get_time();
     s_manga_page_saved = np;
     s_turn_dir = dir; s_turn_frame = 0; s_turn_next_us = 0;
-    s_perf_turn_us = esp_timer_get_time();
 }
 
 /* The manga footer slider: 40 tap steps across the whole chapter. */
@@ -42363,6 +42389,16 @@ bool picco_hub_input_due(void)
 /* Called by the UI task after a present: one perf line per key. */
 void picco_hub_perf_presented(void)
 {
+    if (s_flip_decode_end_us) {
+        int64_t now = esp_timer_get_time();
+        ESP_LOGI("picco.perf",
+                 "perf flip page %d queue=%d decode=%d present=%d total=%d ms",
+                 s_flip_page, s_flip_queue_ms,
+                 (int)((s_flip_decode_end_us - s_flip_start_us) / 1000),
+                 (int)((now - s_flip_decode_end_us) / 1000),
+                 (int)((now - s_flip_start_us) / 1000));
+        s_flip_decode_end_us = 0;
+    }
     if (!s_perf_key_us) return;
     int64_t ms = (esp_timer_get_time() - s_perf_key_us) / 1000;
     s_perf_key_us = 0;
