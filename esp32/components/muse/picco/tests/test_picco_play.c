@@ -287,6 +287,21 @@ int main(void)
     assert(!picco_draw_draft_unseen(true, true));
     assert(!picco_draw_draft_unseen(true, false));
 
+    /* Protected draft: a stroke never unprotects it (checked+
+     * unknown is the unreadable-probe case; the file may be intact
+     * behind a transient read/OOM failure), only explicit
+     * Save/Clear/Load resolve it. */
+    assert(picco_draw_draft_unknown_after(
+        true, PICCO_DRAW_DRAFT_RESOLVE_STROKE));
+    assert(!picco_draw_draft_unknown_after(
+        true, PICCO_DRAW_DRAFT_RESOLVE_SAVE));
+    assert(!picco_draw_draft_unknown_after(
+        true, PICCO_DRAW_DRAFT_RESOLVE_CLEAR));
+    assert(!picco_draw_draft_unknown_after(
+        true, PICCO_DRAW_DRAFT_RESOLVE_LOAD));
+    assert(!picco_draw_draft_unknown_after(
+        false, PICCO_DRAW_DRAFT_RESOLVE_STROKE));
+
     printf("picco_play: all tests pass\n");
     return 0;
 }

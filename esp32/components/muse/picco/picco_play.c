@@ -461,3 +461,9 @@ bool picco_draw_draft_unseen(bool draft_checked, bool draft_exists)
 {
     return !draft_checked && draft_exists;
 }
+
+bool picco_draw_draft_unknown_after(
+    bool draft_unknown, enum picco_draw_draft_resolution how)
+{
+    return draft_unknown && how == PICCO_DRAW_DRAFT_RESOLVE_STROKE;
+}

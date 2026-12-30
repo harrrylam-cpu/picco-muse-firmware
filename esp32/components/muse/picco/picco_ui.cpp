@@ -18179,8 +18179,11 @@ static void open_draw(void)
                 draft_state[1] == PICCO_DRAW_DRAFT_FILE_BLANK;
             break;
         case PICCO_DRAW_DRAFT_PICK_UNKNOWN:
-            /* Unreadable and neither copy restored: protect it. */
+            /* Unreadable and neither copy restored: protect it,
+             * and say how to resolve instead of silently not
+             * draft-saving the next drawing. */
             s_draw_draft_unknown = true;
+            toast("Kept old draft: Save or Clear");
             break;
         }
     } else if (picco_sd_mounted() &&
@@ -18251,6 +18254,8 @@ static void draw_save(void)
     if (ok && rename(part, path) == 0) {
         s_draw_dirty = false;
         s_draw_draft_checked = true;  /* explicit Save resolves */
+        s_draw_draft_unknown = picco_draw_draft_unknown_after(
+            s_draw_draft_unknown, PICCO_DRAW_DRAFT_RESOLVE_SAVE);
         draw_draft_remove_checked();
         toast("Saved! Dash loves it");
     } else { remove(part); toast("Couldn't save the drawing"); }
@@ -18277,6 +18282,8 @@ static void draw_load(const char *name)
         s_draw_gallery = false;
         s_draw_dirty = false;
         s_draw_draft_checked = true;  /* explicit Load resolves */
+        s_draw_draft_unknown = picco_draw_draft_unknown_after(
+            s_draw_draft_unknown, PICCO_DRAW_DRAFT_RESOLVE_LOAD);
         /* Loaded drawing replaces the draft: stale draft must not
          * resurrect over it later. */
         if (picco_usbdrive_state() == PICCO_USBDRIVE_OFF) {
@@ -18590,10 +18597,12 @@ static void hub_drag_impl(int x, int y, bool down)
     s_draw_last_y = cy;
     s_draw_dirty = true;
     s_draw_draft_dirty = true;
-    /* A stroke chooses a new canvas only over a draft Harry has
-     * seen (checked); an unseen kept draft stays protected until
-     * an explicit Save or Clear. */
-    if (s_draw_draft_checked) s_draw_draft_unknown = false;
+    /* A stroke never unprotects a kept draft: checked+unknown is
+     * the unreadable-probe case (file possibly intact behind a
+     * transient read/OOM failure), so only an explicit Save,
+     * Clear or Load resolves it. */
+    s_draw_draft_unknown = picco_draw_draft_unknown_after(
+        s_draw_draft_unknown, PICCO_DRAW_DRAFT_RESOLVE_STROKE);
     s_draw_clear_armed_until_us = 0;
     request_draw();
 }

@@ -150,6 +150,22 @@ enum picco_draw_draft_pick picco_draw_draft_pick(
  * Save/Clear/Load marks the draft checked. */
 bool picco_draw_draft_unseen(bool draft_checked, bool draft_exists);
 
+/* Protected (unknown) draft resolution: only an explicit Save,
+ * Clear or Load discards/replaces a draft Harry never saw. A
+ * stroke must not: the restore probe marks the draft checked even
+ * when it could not read it (transient SD error or OOM with the
+ * file intact), so checked+unknown is exactly the unreadable
+ * case, and unprotecting on the first stroke let the next pause
+ * overwrite that intact drawing with no explicit discard. */
+enum picco_draw_draft_resolution {
+    PICCO_DRAW_DRAFT_RESOLVE_STROKE,
+    PICCO_DRAW_DRAFT_RESOLVE_SAVE,
+    PICCO_DRAW_DRAFT_RESOLVE_CLEAR,
+    PICCO_DRAW_DRAFT_RESOLVE_LOAD,
+};
+bool picco_draw_draft_unknown_after(
+    bool draft_unknown, enum picco_draw_draft_resolution how);
+
 #ifdef __cplusplus
 }
 #endif
