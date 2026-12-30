@@ -43818,8 +43818,17 @@ static bool hub_tick_inner(void)
                 !picco_news_auto_fetch_blocked(
                     now_us, s_news_prepend_blocked_until_us))
                 news_start_prepend(true) /* jump to newest (Harry) */;
-            else if (!picco_news_auto_fetch_blocked(
+            else if (news_archive_count() <
+                         PICCO_NEWS_MAX_ARTICLES &&
+                     !picco_news_auto_fetch_blocked(
                          now_us, s_news_topup_blocked_until_us))
+                /* Below the cap only: at the cap a stale archive
+                 * whose prepend is backoff-blocked fell through
+                 * to an append top-up, and the roll-append
+                 * dropped the front (newest, unread) articles
+                 * to make room -- automatic eviction of news
+                 * Harry had not read. At the cap, wait out the
+                 * prepend backoff instead. */
                 news_start_topup();
         }
     }
