@@ -21125,6 +21125,11 @@ static void reader_turn(int dir)
             return;
         }
     } else picco_reader_prev_page(s_last_page_chars);
+    /* The measurement belonged to the page just left. A second tap
+     * queued during the refresh must not turn again with it before
+     * the new page renders, or it advances by the old page's length
+     * and silently skips unseen text. */
+    s_last_page_valid = false;
     s_reader_wait_mode = 0;
     s_turn_dir = dir; s_turn_frame = 0; s_turn_next_us = 0;
     s_perf_turn_us = esp_timer_get_time();
