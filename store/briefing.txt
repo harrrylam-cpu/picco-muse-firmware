@@ -1,18 +1,18 @@
-dash briefing - Tue Dec 29, 2026, 10:54 p.m. MST
+dash briefing - Wed Dec 30, 2026, 12:23 a.m. MST
 
-Hey Harry - dash here: Ukraine's grid failed overnight, trapping 223 miners; a second tanker was hit near Hormuz; Quebec outages are about 30,800.
+Hey Harry - dash here: 77 of 223 trapped Ukraine miners are up, 146 still underground; Iran claims two more tankers hit mines near Hormuz; Quebec outages are about 30,800.
 
 - RICHMOND/B.C.: Environment Canada's yellow coastal flooding warning continues for Metro Vancouver, including Richmond, with flooding possible Wednesday around high tide, peak risk 9 a.m.-2 p.m. Pacific (Environment Canada). BC Ferries warns of possible disruptions Wednesday from midday on six routes, including Tsawwassen-Swartz Bay (BC Ferries). Avalanche warning runs to Jan. 4 for B.C. Interior/western Alberta (Avalanche Canada).
 
-- VANCOUVER: Police confirmed Tuesday an 82-year-old pedestrian critically injured in an alleged Dec. 8 hit-and-run near East Broadway and Rupert died Dec. 23; footage is still sought (Vancouver Police Department). Police renewed their appeal for Robert Keith Peterson, 46, missing since leaving near Denman and Comox by bike Dec. 23, seeking Comox Street dashcam footage from 5-6 p.m. that day (Vancouver Police Department). Shops were urged to heighten security after $300,000 in Pokemon cards were stolen Christmas Day in South Vancouver (Vancouver Police Department).
+- VANCOUVER: Police confirmed Tuesday an 82-year-old pedestrian critically injured in an alleged Dec. 8 hit-and-run near East Broadway and Rupert died Dec. 23; footage is still sought (Vancouver Police Department). Police renewed their appeal for Robert Keith Peterson, 46, missing since leaving near Denman and Comox by bike Dec. 23, seeking Comox Street dashcam footage from 5-6 p.m. that day (Vancouver Police Department).
 
 - CUBA/CANADA: Canada, Brazil and Mexico jointly called Monday for restraint, no further U.S. military action on Cuba, and respect for its sovereignty (Global Affairs Canada, AFP). The UN Security Council met Tuesday and took no action; Secretary-General Antonio Guterres said the strikes broke international law (UN News, AP). The FAA blanket ban ended 2 p.m. Eastern Tuesday, narrowed to eastern Cuba until 2 p.m. Eastern Wednesday; American Airlines stays paused through Jan. 1 (FAA, Reuters). Ottawa's avoid-all-travel advisory stands; 1,526 Canadians are registered in Cuba, none reported affected (Global Affairs Canada).
 
 - CANADA: Quebec outages fell to 30,841 addresses by 11:40 p.m. Eastern Tuesday, down from 49,748 at about 7:40 p.m. and over 121,000 late morning, across 315 interruptions (Hydro-Quebec feed via BrancheQC). Trois-Rivieres still had the largest single outage, 2,580 addresses; restoration estimates ran into Wednesday night (Hydro-Quebec feed via BrancheQC). In Montreal, a father, his 1-year-old daughter and an 85-year-old driver died after a car veered into Macdonald Park Monday (CBC News).
 
-- WORLD: Russia fired ballistic missiles at Kyiv shortly after midnight Wednesday local time, hours before a 48-hour New Year truce due 11:01 p.m. Kyiv time Wednesday; three people were injured in Kyiv and one killed and another injured in Boryspil (Kyiv Independent). A systemic grid failure at 2:55 a.m. cut power across Kirovohrad region; Kryvyi Rih and Kharkiv city/region reported total blackouts, and 223 miners were trapped underground in Kryvyi Rih as rescuers worked to raise them, power later returning in stages (Komersant Ukrainian, CDS News, AFP). A 700-for-700 prisoner swap is due Dec. 30-31 (Reuters, AP).
+- WORLD: Kryvyi Rih defence council head Oleksandr Vilkul said at 8:19 a.m. Kyiv time Wednesday that 146 of 223 miners remained underground after the overnight blackout, rescue continuing, electricity stabilizing in stages (Kyiv Independent via FediWire). Russia fired ballistic missiles at Kyiv shortly after midnight Wednesday local time, hours before a 48-hour New Year truce due 11:01 p.m. Kyiv time Wednesday; three people were injured in Kyiv and one killed and another injured in Boryspil (Kyiv Independent). A 700-for-700 prisoner swap is due Dec. 30-31 (Reuters, AP).
 
-- WORLD 2: An unidentified projectile struck a tanker at Saudi Aramco's Jazan refinery early Wednesday UTC; crew safe, no environmental impact identified (UKMTO, Reuters). Hours earlier, another tanker on an inbound Strait of Hormuz transit was struck by an unknown projectile, crew safe (UKMTO). Yemen's Houthis claimed late Tuesday they attacked energy facilities in Najran and Jazan and an Aramco pumping station east of Yanbu, and warned shipping away from seven Saudi Red Sea ports (Reuters).
+- WORLD 2: Iran's Revolutionary Guards said Wednesday two more oil tankers exploded and caught fire after hitting naval mines overnight, one near Oman's Musandam Peninsula and one in the western Strait of Hormuz; the claim is not independently confirmed (IRGC via AzerNews, Anadolu). Earlier, an unidentified projectile struck a tanker at Saudi Aramco's Jazan refinery early Wednesday UTC, crew safe (UKMTO, Reuters), and another tanker on an inbound Hormuz transit was struck, crew safe (UKMTO). Yemen's Houthis claimed attacks on energy facilities in Najran and Jazan and warned shipping away from seven Saudi Red Sea ports (Reuters).
 
 - WORLD 3: Heavy rain flooded dozens of Gaza displacement camps Tuesday; the Winter Emergency Committee declared extreme danger, with 230,000 families at risk and about 1.4 million people in tents or makeshift shelters (Al Jazeera). Gaza's Health Ministry said Monday the war death toll reached 75,000 (AP, AFP). Yemen's Houthi-run health ministry says Monday's strike on Mocha killed 37 and wounded 12, blaming Saudi Arabia, which denied targeting civilians (Reuters, AnewZ).
 
@@ -23,5 +23,5 @@ Tap one
 OPTIONS:
 1. New items
 2. Categories
-3. Ukraine grid, trapped miners
-4. Tankers hit, Quebec outages
+3. Ukraine miners, 146 still underground
+4. Hormuz tankers, Quebec outages
