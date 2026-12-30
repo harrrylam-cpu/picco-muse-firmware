@@ -1677,6 +1677,35 @@ int main(void)
         assert(picco_news_text_changed("x", NULL));
     }
 
+    /* Merge order at the cap (2026-12-29): read articles still
+     * in the archive must be purged BEFORE the merge cap
+     * applies, else they count against the cap and evict
+     * oldest unread articles, then get purged anyway. Caller
+     * (news_merge_into_archive) purges first; lock the helper
+     * sequence: archive 5 (first 2 read), cap 5, prepend 1 new
+     * -> 4 kept, oldest unread survives. */
+    {
+        const char *arch =
+            "Read one headline\n- a\n\n"
+            "Read two headline\n- b\n\n"
+            "Unread three headline\n- c\n\n"
+            "Unread four headline\n- d\n\n"
+            "Oldest unread headline\n- e\n";
+        const char *fresh1 = "Brand new headline\n- f\n";
+        uint32_t rh[2];
+        assert(picco_news_head_hash_at(arch, 0, &rh[0]));
+        assert(picco_news_head_hash_at(arch, 1, &rh[1]));
+        char purged[1024], merged[1024];
+        int fi2 = 0;
+        assert(picco_news_purge_read(purged, sizeof(purged), arch,
+                                     rh, 2) == 3);
+        int n2 = picco_news_merge(merged, sizeof(merged), fresh1,
+                                  purged, 5, &fi2);
+        assert(n2 == 4 && fi2 == 1);
+        assert(strstr(merged, "Oldest unread headline") != NULL);
+        assert(strstr(merged, "Read one headline") == NULL);
+    }
+
     puts("newsresume ok");
     return 0;
 }

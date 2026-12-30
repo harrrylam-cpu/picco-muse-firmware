@@ -23071,6 +23071,15 @@ static bool news_merge_into_archive(const char *body, bool prepend,
                                     int *first_included_out = nullptr)
 {
     if (!news_ensure_archive() || !body || !body[0]) return false;
+    /* Purge already-read articles BEFORE the cap applies: read
+     * articles still sitting in the archive counted against the
+     * 200 cap during the merge, evicting oldest UNREAD tail
+     * articles, and only then did the post-merge purge remove
+     * the read ones -- unread articles Harry never saw were
+     * lost and top-up refetched to refill. Post-merge purge
+     * below still catches read headlines the batch repeats.
+     * Themed archives untouched (purge helper guards). */
+    news_purge_read_articles();
     char *tmp = (char *)heap_caps_calloc(1, NEWS_ARCHIVE_MAX,
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!tmp) return false;
