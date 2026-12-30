@@ -163,6 +163,37 @@ int main(void)
     CHECK(picco_comics_prefetch_num(1, 1, 3338) == 0);
     CHECK(picco_comics_prefetch_num(0, 1, 3338) == 0);
 
+    /* Prefetch heavy-claim token: +gen prefetching, -gen taken
+     * over by a tap. A zoom/refusal hand-back restores +gen so
+     * the prefetch worker releases; if the prefetch already
+     * cleared -gen, the hand-back releases itself. A delayed
+     * prefetch finish must never touch a successor's token. */
+    CHECK(picco_comics_prefetch_next_gen(0) == 1);
+    CHECK(picco_comics_prefetch_next_gen(41) == 42);
+    CHECK(picco_comics_prefetch_next_gen(1 << 30) == 1);
+    CHECK(picco_comics_prefetch_finish_action(7, 7) ==
+          PICCO_COMICS_TOKEN_CLEAR_RELEASE);
+    CHECK(picco_comics_prefetch_finish_action(-7, 7) ==
+          PICCO_COMICS_TOKEN_CLEAR_NO_RELEASE);
+    CHECK(picco_comics_prefetch_finish_action(8, 7) ==
+          PICCO_COMICS_TOKEN_TOUCH_NOTHING);
+    CHECK(picco_comics_prefetch_finish_action(-8, 7) ==
+          PICCO_COMICS_TOKEN_TOUCH_NOTHING);
+    CHECK(picco_comics_prefetch_finish_action(0, 7) ==
+          PICCO_COMICS_TOKEN_TOUCH_NOTHING);
+    CHECK(picco_comics_claim_handback_action(-7, 7) ==
+          PICCO_COMICS_TOKEN_RESTORE_PREFETCH);
+    CHECK(picco_comics_claim_handback_action(0, 7) ==
+          PICCO_COMICS_TOKEN_RELEASE_ONLY);
+    CHECK(picco_comics_claim_handback_action(0, 0) ==
+          PICCO_COMICS_TOKEN_RELEASE_ONLY);
+    CHECK(picco_comics_claim_handback_action(8, 7) ==
+          PICCO_COMICS_TOKEN_TOUCH_NOTHING);
+    CHECK(picco_comics_claim_handback_action(-8, 7) ==
+          PICCO_COMICS_TOKEN_TOUCH_NOTHING);
+    CHECK(picco_comics_claim_handback_action(7, 7) ==
+          PICCO_COMICS_TOKEN_TOUCH_NOTHING);
+
     /* Neighbour steps skip #404 both ways (turns/auto-skip). */
     CHECK(picco_comics_neighbor_num(405, 1) == 403);
     CHECK(picco_comics_neighbor_num(403, -1) == 405);

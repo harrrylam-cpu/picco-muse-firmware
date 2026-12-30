@@ -100,6 +100,41 @@ int picco_comics_neighbor_num(int num, int dir);
  * missing #404 is skipped both ways. Pure, host-tested. */
 int picco_comics_prefetch_num(int num, int dir, int latest);
 
+/* Prefetch heavy-claim token transitions. The token is +gen
+ * while that generation's prefetch holds the comics heavy
+ * claim, -gen once a tap takes the claim over, 0 when no
+ * prefetch is outstanding. A zoom/refusal hand-back restores
+ * +gen so the still-running prefetch worker releases the claim
+ * when it finishes; if the prefetch already cleared -gen, the
+ * hand-back releases itself. A delayed prefetch finish touches
+ * only its own generation, never a successor's token. Pure,
+ * host-tested; the UI applies these with CAS loops. */
+enum {
+    PICCO_COMICS_TOKEN_TOUCH_NOTHING = 0,
+    PICCO_COMICS_TOKEN_CLEAR_RELEASE,
+    PICCO_COMICS_TOKEN_CLEAR_NO_RELEASE,
+    PICCO_COMICS_TOKEN_RESTORE_PREFETCH,
+    PICCO_COMICS_TOKEN_RELEASE_ONLY,
+};
+static inline int picco_comics_prefetch_next_gen(int gen)
+{
+    return (gen < 1 || gen >= (1 << 30)) ? 1 : gen + 1;
+}
+static inline int picco_comics_prefetch_finish_action(int token, int gen)
+{
+    if (gen <= 0) return PICCO_COMICS_TOKEN_TOUCH_NOTHING;
+    if (token == gen) return PICCO_COMICS_TOKEN_CLEAR_RELEASE;
+    if (token == -gen) return PICCO_COMICS_TOKEN_CLEAR_NO_RELEASE;
+    return PICCO_COMICS_TOKEN_TOUCH_NOTHING;
+}
+static inline int picco_comics_claim_handback_action(int token, int gen)
+{
+    if (gen <= 0) return PICCO_COMICS_TOKEN_RELEASE_ONLY;
+    if (token == -gen) return PICCO_COMICS_TOKEN_RESTORE_PREFETCH;
+    if (token == 0) return PICCO_COMICS_TOKEN_RELEASE_ONLY;
+    return PICCO_COMICS_TOKEN_TOUCH_NOTHING;
+}
+
 /* Auto-skip target past an unshowable feed strip at index (dir > 0
  * older, dir < 0 newer), or -1 to stay on the placeholder: at most
  * two skips in a row, never off either end (total <= 0 = unknown,
