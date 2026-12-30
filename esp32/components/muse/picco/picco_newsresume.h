@@ -783,6 +783,24 @@ static inline bool picco_news__bold_colon_skip(const char *p, size_t a,
     return true;
 }
 
+/* Text after an "OPTIONS:" colon that is really the choices
+ * starting on the same line ("Options: 1. New items",
+ * "OPTIONS: - More local"), not a headline ("Options: three
+ * paths for the BC budget:"). */
+static inline bool picco_news__options_inline_list(const char *line,
+                                                   size_t a, size_t b)
+{
+    a = picco_news__skip_blank(line, a, b);
+    if (a >= b) return false;
+    if ((line[a] == '-' || line[a] == '*') &&
+        picco_news__skip_blank(line, a + 1, b) > a + 1)
+        return true;
+    size_t i = a;
+    while (i < b && line[i] >= '0' && line[i] <= '9') i++;
+    return i > a && i < b && (line[i] == '.' || line[i] == ')') &&
+           picco_news__skip_blank(line, i + 1, b) > i + 1;
+}
+
 /* Seen-headline extraction from one reply line: cleaned headline
  * in out (markdown/bold stripped, CRLF/space trimmed, whole UTF-8
  * at the cap), false for bullets, OPTIONS/SUGGESTIONS markers and
@@ -833,8 +851,32 @@ static inline bool picco_news_seen_headline(const char *line, size_t len,
          * as seen headlines): "Options trading..." is a
          * headline, not the marker. */
         size_t j = picco_news__skip_blank(line, a + wl, b);
-        if (same && (j >= b || line[j] == ':' || line[j] == '*'))
+        if (!same) continue;
+        if (j >= b) return false;
+        if (line[j] == '*') {
+            /* "**OPTIONS**" / "**OPTIONS**:" alone is the
+             * marker; "**Options** for savers" is a headline. */
+            if (m == 0) {
+                size_t e = j;
+                while (e < b && line[e] == '*')
+                    e = picco_news__skip_blank(line, e + 1, b);
+                if (e < b &&
+                    !(line[e] == ':' &&
+                      picco_news__skip_blank(line, e + 1, b) >= b))
+                    continue;
+            }
             return false;
+        }
+        if (line[j] == ':') {
+            /* SUGGESTIONS carries topics after the colon;
+             * OPTIONS is a lone header, so "Options: three
+             * paths..." is a headline to record. */
+            if (m == 0 &&
+                picco_news__skip_blank(line, j + 1, b) < b &&
+                !picco_news__options_inline_list(line, j + 1, b))
+                continue;
+            return false;
+        }
     }
     size_t n = b - a;
     if (n >= cap) n = cap - 1;
@@ -949,7 +991,8 @@ typedef struct {
  * copy rejected blank-before-colon, so a marker the archive
  * recognized still rendered as article text on screen. */
 static inline size_t picco_news__marker_len(const char *line, size_t len,
-                                            const char *word, size_t wl)
+                                            const char *word, size_t wl,
+                                            bool value_inline)
 {
     if (!line || !word) return 0;
     size_t i = picco_news__skip_blank(line, 0, len);
@@ -974,16 +1017,30 @@ static inline size_t picco_news__marker_len(const char *line, size_t len,
      * a fake article, and "SUGGESTIONS\u00a0:" glued the next
      * article onto this one. */
     size_t j = picco_news__skip_blank(line, i, len);
-    if (j < len && line[j] == ':') return j + 1;
-    if (bold_close && j > i) return j;
+    if (j < len && line[j] == ':') {
+        if (value_inline) return j + 1;
+        /* OPTIONS is prompted as a line that is exactly
+         * "OPTIONS:" with the choices below; text after the
+         * colon is a headline ("Options: three paths for the
+         * BC budget:"), and matching it truncated the body and
+         * dropped every later article in the batch. */
+        size_t e = picco_news__skip_blank(line, j + 1, len);
+        if (e >= len || line[e] == '\r' || line[e] == '\n' ||
+            picco_news__options_inline_list(line, j + 1, len))
+            return j + 1;
+        return 0;
+    }
+    if (bold_close && j > i && value_inline) return j;
     if (j >= len || line[j] == '\r' || line[j] == '\n') return j;
     return 0;
 }
 
 static inline bool picco_news__marker_line(const char *line, size_t len,
-                                           const char *word, size_t wl)
+                                           const char *word, size_t wl,
+                                           bool value_inline)
 {
-    return picco_news__marker_len(line, len, word, wl) != 0;
+    return picco_news__marker_len(line, len, word, wl,
+                                  value_inline) != 0;
 }
 
 /* Marker at a NUL-terminated line start (UI scan); consumed
@@ -995,7 +1052,9 @@ static inline size_t picco_news_marker_len(const char *p, const char *word)
     while (p[len] && p[len] != '\n') len++;
     size_t wl = 0;
     while (word[wl]) wl++;
-    return picco_news__marker_len(p, len, word, wl);
+    /* SUGGESTIONS carries its topics on the same line; OPTIONS
+     * is a lone header line (see above). */
+    return picco_news__marker_len(p, len, word, wl, wl != 7);
 }
 
 static inline uint32_t picco_news__head_hash(const char *line, size_t len)
@@ -1167,7 +1226,7 @@ static inline bool picco_news_loose_continues(const char *art,
                 while (qlen && q[qlen - 1] == '\r') qlen--;
                 if (picco_news_blank_line(q, qlen) ||
                     picco_news__divider_line(q, qlen) ||
-                    picco_news__marker_line(q, qlen, "OPTIONS", 7))
+                    picco_news__marker_line(q, qlen, "OPTIONS", 7, false))
                     break;
                 if (picco_news_bullet_line(q, qlen)) run++;
                 if (run >= 2) return false;
@@ -1176,7 +1235,7 @@ static inline bool picco_news_loose_continues(const char *art,
         }
         return true;
     }
-    if (picco_news__marker_line(next, len, "SUGGESTIONS", 11))
+    if (picco_news__marker_line(next, len, "SUGGESTIONS", 11, true))
         return has_bullet;
     return false;
 }
@@ -2016,7 +2075,7 @@ static inline int picco_news__topic_of_span(const picco_news_span_t *span)
         const char *nl = r;
         while (nl < body_end && *nl != '\n') nl++;
         if (!picco_news__marker_line(r, (size_t)(nl - r),
-                                     "SUGGESTIONS", 11))
+                                     "SUGGESTIONS", 11, true))
             continue;
         scan_end = r;   /* keywords: headline+bullets only */
         const char *colon = r;
@@ -2280,7 +2339,7 @@ static inline int picco_news_stamp_dates(char *out, size_t cap,
         if (r != text && r[-1] != '\n') continue;
         const char *nl = r;
         while (*nl && *nl != '\n') nl++;
-        if (!picco_news__marker_line(r, (size_t)(nl - r), "OPTIONS", 7))
+        if (!picco_news__marker_line(r, (size_t)(nl - r), "OPTIONS", 7, false))
             continue;
         size_t tlen = strlen(r);
         while (tlen && (r[tlen - 1] == '\n' || r[tlen - 1] == '\r' ||

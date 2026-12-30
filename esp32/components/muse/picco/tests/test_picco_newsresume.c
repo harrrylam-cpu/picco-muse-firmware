@@ -410,6 +410,24 @@ int main(void)
                                      "OPTIONS") == 0);
         assert(picco_news_marker_len("Suggestions for winter",
                                      "SUGGESTIONS") == 0);
+        /* A headline starting "Options: ..." is not the OPTIONS
+         * block (the prompt asks for a line that is exactly
+         * "OPTIONS:"): it truncated the body there and the span
+         * counter dropped every later article in the batch. */
+        assert(picco_news_marker_len(
+                   "Options: three paths for the BC budget:",
+                   "OPTIONS") == 0);
+        assert(picco_news_marker_len("**Options** for savers",
+                                     "OPTIONS") == 0);
+        assert(picco_news_seen_headline(
+                   "Options: three paths for the BC budget:", 40,
+                   head, sizeof(head)));
+        assert(picco_news_article_count(
+                   "First headline here:\n- a\n- b\n- c\n\n"
+                   "Options: three paths for the BC budget:\n"
+                   "- a\n- b\n- c\n\n"
+                   "Third headline here:\n- a\n- b\n- c\n\n"
+                   "OPTIONS:\n1. New items\n") == 3);
         int n = picco_news_merge(out, sizeof(out), fresh, cached, 100, &fi);
         assert(n == 4 && fi == 2);
         assert(strstr(out, "Newest story headline") == out);

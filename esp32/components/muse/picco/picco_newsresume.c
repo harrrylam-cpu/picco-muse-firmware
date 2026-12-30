@@ -165,7 +165,7 @@ bool picco_news__next_span(const char **cursor,
                 if (!head_set) start = p;
                 continue;
             }
-            if (picco_news__marker_line(p, len, "OPTIONS", 7)) {
+            if (picco_news__marker_line(p, len, "OPTIONS", 7, false)) {
                 stop_all = true;
                 break;
             }
@@ -182,7 +182,7 @@ bool picco_news__next_span(const char **cursor,
                 has_bullet = true;
             end = p + len;
             p = *nl ? nl + 1 : nl;
-            if (picco_news__marker_line(end - len, len, "SUGGESTIONS", 11))
+            if (picco_news__marker_line(end - len, len, "SUGGESTIONS", 11, true))
                 break;   /* article ends here, blank line or not */
         }
         *cursor = stop_all ? p + strlen(p) : p;
