@@ -2382,7 +2382,9 @@ static esp_err_t pdf_to_text(const char *src, const char *dst,
     if (!buf) failed_streams++;   /* stream buffer OOM: no streams read */
     for (const char *p = pdf; buf && (p = mem_find(p, end, "stream")) != NULL;) {
         if (txt_expired(&t)) break;
-        if (p > pdf + 3 && memcmp(p - 3, "end", 3) == 0) {
+        if (!picco_pdf_stream_keyword_at(pdf, got, (size_t)(p - pdf))) {
+            /* "stream" in object text (URI, endstream, ...), not
+             * a keyword: step past it, never jump to endstream. */
             p += 6;
             continue;
         }

@@ -1108,6 +1108,32 @@ static inline bool picco_pdf_dict_has(const char *dict, size_t len,
     return false;
 }
 
+/* True only for a real PDF stream keyword at buf[off]: preceded
+ * by whitespace or the dictionary close '>', followed by CRLF or
+ * LF (the only EOLs the spec allows after the keyword). A bare
+ * substring search also matched lowercase "stream" in
+ * uncompressed object text (e.g. a link annotation
+ * /URI .../stream/...); the scan classified that skip and
+ * jumped past the next real page stream without a failed-stream
+ * mark, so the book could finish-mark over an unseen page. This
+ * also rejects the "stream" inside "endstream"/"upstream". */
+static inline bool picco_pdf_stream_keyword_at(const char *buf,
+                                               size_t len, size_t off)
+{
+    if (!buf || off == 0 || off > len || len - off < 6) return false;
+    if (memcmp(buf + off, "stream", 6) != 0) return false;
+    char before = buf[off - 1];
+    if (before != '>' && before != ' ' && before != '\t' &&
+        before != '\r' && before != '\n' && before != '\f' &&
+        before != '\0')
+        return false;
+    size_t after = off + 6;
+    if (after >= len) return false;
+    if (buf[after] == '\n') return true;
+    return buf[after] == '\r' && after + 1 < len &&
+           buf[after + 1] == '\n';
+}
+
 static inline int picco_pdf_stream_action(const char *dict, size_t len,
                                           bool has_bt)
 {

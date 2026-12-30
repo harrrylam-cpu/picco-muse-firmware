@@ -637,6 +637,38 @@ int main(void)
     assert(picco_pdf_stream_action("<< /Subtype /Image /Filter /DCTDecode >>", strlen("<< /Subtype /Image /Filter /DCTDecode >>"), false) == 0);
     assert(picco_pdf_stream_action("<< /Length 42 >>", strlen("<< /Length 42 >>"), true) == 2);
     assert(picco_pdf_stream_action("<< /Length 42 >>", strlen("<< /Length 42 >>"), false) == 0);
+    /* "stream" inside uncompressed object text (e.g. a link
+     * annotation /URI .../stream/...) must not match the stream
+     * keyword: the scan classified it skip and jumped past the
+     * next real page stream, finish-marking over an unseen page. */
+    {
+        const char *uri = "<< /URI (http://x/stream/y) >> endobj\n"
+                          "<< /Length 9 >>\nstream\nBT text\nendstream\n";
+        const char *hit = strstr(uri, "stream");
+        assert(hit && !picco_pdf_stream_keyword_at(
+                          uri, strlen(uri), (size_t)(hit - uri)));
+        hit = strstr(hit + 6, "stream");
+        assert(hit && picco_pdf_stream_keyword_at(
+                          uri, strlen(uri), (size_t)(hit - uri)));
+        const char *crlf = ">> stream\r\nBT";
+        assert(picco_pdf_stream_keyword_at(crlf, strlen(crlf), 3));
+        const char *tight = ">>stream\nBT";
+        assert(picco_pdf_stream_keyword_at(tight, strlen(tight), 2));
+        const char *endkw = "endstream\n";
+        assert(!picco_pdf_stream_keyword_at(endkw, strlen(endkw), 3));
+        const char *word = " upstream\n";
+        assert(!picco_pdf_stream_keyword_at(word, strlen(word), 4));
+        const char *sfx = " streamx\n";
+        assert(!picco_pdf_stream_keyword_at(sfx, strlen(sfx), 1));
+        const char *cronly = " stream\rBT";
+        assert(!picco_pdf_stream_keyword_at(cronly, strlen(cronly), 1));
+        const char *tail = " stream";
+        assert(!picco_pdf_stream_keyword_at(tail, strlen(tail), 1));
+        const char *head = "stream\nBT";
+        assert(!picco_pdf_stream_keyword_at(head, strlen(head), 0));
+        assert(!picco_pdf_stream_keyword_at(NULL, 0, 0));
+        assert(!picco_pdf_stream_keyword_at(head, strlen(head), 99));
+    }
     assert(!picco_pdf_text_partial(false, 0, false));
     assert(picco_pdf_text_partial(true, 0, false));
     assert(picco_pdf_text_partial(false, 1, false));
