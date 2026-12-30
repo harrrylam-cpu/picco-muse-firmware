@@ -23280,11 +23280,17 @@ static bool news_merge_into_archive(const char *body, bool prepend,
         news_read_load();
         if (s_news_read_count > 0 &&
             picco_news_article_count(src) > 0) {
+            /* Not strlen+1: divider joiners grow a bullet-first
+             * unstamped batch by up to 4 B/article, and the
+             * undersized buffer silently dropped its last
+             * article. */
+            size_t filtered_cap =
+                picco_news_batch_filtered_cap(src);
             filtered = (char *)heap_caps_malloc(
-                strlen(src) + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                filtered_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (filtered) {
                 int kept_new = picco_news_batch_without_read(
-                    filtered, strlen(src) + 1, src,
+                    filtered, filtered_cap, src,
                     s_news_read_hashes, s_news_read_count);
                 if (kept_new == 0) {
                     /* Entire batch already read: landed nothing.

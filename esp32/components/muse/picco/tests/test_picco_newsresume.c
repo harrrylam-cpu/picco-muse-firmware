@@ -708,6 +708,40 @@ int main(void)
                                              batch, read02, 2);
         assert(kept == 1);
         assert(strstr(filtered, "Beta headline") == filtered);
+        /* Filter buffer sizing (2026-12-30): a bullet-first
+         * unstamped batch separated by blank lines grows by
+         * 4 B/article when rewritten with divider joiners, so
+         * a strlen+1 filter buffer silently dropped the last
+         * article (10 kept 9). The sized cap keeps all 10. */
+        {
+            char bf[4096] = "";
+            for (int i = 0; i < 10; i++) {
+                char one[128];
+                snprintf(one, sizeof(one),
+                         "- Story %d headline\n- bullet two\n"
+                         "- bullet three%s",
+                         i, i < 9 ? "\n\n" : "\n");
+                strcat(bf, one);
+            }
+            assert(picco_news_article_count(bf) == 10);
+            uint32_t no_match[1] = {0xdeadbeefu};
+            char tight[4096];
+            kept = picco_news_batch_without_read(
+                tight, strlen(bf) + 1, bf, no_match, 1);
+            assert(kept == 9);   /* the bug, pinned */
+            assert(strstr(tight, "Story 9") == NULL);
+            size_t cap = picco_news_batch_filtered_cap(bf);
+            assert(cap == strlen(bf) + 1 + 4 * 10);
+            char roomy[4096];
+            assert(cap <= sizeof(roomy));
+            kept = picco_news_batch_without_read(
+                roomy, cap, bf, no_match, 1);
+            assert(kept == 10);
+            assert(strstr(roomy, "Story 9") != NULL);
+            assert(picco_news_article_count(roomy) == 10);
+            assert(picco_news_batch_filtered_cap(NULL) == 1);
+            assert(picco_news_batch_filtered_cap("") == 1);
+        }
         /* Dup-of-unread sibling: a batch repeating unread
          * archive articles counts zero genuinely-new (no jump,
          * epoch stamp, toast, or backoff clear), while a batch

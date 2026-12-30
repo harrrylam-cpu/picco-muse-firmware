@@ -1753,7 +1753,25 @@ static inline int picco_news_purge_read(char *out, size_t cap,
  * fresh -- automatic paths re-prompted dash every tick landing
  * nothing -- and the repeats evicted oldest unread tail
  * articles at the cap before the post-merge purge removed
- * them. Filtered first, merge counts are net kept-new. */
+ * them. Filtered first, merge counts are net kept-new.
+ *
+ * Output capacity for the filter: strlen(batch)+1 is NOT
+ * enough. The rewrite joins bullet-first articles with the
+ * 6-byte divider joiner ("\n\n---\n") where an unstamped
+ * batch separated them with a 2-byte blank line, growing the
+ * text by up to 4 bytes per article -- sized at strlen+1 the
+ * last article silently dropped (10-article bullet-first
+ * batch kept 9; reachable when the clock was unset at fetch
+ * so no date stamp padded the batch). +4 per article covers
+ * the worst joiner growth. */
+static inline size_t picco_news_batch_filtered_cap(
+    const char *batch)
+{
+    if (!batch) return 1;
+    return strlen(batch) + 1 +
+           4 * (size_t)picco_news_article_count(batch);
+}
+
 static inline int picco_news_batch_without_read(
     char *out, size_t cap, const char *batch,
     const uint32_t *read_hashes, int nread)
