@@ -324,6 +324,41 @@ int main(void)
            PICCO_MANGA_MREAD_KEEP);
     assert(picco_manga_mread_clear_action(PICCO_STATE_CORRUPT, 0, 50) ==
            PICCO_MANGA_MREAD_KEEP);
+    /* Journal-only finish: clear needs journal-finished AND .mpag
+     * growth proof; either unknown retries; no proof keeps. */
+    assert(picco_manga_journal_clear_action(PICCO_STATE_ABSENT,
+           PICCO_STATE_VALID, 44, 50, true, false) ==
+           PICCO_MANGA_MREAD_CLEAR);
+    assert(picco_manga_journal_clear_action(PICCO_STATE_CORRUPT,
+           PICCO_STATE_VALID, 44, 50, true, false) ==
+           PICCO_MANGA_MREAD_CLEAR);
+    assert(picco_manga_journal_clear_action(PICCO_STATE_ABSENT,
+           PICCO_STATE_VALID, 50, 50, true, false) ==
+           PICCO_MANGA_MREAD_KEEP);   /* paging back, no growth */
+    assert(picco_manga_journal_clear_action(PICCO_STATE_ABSENT,
+           PICCO_STATE_VALID, 0, 50, true, false) ==
+           PICCO_MANGA_MREAD_KEEP);
+    assert(picco_manga_journal_clear_action(PICCO_STATE_ABSENT,
+           PICCO_STATE_ABSENT, 0, 50, true, false) ==
+           PICCO_MANGA_MREAD_KEEP);   /* no growth proof on disk */
+    assert(picco_manga_journal_clear_action(PICCO_STATE_ABSENT,
+           PICCO_STATE_VALID, 44, 50, false, false) ==
+           PICCO_MANGA_MREAD_KEEP);   /* grew, never finished */
+    assert(picco_manga_journal_clear_action(PICCO_STATE_ABSENT,
+           PICCO_STATE_VALID, 44, 50, false, true) ==
+           PICCO_MANGA_MREAD_RETRY);  /* journal unreadable */
+    assert(picco_manga_journal_clear_action(PICCO_STATE_ABSENT,
+           PICCO_STATE_UNREADABLE, 0, 50, true, false) ==
+           PICCO_MANGA_MREAD_RETRY);  /* growth proof unreadable */
+    assert(picco_manga_journal_clear_action(PICCO_STATE_ABSENT,
+           PICCO_STATE_UNREADABLE, 0, 50, false, false) ==
+           PICCO_MANGA_MREAD_KEEP);
+    assert(picco_manga_journal_clear_action(PICCO_STATE_VALID,
+           PICCO_STATE_VALID, 44, 50, true, false) ==
+           PICCO_MANGA_MREAD_KEEP);   /* marker case, not this one */
+    assert(picco_manga_journal_clear_action(PICCO_STATE_UNREADABLE,
+           PICCO_STATE_VALID, 44, 50, true, false) ==
+           PICCO_MANGA_MREAD_KEEP);
     puts("manga_seek ok");
     return 0;
 }

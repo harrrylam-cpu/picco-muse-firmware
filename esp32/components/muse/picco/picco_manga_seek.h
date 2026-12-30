@@ -120,6 +120,46 @@ picco_manga_mread_clear_action(enum picco_state_probe v,
     return PICCO_MANGA_MREAD_KEEP;
 }
 
+/* Journal-only finish (marker absent/corrupt: wiped by a sync
+ * mirror, or its write failed after the journal append landed):
+ * the journal overlay alone keeps a grown chapter in the Read
+ * deletion queue. Clearing needs BOTH proofs -- the journal says
+ * finished, and the recorded .mpag total is below the count now
+ * (growth; without it, paging back into a finished chapter would
+ * un-finish it). An unreadable .mpag may still hold the growth
+ * proof, and an unreadable journal may still hold the finish:
+ * either unknown retries instead of recording the total handled
+ * (the caller preserves the old .mpag on retry, or overwriting
+ * it destroys the proof). A valid/unreadable marker is the
+ * .mread action's case, never this one. */
+static inline enum picco_manga_mread_clear
+picco_manga_journal_clear_action(enum picco_state_probe marker,
+                                 enum picco_state_probe mpag,
+                                 unsigned old_total, int count,
+                                 bool journal_finished,
+                                 bool journal_unknown)
+{
+    if (marker != PICCO_STATE_ABSENT && marker != PICCO_STATE_CORRUPT)
+        return PICCO_MANGA_MREAD_KEEP;
+    if (count <= 0) return PICCO_MANGA_MREAD_KEEP;
+    if (mpag == PICCO_STATE_VALID) {
+        if (old_total == 0 || old_total >= (unsigned)count)
+            return PICCO_MANGA_MREAD_KEEP;
+    } else if (mpag == PICCO_STATE_UNREADABLE) {
+        /* Growth unproven until the recorded total reads back:
+         * clearing now could un-finish a chapter Harry is merely
+         * paging back through. Retry while a finish may exist. */
+        return (journal_finished || journal_unknown)
+                   ? PICCO_MANGA_MREAD_RETRY
+                   : PICCO_MANGA_MREAD_KEEP;
+    } else {
+        return PICCO_MANGA_MREAD_KEEP;
+    }
+    if (journal_unknown) return PICCO_MANGA_MREAD_RETRY;
+    return journal_finished ? PICCO_MANGA_MREAD_CLEAR
+                            : PICCO_MANGA_MREAD_KEEP;
+}
+
 /* May the chapter mark itself finished (.mread, Read lane)?
  * Landing on the last page is not seeing it: open/seek save the
  * position BEFORE the render, and a lone progressive/corrupt last

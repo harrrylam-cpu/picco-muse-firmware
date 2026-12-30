@@ -50,6 +50,14 @@ typedef struct {
 size_t picco_journal_parse(const char *text, size_t len,
                            picco_journal_entry_t *out, size_t cap);
 
+/* Fold one entry into an accumulator for the same hash (zeroed
+ * acc takes the entry as-is; a flags==0/pct==0 entry is the
+ * CLEARED tombstone). Same accumulation picco_journal_parse
+ * applies per hash, exposed so a caller can stream the journal
+ * line by line for one hash instead of loading it whole. */
+void picco_journal_fold(picco_journal_entry_t *acc,
+                        const picco_journal_entry_t *e);
+
 /* Format one entry as a journal line (with newline). Returns bytes
  * written excluding the NUL, or 0 if cap is too small. */
 size_t picco_journal_format(const picco_journal_entry_t *e,

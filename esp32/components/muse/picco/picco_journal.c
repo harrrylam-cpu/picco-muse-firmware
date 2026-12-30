@@ -30,6 +30,37 @@ static size_t parse_u32(const char *s, int hex, uint32_t *out)
     return i;
 }
 
+void picco_journal_fold(picco_journal_entry_t *acc,
+                        const picco_journal_entry_t *e)
+{
+    if (!acc || !e || e->path_hash == 0) return;
+    if (acc->path_hash == 0) {
+        *acc = *e;
+        if (acc->flags == 0 && acc->progress_pct == 0)
+            acc->flags = PICCO_JOURNAL_F_CLEARED;
+        return;
+    }
+    if (acc->path_hash != e->path_hash) return;
+    /* Appenders write partial entries (open: flags=0 pct=1;
+     * finish: seq=0), so accumulate instead of last-line-wins:
+     * reopening a finished book must not erase finished/fav,
+     * finishing must not erase open_seq. An explicit clear line
+     * (flags==0 && pct==0) is the tombstone. */
+    if ((e->flags & PICCO_JOURNAL_F_CLEARED) ||
+        (e->flags == 0 && e->progress_pct == 0)) {
+        acc->flags = PICCO_JOURNAL_F_CLEARED;
+        acc->progress_pct = e->progress_pct;
+    } else {
+        if (e->flags & (PICCO_LIBIDX_F_FINISHED | PICCO_LIBIDX_F_FAV))
+            acc->flags &= ~PICCO_JOURNAL_F_CLEARED;
+        acc->flags |= e->flags;
+        if (e->progress_pct > acc->progress_pct)
+            acc->progress_pct = e->progress_pct;
+    }
+    if (e->open_seq > acc->open_seq) acc->open_seq = e->open_seq;
+    if (e->opened_ts > acc->opened_ts) acc->opened_ts = e->opened_ts;
+}
+
 size_t picco_journal_parse(const char *text, size_t len,
                            picco_journal_entry_t *out, size_t cap)
 {
@@ -89,27 +120,7 @@ size_t picco_journal_parse(const char *text, size_t len,
                         e.flags = PICCO_JOURNAL_F_CLEARED;
                     out[n++] = e;
                 } else {
-                    /* Appenders write partial entries (open: flags=0
-                     * pct=1; finish: seq=0), so accumulate like merge
-                     * instead of last-line-wins: reopening a finished
-                     * book must not erase finished/fav, finishing must
-                     * not erase open_seq. An explicit clear line
-                     * (flags==0 && pct==0) is the tombstone. */
-                    picco_journal_entry_t *o = &out[slot];
-                    if ((e.flags & PICCO_JOURNAL_F_CLEARED) ||
-                        (e.flags == 0 && e.progress_pct == 0)) {
-                        o->flags = PICCO_JOURNAL_F_CLEARED;
-                        o->progress_pct = e.progress_pct;
-                    } else {
-                        if (e.flags & (PICCO_LIBIDX_F_FINISHED |
-                                       PICCO_LIBIDX_F_FAV))
-                            o->flags &= ~PICCO_JOURNAL_F_CLEARED;
-                        o->flags |= e.flags;
-                        if (e.progress_pct > o->progress_pct)
-                            o->progress_pct = e.progress_pct;
-                    }
-                    if (e.open_seq > o->open_seq) o->open_seq = e.open_seq;
-                    if (e.opened_ts > o->opened_ts) o->opened_ts = e.opened_ts;
+                    picco_journal_fold(&out[slot], &e);
                 }
             }
         }

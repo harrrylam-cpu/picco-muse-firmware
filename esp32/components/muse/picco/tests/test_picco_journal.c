@@ -178,6 +178,38 @@ int main(void)
         assert(!(recs[1].flags & PICCO_LIBIDX_F_FINISHED));
     }
 
+    /* Streaming fold for one hash matches whole-file parse:
+     * finish survives a later open line, tombstone clears it, a
+     * later finish revives it; other hashes never fold in. */
+    {
+        const char *lines[] = {
+            "deadbeef 0 1 10 100\n",      /* open */
+            "cafef00d 256 100 10 100\n",  /* other item finished */
+            "deadbeef 256 100 0 200\n",   /* finish */
+            "deadbeef 0 1 300 300\n",     /* reopen: keep finish */
+        };
+        picco_journal_entry_t acc = {0};
+        for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+            picco_journal_entry_t e;
+            assert(picco_journal_parse(lines[i], strlen(lines[i]),
+                                       &e, 1) == 1);
+            if (e.path_hash == 0xdeadbeefu) picco_journal_fold(&acc, &e);
+        }
+        assert(acc.flags & PICCO_LIBIDX_F_FINISHED);
+        assert(acc.open_seq == 300 && acc.progress_pct == 100);
+        picco_journal_entry_t e;
+        const char *tomb = "deadbeef 0 0 0 400\n";
+        assert(picco_journal_parse(tomb, strlen(tomb), &e, 1) == 1);
+        picco_journal_fold(&acc, &e);
+        assert(!(acc.flags & PICCO_LIBIDX_F_FINISHED));
+        assert(acc.flags & PICCO_JOURNAL_F_CLEARED);
+        const char *fin = "deadbeef 256 100 0 500\n";
+        assert(picco_journal_parse(fin, strlen(fin), &e, 1) == 1);
+        picco_journal_fold(&acc, &e);
+        assert(acc.flags & PICCO_LIBIDX_F_FINISHED);
+        assert(!(acc.flags & PICCO_JOURNAL_F_CLEARED));
+    }
+
     printf("all picco_journal tests passed\n");
     return 0;
 }

@@ -357,7 +357,7 @@ static void state_path_for(const char *file_path, char *out, size_t cap)
     state_path_ext(file_path, "pos", out, cap);
 }
 
-static void journal_cleared_hash(uint32_t path_hash);  /* defined below */
+static bool journal_cleared_hash(uint32_t path_hash);  /* defined below */
 
 /* Drop saved position/finished state for a deleted book/chapter, so a
  * later re-add of the same path does not inherit the old place or land
@@ -570,7 +570,7 @@ static void journal_finished(const char *path)
 /* Chapter grew past its finished count: tombstone the journal
  * finish too, or the index overlay keeps it in the Read lane and
  * Delete-all-read deletes the new unread pages. */
-static void journal_cleared_hash(uint32_t path_hash)
+static bool journal_cleared_hash(uint32_t path_hash)
 {
     picco_journal_entry_t e = {
         .path_hash = path_hash,
@@ -579,13 +579,56 @@ static void journal_cleared_hash(uint32_t path_hash)
         .open_seq = 0,
         .opened_ts = journal_now(),
     };
-    picco_journal_append(PICCO_JOURNAL_FILE, &e);
+    return picco_journal_append(PICCO_JOURNAL_FILE, &e);
 }
 
-static void journal_cleared(const char *path)
+static bool journal_cleared(const char *path)
 {
-    if (!path || strncmp(path, "/sdcard/", 8) != 0) return;
-    journal_cleared_hash(picco_libidx_path_hash(path + 8));
+    /* No journal entry can exist for a non-SD path (journal_finished
+     * has the same guard), so the clear is vacuously done. */
+    if (!path || strncmp(path, "/sdcard/", 8) != 0) return true;
+    return journal_cleared_hash(picco_libidx_path_hash(path + 8));
+}
+
+/* Journal finish verdict for one path, streamed line by line (the
+ * journal can be MBs; loading it whole here would compete with the
+ * page render). UNKNOWN = exists but unreadable: the finish may
+ * still be in there, so callers must not record the question
+ * handled. Absent journal proves no finish. */
+enum journal_finish { JOURNAL_NOT_FINISHED, JOURNAL_FINISHED,
+                      JOURNAL_UNKNOWN };
+static enum journal_finish journal_finish_state(const char *path)
+{
+    if (!path || strncmp(path, "/sdcard/", 8) != 0)
+        return JOURNAL_NOT_FINISHED;
+    uint32_t hash = picco_libidx_path_hash(path + 8);
+    if (!picco_bak_restore(PICCO_JOURNAL_FILE)) return JOURNAL_UNKNOWN;
+    errno = 0;
+    FILE *f = fopen(PICCO_JOURNAL_FILE, "rb");
+    if (!f) return errno == ENOENT ? JOURNAL_NOT_FINISHED
+                                   : JOURNAL_UNKNOWN;
+    picco_journal_entry_t acc = {0};
+    char line[128];
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        if (len == sizeof(line) - 1 && line[len - 1] != '\n' &&
+            !feof(f)) {
+            /* Overlong line: consume the rest, never parse a chunk
+             * of it as its own entry. */
+            int c;
+            while ((c = fgetc(f)) != EOF && c != '\n') { }
+            continue;
+        }
+        picco_journal_entry_t e;
+        if (picco_journal_parse(line, len, &e, 1) == 1 &&
+            e.path_hash == hash)
+            picco_journal_fold(&acc, &e);
+    }
+    bool err = ferror(f) != 0;
+    fclose(f);
+    if (err) return JOURNAL_UNKNOWN;
+    return (acc.flags & PICCO_LIBIDX_F_FINISHED) ? JOURNAL_FINISHED
+                                                 : JOURNAL_NOT_FINISHED;
 }
 
 /* Recent ordering: every successful library open (book, manga
@@ -736,35 +779,74 @@ static void manga_save_pos(void)
     if (strcmp(s_mpag_src, s_manga_src) != 0 ||
         s_mpag_count != s_manga_count) {
         state_path_ext(s_manga_src, "mpag", sp, sizeof(sp));
-        bool mpag_ok = state_write(sp, (unsigned)s_manga_count,
-                                   s_manga_src);
+        /* Probe the recorded total BEFORE overwriting it: for a
+         * journal-only finish it is the only growth proof. */
+        unsigned old_total = 0;
+        enum picco_state_probe mpag_probe =
+            state_probe(sp, s_manga_src, &old_total);
         /* Chapter grew past its finished count: drop the stale
          * .mread so it leaves the Read lane until the new last
          * page. Checked only on chapter/total change, not per turn. */
         bool clear_failed = false;
+        bool preserve_mpag = false;
         if (s_manga_idx < s_manga_count - 1) {
             char rsp[128];
             state_path_ext(s_manga_src, "mread", rsp, sizeof(rsp));
             unsigned done = 0;
+            enum picco_state_probe marker =
+                state_probe(rsp, s_manga_src, &done);
             enum picco_manga_mread_clear act =
-                picco_manga_mread_clear_action(
-                    state_probe(rsp, s_manga_src, &done), done,
-                    s_manga_count);
+                picco_manga_mread_clear_action(marker, done,
+                                               s_manga_count);
+            bool journal_only = false;
+            if (act == PICCO_MANGA_MREAD_KEEP &&
+                (marker == PICCO_STATE_ABSENT ||
+                 marker == PICCO_STATE_CORRUPT) &&
+                (mpag_probe == PICCO_STATE_UNREADABLE ||
+                 (mpag_probe == PICCO_STATE_VALID && old_total > 0 &&
+                  old_total < (unsigned)s_manga_count))) {
+                /* No marker: a journal-only finish may still hold
+                 * the grown chapter in the Read lane. */
+                enum journal_finish jf =
+                    journal_finish_state(s_manga_src);
+                act = picco_manga_journal_clear_action(
+                    marker, mpag_probe, old_total, s_manga_count,
+                    jf == JOURNAL_FINISHED, jf == JOURNAL_UNKNOWN);
+                journal_only = act != PICCO_MANGA_MREAD_KEEP;
+            }
             if (act == PICCO_MANGA_MREAD_RETRY) {
-                /* Marker unreadable: don't record the total as
-                 * handled, or the stale finish is never cleared. */
+                /* Marker/journal/.mpag unreadable: don't record
+                 * the total as handled, or the stale finish is
+                 * never cleared. Journal-only retry also keeps
+                 * the old .mpag: overwriting it destroys the
+                 * growth proof the retry needs. */
                 clear_failed = true;
+                preserve_mpag = journal_only;
             } else if (act == PICCO_MANGA_MREAD_CLEAR) {
-                journal_cleared(s_manga_src);
-                /* A failed remove leaves the stale .mread in the
-                 * Read lane; don't record the total as handled, or
-                 * no later save retries the clear. */
-                if (remove(rsp) != 0) clear_failed = true;
-                char bak[140];
-                snprintf(bak, sizeof(bak), "%s.bak", rsp);
-                remove(bak);
+                if (!journal_cleared(s_manga_src)) {
+                    /* Tombstone append failed: the journal finish
+                     * still promotes the Read lane. Keep marker
+                     * and old .mpag so the next save retries with
+                     * both proofs intact. */
+                    clear_failed = true;
+                    preserve_mpag = true;
+                } else {
+                    /* A failed remove leaves the stale .mread in
+                     * the Read lane; don't record the total as
+                     * handled, or no later save retries the clear.
+                     * A corrupt/absent marker promotes nothing, so
+                     * its remove failing is harmless. */
+                    if (remove(rsp) != 0 && !journal_only)
+                        clear_failed = true;
+                    char bak[140];
+                    snprintf(bak, sizeof(bak), "%s.bak", rsp);
+                    remove(bak);
+                }
             }
         }
+        bool mpag_ok = !preserve_mpag &&
+                       state_write(sp, (unsigned)s_manga_count,
+                                   s_manga_src);
         if (picco_manga_mpag_record_after(mpag_ok, clear_failed)) {
             strlcpy(s_mpag_src, s_manga_src, sizeof(s_mpag_src));
             s_mpag_count = s_manga_count;
