@@ -375,6 +375,12 @@ esp_err_t picco_usbdrive_set(bool enable, const char **why)
         if (why) *why = "USB drive is switching: one moment";
         return ESP_ERR_INVALID_STATE;
     }
+    if (picco_usbdrive_logic_disable_refused(enable, s_on,
+                                             s_on && tud_mounted())) {
+        if (why) *why = "Eject on the computer first";
+        transition_release();
+        return ESP_ERR_INVALID_STATE;
+    }
     int action = picco_usbdrive_logic_action(
         enable, s_on, s_driver_installed || s_storage != NULL);
     esp_err_t err = action == PICCO_USBDRIVE_ACTION_NONE ? ESP_OK

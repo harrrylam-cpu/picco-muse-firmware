@@ -9382,6 +9382,18 @@ static void activate_connect(int idx)
         break;
     case 2: {
         bool turn_on = picco_usbdrive_state() == PICCO_USBDRIVE_OFF;
+        /* Unmounting under the EPUB background-conversion task
+         * raced its cache writes: it is not a heavy-slot owner and
+         * keeps writing after the book closes until its stop flag
+         * lands. Ask it to stop and refuse this tap; the next tap
+         * succeeds once the task has actually exited. Committed
+         * chapters stay, conversion resumes back in the reader. */
+        if (turn_on && picco_reader_conversion_running()) {
+            picco_reader_stop_conversion();
+            toast("Finishing book conversion: hang on");
+            request_draw();
+            break;
+        }
         /* Unmounting under a cover/prefetch worker (not heavy-slot
          * owners) raced their SD reads/writes. Refuse until they
          * finish; queued covers are purged so none start after. */

@@ -1252,6 +1252,11 @@ bool picco_reader_converting(void)
     return s_doc_partial && s_bg_running && s_bg_gen == s_doc_gen;
 }
 
+bool picco_reader_conversion_running(void)
+{
+    return s_bg_running;
+}
+
 bool picco_reader_stalled(void)
 {
     doc_refresh();

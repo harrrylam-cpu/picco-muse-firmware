@@ -55,6 +55,14 @@ int main(void)
     assert(!picco_usbdrive_logic_remount_ok(false, true));
     assert(!picco_usbdrive_logic_remount_ok(true, true));
 
+    /* Manual toggle-off while the computer has the card mounted is
+     * refused (eject there first); WAITING toggles off freely and a
+     * leftover teardown retry is never refused. */
+    assert(picco_usbdrive_logic_disable_refused(false, true, true));
+    assert(!picco_usbdrive_logic_disable_refused(false, true, false));
+    assert(!picco_usbdrive_logic_disable_refused(false, false, true));
+    assert(!picco_usbdrive_logic_disable_refused(true, true, true));
+
     printf("usbdrive ok\n");
     return 0;
 }

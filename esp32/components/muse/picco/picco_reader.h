@@ -99,6 +99,11 @@ bool picco_reader_truncated(void);
  * Percent is an estimate and the converted end never finishes. */
 bool picco_reader_partial(void);
 bool picco_reader_converting(void);
+/* The conversion task itself is still alive, even after the book
+ * closed or a stop was requested (picco_reader_converting goes
+ * false then, while the task may still be writing the cache).
+ * Anything that unmounts the card must wait for this to clear. */
+bool picco_reader_conversion_running(void);
 bool picco_reader_stalled(void);
 size_t picco_reader_converted_bytes(void);
 /* Stop background conversion cleanly (book switched/closed/sleep):

@@ -60,3 +60,17 @@ static inline int picco_usbdrive_logic_action(bool enable, bool on,
     return (!on && !leftover) ? PICCO_USBDRIVE_ACTION_NONE
                               : PICCO_USBDRIVE_ACTION_DISABLE;
 }
+
+/* Manual toggle-off while a computer has the card mounted vanishes
+ * it mid-write with no eject: one misclick could corrupt the card
+ * the computer is copying to. Refuse until ejected on the computer
+ * (the eject path itself calls drive_disable directly, not set).
+ * WAITING (on, not mounted) still toggles off, and a leftover
+ * teardown retry (on already false) is never refused, so there is
+ * always a way back. */
+static inline bool picco_usbdrive_logic_disable_refused(bool enable,
+                                                        bool on,
+                                                        bool mounted)
+{
+    return !enable && on && mounted;
+}
