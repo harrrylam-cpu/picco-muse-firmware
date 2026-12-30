@@ -32,6 +32,19 @@ static const char *TAG = "picco.briefing";
 #define BRIEFING_MAX (16 * 1024)
 
 static _Atomic bool s_busy;
+/* Hung-worker abandonment (store/cards pattern): gen + start
+ * stamp. The fetch budget is 45 s, but a worker hung in TLS/SD
+ * past it kept s_busy set forever, wedging briefing refresh and
+ * pinning sleep_blocked/heavy_busy_what until reboot (unbounded
+ * awake). Abandon bumps the gen and clears busy/heavy; every
+ * worker write (swap-in, cache invalidation, seq, finish) is
+ * gen-guarded so a late worker cannot clobber its successor. */
+static _Atomic uint32_t s_gen;
+static _Atomic int64_t s_started_us;
+static bool gen_current(uint32_t gen)
+{
+    return atomic_load(&s_gen) == gen;
+}
 static uint32_t s_seq;
 static char *s_text;          /* PSRAM cache of the file */
 static time_t s_text_mtime;
@@ -40,7 +53,7 @@ static bool s_canonical_bad;      /* corrupt canonical remove() couldn't drop */
 
 static void fetch_task(void *arg)
 {
-    (void)arg;
+    uint32_t gen = (uint32_t)(uintptr_t)arg;
     mkdir("/sdcard/.picco_state", 0775);
     esp_http_client_config_t cfg = {
         .url = BRIEFING_URL,
@@ -52,7 +65,10 @@ static void fetch_task(void *arg)
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     int64_t deadline_us = esp_timer_get_time() + 45000000LL;
     char tmp[160];
-    snprintf(tmp, sizeof(tmp), "%s.part", PICCO_BRIEFING_PATH);
+    /* Per-generation .part: an abandoned worker still writing
+     * must not interleave with its successor's download. */
+    snprintf(tmp, sizeof(tmp), "%s.part%u", PICCO_BRIEFING_PATH,
+             (unsigned)gen);
     FILE *f = c ? fopen(tmp, "wb") : NULL;
     esp_err_t err = ESP_FAIL;
     size_t total = 0;
@@ -100,6 +116,7 @@ static void fetch_task(void *arg)
         free(chk);
     }
     if (c) esp_http_client_cleanup(c);
+    if (err == ESP_OK && !gen_current(gen)) err = ESP_FAIL; /* abandoned */
     if (err == ESP_OK) {
         /* Swap in without ever deleting a .bak that is the only
          * briefing left (crash mid-swap parked it there): the
@@ -113,12 +130,14 @@ static void fetch_task(void *arg)
     }
     ESP_LOGI(TAG, "briefing.txt fetch: %s (%u bytes)",
              err == ESP_OK ? "ok" : "failed, keeping cache", (unsigned)total);
-    s_text_mtime = 0;   /* force reload on next read */
-    s_text_size = -1;
-    s_canonical_bad = false;   /* re-judged on next read */
-    s_seq++;
-    picco_heavy_release(PICCO_HEAVY_BRIEFING);
-    atomic_store(&s_busy, false);
+    if (gen_current(gen)) {
+        s_text_mtime = 0;   /* force reload on next read */
+        s_text_size = -1;
+        s_canonical_bad = false;   /* re-judged on next read */
+        s_seq++;
+        picco_heavy_release(PICCO_HEAVY_BRIEFING);
+        atomic_store(&s_busy, false);
+    }
     picco_task_exit();
 }
 
@@ -131,7 +150,10 @@ esp_err_t picco_briefing_refresh_start(void)
         atomic_store(&s_busy, false);
         return ESP_ERR_INVALID_STATE;   /* cache shows; retry later */
     }
-    if (!picco_task_spawn(fetch_task, "picco_brief", 8192, NULL, 3)) {
+    uint32_t gen = atomic_fetch_add(&s_gen, 1) + 1;
+    atomic_store(&s_started_us, esp_timer_get_time());
+    if (!picco_task_spawn(fetch_task, "picco_brief", 8192,
+                          (void *)(uintptr_t)gen, 3)) {
         picco_heavy_release(PICCO_HEAVY_BRIEFING);
         atomic_store(&s_busy, false);
         return ESP_ERR_NO_MEM;
@@ -140,6 +162,18 @@ esp_err_t picco_briefing_refresh_start(void)
 }
 
 bool picco_briefing_busy(void) { return atomic_load(&s_busy); }
+
+void picco_briefing_abandon_if_hung(void)
+{
+    if (!picco_worker_hung(atomic_load(&s_busy),
+                           atomic_load(&s_started_us),
+                           esp_timer_get_time()))
+        return;
+    ESP_LOGW(TAG, "briefing worker hung >175s: abandoning");
+    atomic_fetch_add(&s_gen, 1);
+    picco_heavy_release(PICCO_HEAVY_BRIEFING);
+    atomic_store(&s_busy, false);
+}
 uint32_t picco_briefing_seq(void) { return s_seq; }
 
 /* Crash mid-swap parks the only briefing in .bak (both the fetch

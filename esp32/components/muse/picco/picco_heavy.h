@@ -77,8 +77,9 @@ static inline bool picco_heavy_stale(picco_heavy_t who,
     return now_us - claimed_us > 180000000LL;
 }
 
-/* Hung-worker abandonment (Reddit bf15c83 pattern, store/cards
- * 2026-12-30): a non-exempt worker's whole-task budget is 150 s,
+/* Hung-worker abandonment (Reddit bf15c83 pattern, store/cards/
+ * briefing 2026-12-30): a non-exempt worker's whole-task budget
+ * is at most 150 s,
  * so busy past 175 s is hung, not slow. The busy flag alone used
  * to wedge its surface (and heavy_busy_what / sleep_blocked)
  * until reboot even though the heavy claim expired at 180 s. */

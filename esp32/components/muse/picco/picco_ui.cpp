@@ -42566,6 +42566,7 @@ static bool quiet_sync_step(void)
      * deadline or pin sleep_blocked (hub tick may not run here). */
     picco_store_abandon_if_hung();
     picco_apicards_abandon_if_hung();
+    picco_briefing_abandon_if_hung();
     if (s_state == 2) {
         /* Book-cache prune rides the end of the quiet wake, after
          * the OTA decision on every path that reaches one, once
@@ -43070,6 +43071,7 @@ bool picco_hub_tick(void)
     reddit_abandon_if_hung();
     picco_store_abandon_if_hung();
     picco_apicards_abandon_if_hung();
+    picco_briefing_abandon_if_hung();
     loading_anim_step();
     nvs_coalesce_tick();   /* 30 s coalesced app-use/recent flush */
     /* Muse's idle auto-sleep only darkens the light and leaves the last page on

@@ -24,6 +24,8 @@ extern "C" {
  * checked; a bad fetch never clobbers the previous briefing). */
 esp_err_t picco_briefing_refresh_start(void);
 bool picco_briefing_busy(void);
+/* UI-task tick: abandon a briefing worker hung past its budget. */
+void picco_briefing_abandon_if_hung(void);
 uint32_t picco_briefing_seq(void);   /* bumps when a fetch finishes */
 /* Cached briefing text ("" if none yet). Owned by the module. */
 const char *picco_briefing_text(void);
