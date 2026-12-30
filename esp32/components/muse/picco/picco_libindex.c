@@ -809,6 +809,23 @@ bool picco_libidx_local_scan_path(const char *rel_path)
     return true;
 }
 
+bool picco_libidx_bak_canonical(const char *rel_path, char *out,
+                                size_t out_cap)
+{
+    if (!rel_path || !out || out_cap == 0) return false;
+    size_t len = strlen(rel_path);
+    if (len <= 4 || ci_cmp_n(rel_path + len - 4, ".bak", 4) != 0)
+        return false;
+    size_t cut = len - 4;
+    if (cut + 1 > out_cap) return false;
+    memcpy(out, rel_path, cut);
+    out[cut] = '\0';
+    /* Stripped name must itself be a scannable shelf file: this
+     * rejects .bak.bak, hidden names, and other shelves. */
+    if (!picco_libidx_local_scan_path(out)) return false;
+    return true;
+}
+
 bool picco_libidx_replace_ok(bool complete, size_t rec_count,
                              size_t dropped, size_t prev_count,
                              bool local_complete)

@@ -172,6 +172,16 @@ bool picco_libidx_heal_ok(bool complete, size_t manifest_count,
  * builder dedupes manifest duplicates. */
 bool picco_libidx_local_scan_path(const char *rel_path);
 
+/* Canonical name for an orphan download-swap .bak: a crash or
+ * power loss between the swap's two renames (canonical -> .bak,
+ * .part -> canonical) parks the only copy of a book/manga page
+ * in .bak, and the size-index hit then skips it without a stat,
+ * so it stayed missing forever. True only when rel_path is a
+ * .bak whose stripped name is itself a scannable shelf file;
+ * the caller restores it only when the canonical is absent. */
+bool picco_libidx_bak_canonical(const char *rel_path, char *out,
+                                size_t out_cap);
+
 /* Serialized form: 32-byte header, records, pool. Returns bytes
  * written, or 0 when out_cap is too small. */
 size_t picco_libidx_serialize(const picco_libidx_builder_t *b,

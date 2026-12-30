@@ -1165,8 +1165,49 @@ static bool libidx_scan_local_dir(const char *dir, int depth, int *budget)
         if (S_ISDIR(st.st_mode)) {
             if (!libidx_scan_local_dir(path, depth + 1, budget))
                 complete = false;
-        } else if (S_ISREG(st.st_mode) &&
-                   picco_libidx_local_scan_path(path + 8)) {
+            continue;
+        }
+        if (!S_ISREG(st.st_mode)) continue;
+        /* Orphan .bak: a crash/power loss between the download
+         * swap's two renames parks the only copy of a book/page
+         * here, and the size-index hit skips it without a stat,
+         * so it stayed missing from the chapter forever. Put it
+         * back under its canonical name when that name is absent
+         * (a present canonical means a stale staging copy: leave
+         * it). Only ENOENT proves absence; any other stat error
+         * leaves the .bak untouched for a later sync. */
+        char canon_rel[320];
+        if (st.st_size > 0 &&
+            picco_libidx_bak_canonical(path + 8, canon_rel,
+                                       sizeof(canon_rel))) {
+            char canon_path[320];
+            struct stat cst;
+            if (snprintf(canon_path, sizeof(canon_path), "/sdcard/%s",
+                         canon_rel) >= (int)sizeof(canon_path)) {
+                complete = false;
+                continue;
+            }
+            if (stat(canon_path, &cst) != 0 && errno == ENOENT) {
+                if (rename(path, canon_path) != 0) {
+                    complete = false;
+                    continue;
+                }
+                ESP_LOGW(TAG, "restored %s from its .bak "
+                              "(crash mid-download-swap?)", canon_rel);
+                /* Index the restored copy under its canonical
+                 * name (builder dedupes the manifest entry). */
+                picco_libidx_entry_t en = {
+                    .path = canon_rel,
+                    .size = (uint32_t)st.st_size,
+                    .added_ts = st.st_mtime > 1000000000 &&
+                                        st.st_mtime < 4000000000
+                                    ? (uint32_t)st.st_mtime : 0,
+                };
+                picco_libidx_add(&s_libidx, &en);
+            }
+            continue;
+        }
+        if (picco_libidx_local_scan_path(path + 8)) {
             picco_libidx_entry_t en = {
                 .path = path + 8,
                 .size = st.st_size > 0 ? (uint32_t)st.st_size : 0,

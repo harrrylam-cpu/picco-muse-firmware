@@ -564,6 +564,34 @@ int main(void)
     CHECK(!picco_libidx_local_scan_path("books"));
     CHECK(!picco_libidx_local_scan_path(NULL));
 
+    /* Orphan .bak canonical: a crash between the download swap's
+     * two renames parks the only copy of a book/page in .bak;
+     * the local scan restores it under its canonical name. Only
+     * a .bak whose stripped name is itself a scannable shelf
+     * file qualifies — never .part, hidden, or other shelves. */
+    {
+        char canon[320];
+        CHECK(picco_libidx_bak_canonical(
+                  "manga/Gantz/Ch.0001/001.jpg.bak", canon, sizeof(canon)));
+        CHECK(strcmp(canon, "manga/Gantz/Ch.0001/001.jpg") == 0);
+        CHECK(picco_libidx_bak_canonical("books/Dune.epub.BAK",
+                                         canon, sizeof(canon)));
+        CHECK(strcmp(canon, "books/Dune.epub") == 0);
+        CHECK(!picco_libidx_bak_canonical("books/Dune.epub.part",
+                                          canon, sizeof(canon)));
+        CHECK(!picco_libidx_bak_canonical("books/Dune.epub",
+                                          canon, sizeof(canon)));
+        CHECK(!picco_libidx_bak_canonical("comics/xkcd/1.png.bak",
+                                          canon, sizeof(canon)));
+        CHECK(!picco_libidx_bak_canonical("books/.hidden.epub.bak",
+                                          canon, sizeof(canon)));
+        CHECK(!picco_libidx_bak_canonical("manga/S/001.jpg.bak.bak",
+                                          canon, sizeof(canon)));
+        CHECK(!picco_libidx_bak_canonical(NULL, canon, sizeof(canon)));
+        CHECK(!picco_libidx_bak_canonical("books/Dune.epub.bak",
+                                          canon, 8));
+    }
+
     if (failures)
         printf("%d failures\n", failures);
     else
