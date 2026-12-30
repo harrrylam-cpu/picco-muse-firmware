@@ -153,23 +153,155 @@ static inline bool picco_reader_forget_after_delete(bool removed)
  * captures in a few KB; apply runs only after a successful delete,
  * preserving forget-after-delete above. */
 typedef struct {
-    uint32_t state_hash;    /* .pos/.bread/.mpos/.mread/.mpag key */
-    uint32_t journal_hash;  /* library-index path hash */
+    uint32_t state_hash;    /* folded .pos/.bread/.mpos/.mread/.mpag key */
+    uint32_t journal_hash;  /* folded library-index path hash */
+    /* Pre-fold exact-case keys for the same spelling: a legacy
+     * state file / journal entry the migration could not move
+     * (no owner line, collision) must die with the delete too,
+     * or a re-add resurrects it. Equal to the folded key when
+     * the spelling was already lowercase. */
+    uint32_t legacy_state_hash;
+    uint32_t legacy_journal_hash;
     bool tombstone;         /* write a journal CLEARED entry */
 } picco_forget_entry_t;
 
-/* FNV-1a over the full path: the exact key state_path_ext has
- * always used for /sdcard/.picco_state/<hash>.<ext> filenames. */
-static inline uint32_t picco_reader_state_hash(const char *path)
+/* Path identity is case-folded (ASCII A-Z -> a-z only, non-ASCII
+ * bytes exact): FAT is case-insensitive, so the same chapter/book
+ * reached under a different-case spelling (manifest/Search/Recent
+ * vs card) is one item and must share one state key. This is the
+ * single hash definition for state files, journal entries and
+ * index records; picco_libidx_path_hash feeds it "/sdcard/"+rel.
+ * The exact variant survives only to find pre-fold legacy keys
+ * (dual-read, migration, forget) -- never for new writes. */
+#define PICCO_FNV1A_INIT 2166136261u
+static inline uint32_t picco_fnv1a_folded_mem(uint32_t h, const char *s,
+                                              size_t len)
 {
-    uint32_t h = 2166136261u;
-    if (path) {
-        for (const char *p = path; *p; ++p) {
-            h ^= (uint8_t)*p;
-            h *= 16777619u;
-        }
+    if (!s) return h;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        h ^= c;
+        h *= 16777619u;
     }
     return h;
+}
+static inline uint32_t picco_fnv1a_folded_str(uint32_t h, const char *s)
+{
+    return s ? picco_fnv1a_folded_mem(h, s, strlen(s)) : h;
+}
+static inline uint32_t picco_fnv1a_exact_str(uint32_t h, const char *s)
+{
+    if (!s) return h;
+    for (const char *p = s; *p; ++p) {
+        h ^= (uint8_t)*p;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/* Folded FNV-1a over the full path: the key state_path_ext uses
+ * for /sdcard/.picco_state/<hash>.<ext> filenames. */
+static inline uint32_t picco_reader_state_hash(const char *path)
+{
+    return picco_fnv1a_folded_str(PICCO_FNV1A_INIT, path);
+}
+
+/* Pre-fold exact-case key, for dual-read/migration/forget only. */
+static inline uint32_t picco_reader_state_hash_legacy(const char *path)
+{
+    return picco_fnv1a_exact_str(PICCO_FNV1A_INIT, path);
+}
+
+/* ASCII case-insensitive path equality (owner-line check: a state
+ * file written under spelling A validates for spelling B, while a
+ * genuinely different path -- hash collision -- still rejects). */
+static inline bool picco_path_ci_equal(const char *a, const char *b)
+{
+    if (!a || !b) return a == b;
+    for (;; a++, b++) {
+        unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+        if (!ca) return true;
+    }
+}
+
+/* State-file merge winner when a legacy exact-case file folds
+ * onto an existing folded file (migration). Finished/total
+ * markers (.bread/.mread/.mpag) take the max: either finished
+ * wins, larger known total wins. Places (.pos/.mpos) take the
+ * newer mtime -- both are Harry's places and recency is the only
+ * signal -- with larger value on a tie (FAT 2 s resolution,
+ * possibly unset clock). */
+static inline bool picco_state_ext_is_place(const char *ext)
+{
+    return ext && (strcmp(ext, "pos") == 0 || strcmp(ext, "mpos") == 0);
+}
+static inline unsigned picco_state_merge_value(bool place,
+                                               unsigned src,
+                                               int64_t src_mtime,
+                                               unsigned dst,
+                                               int64_t dst_mtime)
+{
+    if (place && src_mtime != dst_mtime)
+        return src_mtime > dst_mtime ? src : dst;
+    return src > dst ? src : dst;
+}
+
+/* Parse a .picco_state filename "<8hex>.<ext>[.bak]" (ext one of
+ * pos/bread/mpos/mread/mpag, case-insensitive: FAT may report any
+ * case). ext_out receives the lowercase ext. False for anything
+ * else (journal.txt, library.idx, marker, .tmp, over-long). */
+static inline bool picco_state_filename_parse(const char *name,
+                                              uint32_t *hash_out,
+                                              char *ext_out,
+                                              size_t ext_cap,
+                                              bool *bak_out)
+{
+    static const char *const exts[] = {"pos", "bread", "mpos",
+                                       "mread", "mpag"};
+    if (!name || strlen(name) < 12) return false;
+    uint32_t h = 0;
+    for (int i = 0; i < 8; i++) {
+        char c = name[i];
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else return false;
+        h = h * 16u + (uint32_t)d;
+    }
+    if (name[8] != '.') return false;
+    const char *ext = name + 9;
+    size_t ext_len = 0;
+    while (ext[ext_len] && ext[ext_len] != '.') ext_len++;
+    bool bak = false;
+    if (ext[ext_len] == '.') {
+        const char *suf = ext + ext_len + 1;
+        if (!picco_path_ci_equal(suf, "bak")) return false;
+        bak = true;
+    }
+    for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+        if (strlen(exts[i]) != ext_len) continue;
+        bool same = true;
+        for (size_t k = 0; k < ext_len; k++) {
+            unsigned char c = (unsigned char)ext[k];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+            if (c != (unsigned char)exts[i][k]) { same = false; break; }
+        }
+        if (!same) continue;
+        if (hash_out) *hash_out = h;
+        if (bak_out) *bak_out = bak;
+        if (ext_out && ext_cap) {
+            size_t n = ext_len < ext_cap - 1 ? ext_len : ext_cap - 1;
+            memcpy(ext_out, exts[i], n);
+            ext_out[n] = '\0';
+        }
+        return true;
+    }
+    return false;
 }
 
 /* Root is always captured (the shelf item Harry deleted);
@@ -181,16 +313,22 @@ static inline bool picco_forget_capture_wanted(bool is_root, bool listable)
     return is_root || listable;
 }
 
-/* Append, merging a duplicate state hash (same state files: the
- * tombstone flag ORs). False when full/invalid: caller logs it,
- * the entries already captured still apply. */
+/* Append, merging a duplicate (all four hash keys equal: same
+ * state files and journal entries, the tombstone flag ORs). A
+ * same-folded entry with different legacy keys stays separate --
+ * merging it would drop one spelling's legacy cleanup. False
+ * when full/invalid: caller logs it, entries already captured
+ * still apply. */
 static inline bool picco_forget_list_add(picco_forget_entry_t *list,
                                          size_t cap, size_t *n,
                                          picco_forget_entry_t e)
 {
     if (!list || !n || *n > cap) return false;
     for (size_t i = 0; i < *n; i++) {
-        if (list[i].state_hash == e.state_hash) {
+        if (list[i].state_hash == e.state_hash &&
+            list[i].journal_hash == e.journal_hash &&
+            list[i].legacy_state_hash == e.legacy_state_hash &&
+            list[i].legacy_journal_hash == e.legacy_journal_hash) {
             list[i].tombstone = list[i].tombstone || e.tombstone;
             return true;
         }

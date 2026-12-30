@@ -3504,6 +3504,11 @@ static bool restore_state_bak(const char *path)
 static bool index_load(void)
 {
     if (!picco_sd_mounted()) { s_idx_ok = false; return false; }
+    /* First library access of the boot: fold legacy exact-case
+     * state files onto the case-insensitive key here, with the
+     * shelf loading, never inside a page turn. No-op once the
+     * card's marker exists. */
+    picco_reader_state_migrate_once();
     restore_state_bak(PICCO_JOURNAL_FILE);
     restore_state_bak("/sdcard/.picco_state/favorites.txt");
     /* Crash mid-swap parks the index in .bak: read that instead of
@@ -3575,7 +3580,34 @@ static bool index_load(void)
             size_t rd = fread(jtext, 1, (size_t)jst.st_size, jf);
             if (rd != (size_t)jst.st_size) journal_ok = false;
             size_t en = picco_journal_parse(jtext, rd, entries, 8192);
-            matched = picco_journal_merge(recs, view.rec_count, entries, en);
+            /* Dual-key merge: each record's folded + pre-fold
+             * exact-case hash from the pool, so legacy journal
+             * entries land on folded records (and vice versa).
+             * Allocation failure degrades to stored-hash matching
+             * this load and retries next load (journal_ok false
+             * poisons the stamp). */
+            uint32_t *folded_hashes = (uint32_t *)heap_caps_malloc(
+                (view.rec_count ? view.rec_count : 1) * sizeof(uint32_t),
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            uint32_t *exact_hashes = (uint32_t *)heap_caps_malloc(
+                (view.rec_count ? view.rec_count : 1) * sizeof(uint32_t),
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (folded_hashes && exact_hashes) {
+                for (size_t i = 0; i < view.rec_count; i++) {
+                    const char *rel = view.pool + recs[i].path_off;
+                    folded_hashes[i] = picco_libidx_path_hash(rel);
+                    exact_hashes[i] = picco_libidx_path_hash_legacy(rel);
+                }
+            } else {
+                free(folded_hashes);
+                free(exact_hashes);
+                folded_hashes = exact_hashes = nullptr;
+                journal_ok = false;
+            }
+            matched = picco_journal_merge(recs, view.rec_count, entries, en,
+                                          folded_hashes, exact_hashes);
+            free(folded_hashes);
+            free(exact_hashes);
             /* Compaction: journal is append-only (every open/finish);
              * past 256 KB rewrite one accumulated line per entry so
              * it never hits the parse cap and loses all read state.
@@ -3638,12 +3670,16 @@ static bool index_load(void)
                  * strip before hash/compare or FAV never sets. */
                 size_t ln = strlen(line);
                 while (ln > 14 && line[ln - 1] == '/') line[--ln] = '\0';
-                uint32_t h = picco_libidx_path_hash(line + 8);
                 for (size_t i = 0; i < view.rec_count; i++) {
-                    /* Hash is only a filter: a collision (or duplicate
-                     * hash) must not star a different book. */
-                    if (recs[i].path_hash == h &&
-                        strcmp(view.pool + recs[i].path_off, line + 8) == 0) {
+                    /* Case-insensitive pool-path match: the pin's
+                     * spelling may differ from the indexed one
+                     * (FAT is case-insensitive), and a hash filter
+                     * would miss a pre-fold index record whose
+                     * exact-case hash matches neither spelling's
+                     * folded/legacy key. Path equality itself is
+                     * the collision guard. */
+                    if (picco_path_ci_equal(view.pool + recs[i].path_off,
+                                            line + 8)) {
                         recs[i].flags |= PICCO_LIBIDX_F_FAV;
                         break;
                     }
@@ -3686,12 +3722,13 @@ static bool index_load(void)
 static bool index_finished(const char *path)
 {
     if (!s_idx_ok || !path || strncmp(path, "/sdcard/", 8) != 0) return false;
+    /* Dual find (folded, then pre-fold exact) with case-insensitive
+     * pool-path verify inside: a 32-bit hash collision must not
+     * finish (and queue for Delete-all-read) a different book, and
+     * a case-variant shelf spelling must still find its record. */
     const picco_libidx_rec_t *r =
-        picco_libidx_find(&s_idx_view, picco_libidx_path_hash(path + 8));
-    /* Path-verify: a 32-bit hash collision must not finish (and
-     * queue for Delete-all-read) a different book. */
-    return r && (r->flags & PICCO_LIBIDX_F_FINISHED) &&
-           strcmp(s_idx_view.pool + r->path_off, path + 8) == 0;
+        picco_libidx_find_path(&s_idx_view, path + 8);
+    return r && (r->flags & PICCO_LIBIDX_F_FINISHED);
 }
 
 static void books_recent_sort(void)
@@ -3709,8 +3746,7 @@ static void books_recent_sort(void)
     for (int i = 0; i < n; i++) {
         const picco_libidx_rec_t *r =
             strncmp(s_items[i].path, "/sdcard/", 8) == 0
-                ? picco_libidx_find(&s_idx_view,
-                                    picco_libidx_path_hash(s_items[i].path + 8))
+                ? picco_libidx_find_path(&s_idx_view, s_items[i].path + 8)
                 : nullptr;
         seqs[i] = r ? r->open_seq : 0;
     }
@@ -3741,7 +3777,7 @@ static void books_recent_sort(void)
             if (victim < 0) continue;
             bool dup = false;
             for (int i = 0; i < n && !dup; i++)
-                dup = strcmp(s_items[i].path, path) == 0;
+                dup = picco_path_ci_equal(s_items[i].path, path);
             if (dup) continue;
             struct stat st;
             if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) continue;

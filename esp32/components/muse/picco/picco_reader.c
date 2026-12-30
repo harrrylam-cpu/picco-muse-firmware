@@ -13,6 +13,7 @@
 #include "picco_textnorm.h"
 #include "picco_natural.h"
 #include "picco_reader_logic.h"
+#include "picco_state_migrate.h"
 #include "picco_store_text.h" /* picco_store_swap_in */
 #include "picco_manga_seek.h"
 #include "picco_task.h"
@@ -358,6 +359,42 @@ static void state_path_for(const char *file_path, char *out, size_t cap)
     state_path_ext(file_path, "pos", out, cap);
 }
 
+/* Case-variant state migration, once per boot before the first
+ * state read/write (also called explicitly at library-index load,
+ * so it never lands inside a page turn: opening a book/chapter
+ * reads state before any turn can save). The marker in
+ * .picco_state makes later boots skip the scan. Concurrent first
+ * access (UI shelf probe vs async-open worker) waits for the
+ * migrator instead of racing its merge with a folded write;
+ * dual-read covers reads if the wait ever times out. An unmounted
+ * card does not latch the guard, so mounting later still migrates
+ * before the first mounted state access. */
+static volatile int s_state_migrate_state;   /* 0 todo, 1 running, 2 done */
+void picco_reader_state_migrate_once(void)
+{
+    if (s_state_migrate_state == 2) return;
+    if (!picco_sd_mounted()) return;
+    if (!__atomic_compare_exchange_n(&s_state_migrate_state,
+                                     &(int){0}, 1, false,
+                                     __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        for (int i = 0; i < 6000 && s_state_migrate_state == 1; i++)
+            vTaskDelay(pdMS_TO_TICKS(10));
+        return;
+    }
+    picco_state_migrate_stats_t st;
+    picco_state_migrate_dir("/sdcard/.picco_state", &st);
+    if (!st.marker_present)
+        ESP_LOGI(TAG,
+                 "state casefold migrate: scanned=%u renamed=%u "
+                 "merged=%u already=%u no-owner=%u corrupt=%u "
+                 "collision=%u failed=%u marker=%d",
+                 st.scanned, st.renamed, st.merged, st.already,
+                 st.no_owner, st.corrupt, st.collision, st.failed,
+                 (int)st.marker_written);
+    __atomic_store_n(&s_state_migrate_state, 2, __ATOMIC_RELEASE);
+}
+
 static bool journal_cleared_hash(uint32_t path_hash);  /* defined below */
 
 /* Drop saved position/finished state for a deleted book/chapter, so a
@@ -394,10 +431,13 @@ static bool forget_capture_add(picco_reader_forget_list_t *list,
     picco_forget_entry_t e = {
         .state_hash = picco_reader_state_hash(path),
         .journal_hash = 0,
+        .legacy_state_hash = picco_reader_state_hash_legacy(path),
+        .legacy_journal_hash = 0,
         .tombstone = false,
     };
     if (listable && strncmp(path, "/sdcard/", 8) == 0) {
         e.journal_hash = picco_libidx_path_hash(path + 8);
+        e.legacy_journal_hash = picco_libidx_path_hash_legacy(path + 8);
         e.tombstone = true;
     }
     if (list->n >= list->cap && list->cap < PICCO_FORGET_MAX) {
@@ -498,19 +538,35 @@ void picco_reader_forget_apply(picco_reader_forget_list_t *list,
     static const char *exts[] = {"pos", "bread", "mpos", "mread", "mpag"};
     for (size_t i = 0; i < list->n; i++) {
         const picco_forget_entry_t *e = &list->entries[i];
-        if (e->tombstone) journal_cleared_hash(e->journal_hash);
-        char sp[128];
-        for (size_t k = 0; k < sizeof(exts) / sizeof(exts[0]); k++) {
-            state_path_hash_ext(e->state_hash, exts[k], sp, sizeof(sp));
-            remove(sp);
-            /* The .bak a crash mid-swap parked (readers fall back to
-             * it) and any torn .tmp must die too, or a re-added
-             * chapter resurrects the deleted one's place/read lane. */
-            char alt[140];
-            snprintf(alt, sizeof(alt), "%s.bak", sp);
-            remove(alt);
-            snprintf(alt, sizeof(alt), "%s.tmp", sp);
-            remove(alt);
+        if (e->tombstone) {
+            journal_cleared_hash(e->journal_hash);
+            /* Legacy exact-case journal finish must die too, or the
+             * dual-key merge resurrects the Read lane on re-add. */
+            if (e->legacy_journal_hash &&
+                e->legacy_journal_hash != e->journal_hash)
+                journal_cleared_hash(e->legacy_journal_hash);
+        }
+        /* Folded and legacy exact-case keys both: a legacy file
+         * migration left behind (no owner, collision) would
+         * otherwise resurrect the deleted item's place/read lane
+         * through dual-read. */
+        uint32_t keys[2] = {e->state_hash, e->legacy_state_hash};
+        for (int key = 0; key < 2; key++) {
+            if (key == 1 && keys[1] == keys[0]) break;
+            char sp[128];
+            for (size_t k = 0; k < sizeof(exts) / sizeof(exts[0]); k++) {
+                state_path_hash_ext(keys[key], exts[k], sp, sizeof(sp));
+                remove(sp);
+                /* The .bak a crash mid-swap parked (readers fall
+                 * back to it) and any torn .tmp must die too, or a
+                 * re-added chapter resurrects the deleted one's
+                 * place/read lane. */
+                char alt[140];
+                snprintf(alt, sizeof(alt), "%s.bak", sp);
+                remove(alt);
+                snprintf(alt, sizeof(alt), "%s.tmp", sp);
+                remove(alt);
+            }
         }
     }
     picco_reader_forget_discard(list);
@@ -527,6 +583,7 @@ void picco_reader_forget(const char *path)
  * position between two books/chapters. */
 static bool state_write(const char *sp, unsigned pos, const char *owner)
 {
+    picco_reader_state_migrate_once();
     mkdir("/sdcard/.picco_state", 0775);
     char tmp[140];
     snprintf(tmp, sizeof(tmp), "%s.tmp", sp);
@@ -588,7 +645,14 @@ static bool journal_cleared(const char *path)
     /* No journal entry can exist for a non-SD path (journal_finished
      * has the same guard), so the clear is vacuously done. */
     if (!path || strncmp(path, "/sdcard/", 8) != 0) return true;
-    return journal_cleared_hash(picco_libidx_path_hash(path + 8));
+    bool ok = journal_cleared_hash(picco_libidx_path_hash(path + 8));
+    /* Tombstone the legacy exact-case key too: a pre-fold finish
+     * entry would otherwise outlive this clear in the dual-key
+     * merge and keep a grown chapter in the Read lane. */
+    uint32_t legacy = picco_libidx_path_hash_legacy(path + 8);
+    if (legacy != picco_libidx_path_hash(path + 8))
+        ok = journal_cleared_hash(legacy) && ok;
+    return ok;
 }
 
 /* Journal finish verdict for one path, streamed line by line (the
@@ -602,13 +666,19 @@ static enum journal_finish journal_finish_state(const char *path)
 {
     if (!path || strncmp(path, "/sdcard/", 8) != 0)
         return JOURNAL_NOT_FINISHED;
+    /* Folded and legacy exact-case entries both count (a legacy
+     * finish written under a variant spelling cannot be migrated
+     * -- the journal stores no path -- but this spelling's exact
+     * key still finds it). */
     uint32_t hash = picco_libidx_path_hash(path + 8);
+    uint32_t legacy_hash = picco_libidx_path_hash_legacy(path + 8);
     if (!picco_bak_restore(PICCO_JOURNAL_FILE)) return JOURNAL_UNKNOWN;
     errno = 0;
     FILE *f = fopen(PICCO_JOURNAL_FILE, "rb");
     if (!f) return errno == ENOENT ? JOURNAL_NOT_FINISHED
                                    : JOURNAL_UNKNOWN;
     picco_journal_entry_t acc = {0};
+    picco_journal_entry_t legacy_acc = {0};
     char line[128];
     while (fgets(line, sizeof(line), f)) {
         size_t len = strlen(line);
@@ -621,15 +691,20 @@ static enum journal_finish journal_finish_state(const char *path)
             continue;
         }
         picco_journal_entry_t e;
-        if (picco_journal_parse(line, len, &e, 1) == 1 &&
-            e.path_hash == hash)
-            picco_journal_fold(&acc, &e);
+        if (picco_journal_parse(line, len, &e, 1) == 1) {
+            if (e.path_hash == hash)
+                picco_journal_fold(&acc, &e);
+            else if (e.path_hash == legacy_hash)
+                picco_journal_fold(&legacy_acc, &e);
+        }
     }
     bool err = ferror(f) != 0;
     fclose(f);
     if (err) return JOURNAL_UNKNOWN;
-    return (acc.flags & PICCO_LIBIDX_F_FINISHED) ? JOURNAL_FINISHED
-                                                 : JOURNAL_NOT_FINISHED;
+    return picco_journal_finish_combine(
+               legacy_acc.path_hash != 0, legacy_acc.flags,
+               acc.path_hash != 0, acc.flags)
+               ? JOURNAL_FINISHED : JOURNAL_NOT_FINISHED;
 }
 
 /* Recent ordering: every successful library open (book, manga
@@ -678,7 +753,11 @@ static bool state_read_file(const char *sp, const char *owner,
     if (ok && fgets(line, sizeof(line), f)) {   /* rest of line 1 */
         if (fgets(line, sizeof(line), f)) {
             line[strcspn(line, "\r\n")] = '\0';
-            if (line[0] && strcmp(line, owner) != 0) ok = false;
+            /* Case-insensitive: a folded file written under
+             * spelling A validates for spelling B; a different
+             * path (hash collision) still rejects. */
+            if (line[0] && !picco_path_ci_equal(line, owner))
+                ok = false;
         }
     }
     fclose(f);
@@ -686,25 +765,66 @@ static bool state_read_file(const char *sp, const char *owner,
     return ok;
 }
 
-/* Like state_read_file, but falls back to the .bak copy: a crash
- * mid-swap parks the only saved position there, and every other
- * .bak-swapped file on the Picco already reads it back. */
-static bool state_read_present(const char *sp, const char *owner,
+/* Dual-read transition: try the folded key (main, then .bak --
+ * a crash mid-swap parks the only saved position there), then
+ * the pre-fold exact-case key for the current spelling (main,
+ * then .bak). Migration moves every attributable legacy file,
+ * so the legacy leg covers no-owner files, collisions, and any
+ * file a failed/interrupted migration left behind. Writes
+ * always go to the folded key. Remove the legacy leg only in a
+ * later bundle, once no card can still hold exact-case files. */
+static bool state_read_present(const char *owner, const char *ext,
                                unsigned *out)
 {
-    if (state_read_file(sp, owner, out)) return true;
-    char bak[140];
-    snprintf(bak, sizeof(bak), "%s.bak", sp);
-    return state_read_file(bak, owner, out);
+    picco_reader_state_migrate_once();
+    uint32_t keys[2] = {picco_reader_state_hash(owner),
+                        picco_reader_state_hash_legacy(owner)};
+    for (int key = 0; key < 2; key++) {
+        if (key == 1 && keys[1] == keys[0]) break;
+        char sp[128];
+        state_path_hash_ext(keys[key], ext, sp, sizeof(sp));
+        if (state_read_file(sp, owner, out)) return true;
+        char bak[140];
+        snprintf(bak, sizeof(bak), "%s.bak", sp);
+        if (state_read_file(bak, owner, out)) return true;
+    }
+    if (out) *out = 0;
+    return false;
 }
 
 /* Returns the stored position, or 0 if absent/corrupt/owned by
  * another path. */
-static unsigned state_read(const char *sp, const char *owner)
+static unsigned state_read(const char *owner, const char *ext)
 {
     unsigned pos = 0;
-    state_read_present(sp, owner, &pos);
+    state_read_present(owner, ext, &pos);
     return pos;
+}
+
+/* Remove a state file under both keys (main/.bak/.tmp): clearing
+ * only the folded marker would let dual-read resurrect a legacy
+ * .mread for a chapter that grew. False when any copy that
+ * exists could not be removed. */
+static bool state_remove(const char *owner, const char *ext)
+{
+    uint32_t keys[2] = {picco_reader_state_hash(owner),
+                        picco_reader_state_hash_legacy(owner)};
+    bool ok = true;
+    for (int key = 0; key < 2; key++) {
+        if (key == 1 && keys[1] == keys[0]) break;
+        char sp[128];
+        state_path_hash_ext(keys[key], ext, sp, sizeof(sp));
+        const char *suffixes[3] = {"", ".bak", ".tmp"};
+        for (int i = 0; i < 3; i++) {
+            char path[140];
+            snprintf(path, sizeof(path), "%s%s", sp, suffixes[i]);
+            if (remove(path) != 0) {
+                struct stat st;
+                if (stat(path, &st) == 0) ok = false;
+            }
+        }
+    }
+    return ok;
 }
 
 /* Probe verdict for one state file (main or .bak): VALID record,
@@ -727,24 +847,41 @@ static enum picco_state_probe state_probe_file(const char *sp,
     return PICCO_STATE_CORRUPT;
 }
 
-static enum picco_state_probe state_probe(const char *sp,
-                                          const char *owner,
+/* Dual-key probe, same order as state_read_present: any VALID
+ * wins (its value is the stored place), else any UNREADABLE
+ * blocks saving over a place that may still be there, else
+ * CORRUPT when something readable-but-invalid exists, else
+ * ABSENT. */
+static enum picco_state_probe state_probe(const char *owner,
+                                          const char *ext,
                                           unsigned *out)
 {
-    enum picco_state_probe v = state_probe_file(sp, owner, out);
-    if (v == PICCO_STATE_VALID) return v;
-    char bak[140];
-    snprintf(bak, sizeof(bak), "%s.bak", sp);
-    unsigned bak_pos = 0;
-    enum picco_state_probe bv = state_probe_file(bak, owner, &bak_pos);
-    if (bv == PICCO_STATE_VALID) {
-        if (out) *out = bak_pos;
-        return bv;
+    picco_reader_state_migrate_once();
+    uint32_t keys[2] = {picco_reader_state_hash(owner),
+                        picco_reader_state_hash_legacy(owner)};
+    bool unreadable = false, corrupt = false;
+    for (int key = 0; key < 2; key++) {
+        if (key == 1 && keys[1] == keys[0]) break;
+        char sp[128];
+        state_path_hash_ext(keys[key], ext, sp, sizeof(sp));
+        const char *suffixes[2] = {"", ".bak"};
+        for (int i = 0; i < 2; i++) {
+            char path[140];
+            snprintf(path, sizeof(path), "%s%s", sp, suffixes[i]);
+            unsigned value = 0;
+            enum picco_state_probe v =
+                state_probe_file(path, owner, &value);
+            if (v == PICCO_STATE_VALID) {
+                if (out) *out = value;
+                return v;
+            }
+            if (v == PICCO_STATE_UNREADABLE) unreadable = true;
+            else if (v == PICCO_STATE_CORRUPT) corrupt = true;
+        }
     }
-    if (v == PICCO_STATE_UNREADABLE || bv == PICCO_STATE_UNREADABLE)
-        return PICCO_STATE_UNREADABLE;
-    return v == PICCO_STATE_ABSENT && bv == PICCO_STATE_ABSENT
-               ? PICCO_STATE_ABSENT : PICCO_STATE_CORRUPT;
+    if (out) *out = 0;
+    if (unreadable) return PICCO_STATE_UNREADABLE;
+    return corrupt ? PICCO_STATE_CORRUPT : PICCO_STATE_ABSENT;
 }
 
 /* Manga/CBZ page position, keyed by chapter path like the text offset. */
@@ -772,7 +909,7 @@ static void manga_save_pos(void)
          * stored place must survive this stand-in. */
         unsigned stored = 0;
         s_manga_pos_no_save = picco_state_probe_blocks_save(
-            state_probe(sp, s_manga_src, &stored));
+            state_probe(s_manga_src, "mpos", &stored));
     }
     bool mpos_ok = !s_manga_pos_no_save &&
                    state_write(sp, (unsigned)s_manga_idx, s_manga_src);
@@ -790,18 +927,16 @@ static void manga_save_pos(void)
          * journal-only finish it is the only growth proof. */
         unsigned old_total = 0;
         enum picco_state_probe mpag_probe =
-            state_probe(sp, s_manga_src, &old_total);
+            state_probe(s_manga_src, "mpag", &old_total);
         /* Chapter grew past its finished count: drop the stale
          * .mread so it leaves the Read lane until the new last
          * page. Checked only on chapter/total change, not per turn. */
         bool clear_failed = false;
         bool preserve_mpag = false;
         if (s_manga_idx < s_manga_count - 1) {
-            char rsp[128];
-            state_path_ext(s_manga_src, "mread", rsp, sizeof(rsp));
             unsigned done = 0;
             enum picco_state_probe marker =
-                state_probe(rsp, s_manga_src, &done);
+                state_probe(s_manga_src, "mread", &done);
             enum picco_manga_mread_clear act =
                 picco_manga_mread_clear_action(marker, done,
                                                s_manga_count);
@@ -843,11 +978,11 @@ static void manga_save_pos(void)
                      * handled, or no later save retries the clear.
                      * A corrupt/absent marker promotes nothing, so
                      * its remove failing is harmless. */
-                    if (remove(rsp) != 0 && !journal_only)
+                    /* Both keys: a legacy .mread left behind
+                     * would resurrect via dual-read. */
+                    if (!state_remove(s_manga_src, "mread") &&
+                        !journal_only)
                         clear_failed = true;
-                    char bak[140];
-                    snprintf(bak, sizeof(bak), "%s.bak", rsp);
-                    remove(bak);
                 }
             }
         }
@@ -866,7 +1001,7 @@ static void manga_save_pos(void)
          * nothing is ever auto-deleted. Value = total pages. A
          * truncated chapter's last KEPT page is not its end. */
         state_path_ext(s_manga_src, "mread", sp, sizeof(sp));
-        bool first_finish = state_read(sp, s_manga_src) == 0;
+        bool first_finish = state_read(s_manga_src, "mread") == 0;
         /* Journal first: if the marker write then fails, the next
          * last-page save retries both (duplicate journal lines
          * accumulate harmlessly). Marker-first lost the journal
@@ -883,11 +1018,9 @@ static int manga_load_pos(void)
     s_manga_preserve_moved = false;
     s_manga_seen_idx = -1;   /* new chapter: nothing seen yet */
     if (!s_manga_src[0] || s_manga_count <= 0) return 0;
-    char sp[128];
-    state_path_ext(s_manga_src, "mpos", sp, sizeof(sp));
     unsigned saved = 0;
     s_manga_pos_no_save = picco_state_probe_blocks_save(
-        state_probe(sp, s_manga_src, &saved));
+        state_probe(s_manga_src, "mpos", &saved));
     int pos = picco_manga_resume_page((int)saved,
                                       s_manga_count, &s_manga_preserve_pos);
     s_manga_preserved_idx = pos;
@@ -1008,11 +1141,11 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
     chapter_path = norm;
     char sp[128];
     state_path_ext(chapter_path, "mread", sp, sizeof(sp));
-    unsigned total = state_read(sp, chapter_path);
+    unsigned total = state_read(chapter_path, "mread");
     if (total > 100000) total = 0;   /* torn .mread: no chapter is this long */
     state_path_ext(chapter_path, "mpos", sp, sizeof(sp));
     unsigned pos = 0;
-    bool have_pos = state_read_present(sp, chapter_path, &pos);
+    bool have_pos = state_read_present(chapter_path, "mpos", &pos);
     if (pos > 100000) { have_pos = false; pos = 0; }  /* torn .mpos */
     /* Actual page count now, so a chapter that grew after finishing
      * reads in-progress again. Counting a folder per shelf row is
@@ -1043,7 +1176,7 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
         actual = manga_chapter_pages(chapter_path);
         if (actual <= 0) {   /* .cbz: total saved beside the position */
             state_path_ext(chapter_path, "mpag", sp, sizeof(sp));
-            unsigned saved = state_read(sp, chapter_path);
+            unsigned saved = state_read(chapter_path, "mpag");
             if (saved <= 100000) actual = (int)saved;
         }
     }
@@ -1072,7 +1205,7 @@ static void save_offset(void)
     if (s_doc_pos_no_save) {
         unsigned stored = 0;
         s_doc_pos_no_save = picco_state_probe_blocks_save(
-            state_probe(sp, s_doc_path, &stored));
+            state_probe(s_doc_path, "pos", &stored));
         if (s_doc_pos_no_save) return;
     }
     state_write(sp, (unsigned)s_doc_offset, s_doc_path);
@@ -1087,13 +1220,13 @@ int picco_book_read_state(const char *book_path, int *pct)
     if (strlen(book_path) >= 192) return 0;
     char sp[128];
     state_path_ext(book_path, "bread", sp, sizeof(sp));
-    if (state_read(sp, book_path) > 0) {
+    if (state_read(book_path, "bread") > 0) {
         if (pct) *pct = 100;
         return 2;
     }
     state_path_for(book_path, sp, sizeof(sp));
     unsigned pos = 0;
-    if (!state_read_present(sp, book_path, &pos)) return 0;
+    if (!state_read_present(book_path, "pos", &pos)) return 0;
     /* Percent only when the file itself is the text (txt/md): an
      * EPUB/PDF offset counts converted-cache chars, not file bytes,
      * so a shelf percent would be a lie. */
@@ -1109,11 +1242,9 @@ int picco_book_read_state(const char *book_path, int *pct)
 
 static size_t load_offset(const char *file_path)
 {
-    char sp[128];
-    state_path_for(file_path, sp, sizeof(sp));
     unsigned saved = 0;
     s_doc_pos_no_save = picco_state_probe_blocks_save(
-        state_probe(sp, file_path, &saved));
+        state_probe(file_path, "pos", &saved));
     return (size_t)saved;
 }
 
@@ -1784,7 +1915,7 @@ int picco_reader_next_page(size_t chars_shown)
             picco_sd_mounted()) {
             char sp[128];
             state_path_ext(s_doc_path, "bread", sp, sizeof(sp));
-            bool first_finish = state_read(sp, s_doc_path) == 0;
+            bool first_finish = state_read(s_doc_path, "bread") == 0;
             if (first_finish) journal_finished(s_doc_path);
             state_write(sp, (unsigned)s_doc_avail, s_doc_path);
         }

@@ -77,6 +77,14 @@ int picco_reader_last_total(void);
  * returns NULL on allocation failure (apply then falls back to
  * forgetting just the root path); discard frees a capture whose
  * delete failed, leaving reading state untouched. */
+/* Case-variant state migration, once per boot (marker in
+ * .picco_state skips later boots): folds pre-fold exact-case
+ * state files onto the case-insensitive key before the first
+ * state read/write. Called explicitly at library-index load so
+ * the one scan never lands inside a page turn; every state
+ * read/write also calls it, so no entry point can race ahead. */
+void picco_reader_state_migrate_once(void);
+
 typedef struct picco_reader_forget_list picco_reader_forget_list_t;
 picco_reader_forget_list_t *picco_reader_forget_capture(const char *path);
 void picco_reader_forget_apply(picco_reader_forget_list_t *list,

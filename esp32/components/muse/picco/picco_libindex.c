@@ -1,6 +1,7 @@
 /* Unified library index records — see picco_libindex.h. Pure C. */
 #include "picco_libindex.h"
 #include "picco_formats_parse.h"   /* picco_ext_folded */
+#include "picco_reader_logic.h"    /* folded path hash, single definition */
 
 #include <stdlib.h>
 #include <string.h>
@@ -67,37 +68,30 @@ static uint32_t libidx_crc32(const uint8_t *data, size_t len, uint32_t crc)
 uint32_t picco_libidx_path_hash(const char *rel_path)
 {
     if (!rel_path) return 0;
-    uint32_t h = 2166136261u;
-    for (const char *p = "/sdcard/"; *p; ++p) {
-        h ^= (uint8_t)*p;
-        h *= 16777619u;
-    }
-    for (const char *p = rel_path; *p; ++p) {
-        h ^= (uint8_t)*p;
-        h *= 16777619u;
-    }
-    return h;
+    /* Folded, like the reader state key for "/sdcard/<rel>":
+     * case-variant spellings are one item on FAT. */
+    return picco_fnv1a_folded_str(
+        picco_fnv1a_folded_str(PICCO_FNV1A_INIT, "/sdcard/"), rel_path);
 }
 
-/* Slot-table hash: case-folded, matching unit_rec's ci_cmp_n unit
- * comparison (FAT paths differing only in case are one file).
- * Hashing exact case probed a different slot and duplicated the
- * record. The stored path_hash stays exact for the reader .pos
- * join; only slot placement folds. */
+/* Pre-fold exact-case hash, only to find records/journal entries
+ * written before the fold (dual find / journal merge). */
+uint32_t picco_libidx_path_hash_legacy(const char *rel_path)
+{
+    if (!rel_path) return 0;
+    return picco_fnv1a_exact_str(
+        picco_fnv1a_exact_str(PICCO_FNV1A_INIT, "/sdcard/"), rel_path);
+}
+
+/* Slot-table hash: the folded path hash over a not-necessarily-
+ * terminated unit, matching unit_rec's ci_cmp_n unit comparison
+ * (FAT paths differing only in case are one file). The stored
+ * path_hash is this same folded hash. */
 static uint32_t slot_hash(const char *unit, size_t unit_len)
 {
-    uint32_t h = 2166136261u;
-    for (const char *p = "/sdcard/"; *p; ++p) {
-        h ^= (uint8_t)*p;
-        h *= 16777619u;
-    }
-    for (size_t i = 0; i < unit_len; ++i) {
-        unsigned char c = (unsigned char)unit[i];
-        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
-        h ^= c;
-        h *= 16777619u;
-    }
-    return h;
+    return picco_fnv1a_folded_mem(
+        picco_fnv1a_folded_str(PICCO_FNV1A_INIT, "/sdcard/"),
+        unit, unit_len);
 }
 
 void picco_libidx_builder_init(picco_libidx_builder_t *b,
@@ -271,15 +265,7 @@ static picco_libidx_rec_t *unit_rec(picco_libidx_builder_t *b,
                                     bool *created)
 {
     *created = false;
-    uint32_t hash = 2166136261u;
-    for (const char *p = "/sdcard/"; *p; ++p) {
-        hash ^= (uint8_t)*p;
-        hash *= 16777619u;
-    }
-    for (size_t i = 0; i < unit_len; ++i) {
-        hash ^= (uint8_t)unit[i];
-        hash *= 16777619u;
-    }
+    uint32_t hash = slot_hash(unit, unit_len);   /* folded, stored as-is */
 
     size_t mask = b->slot_cap ? b->slot_cap - 1 : 0;
     size_t at = slot_hash(unit, unit_len) & mask;
@@ -951,4 +937,25 @@ const picco_libidx_rec_t *picco_libidx_find(const picco_libidx_view_t *v,
         if (v->recs[i].path_hash == path_hash)
             return &v->recs[i];
     return NULL;
+}
+
+const picco_libidx_rec_t *picco_libidx_find_path(
+    const picco_libidx_view_t *v, const char *rel_path)
+{
+    if (!v || !rel_path || !v->pool) return NULL;
+    uint32_t folded = picco_libidx_path_hash(rel_path);
+    uint32_t legacy = picco_libidx_path_hash_legacy(rel_path);
+    const picco_libidx_rec_t *legacy_hit = NULL;
+    for (size_t i = 0; i < v->rec_count; ++i) {
+        const picco_libidx_rec_t *r = &v->recs[i];
+        if (r->path_hash != folded && r->path_hash != legacy) continue;
+        /* Hash is only a filter: a collision must not return a
+         * different book. The pool path verifies, case-insensitively
+         * (the query spelling may differ from the indexed one). */
+        if (!picco_path_ci_equal(v->pool + r->path_off, rel_path))
+            continue;
+        if (r->path_hash == folded) return r;
+        if (!legacy_hit) legacy_hit = r;
+    }
+    return legacy_hit;
 }

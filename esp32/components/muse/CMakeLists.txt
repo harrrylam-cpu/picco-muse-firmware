@@ -218,6 +218,7 @@ if(CONFIG_MUSE_ENABLED)
                              "picco/picco_sources.c" "picco/picco_logs.c" "picco/picco_instr.c" "picco/picco_newsread.c" "picco/picco_upload.c"
                              "picco/picco_briefing.c" "picco/picco_safemode.c" "picco/picco_usbdrive.c"
                              "picco/picco_library.c" "picco/picco_libindex.c" "picco/picco_journal.c"
+                             "picco/picco_state_migrate.c"
                              "picco/picco_comics.c" "picco/picco_reddit.c" "picco/picco_tetris.c"
                              "picco/picco_cantonese.c"
                              "picco/picco_lockcards.c" "picco/picco_apicards.c"

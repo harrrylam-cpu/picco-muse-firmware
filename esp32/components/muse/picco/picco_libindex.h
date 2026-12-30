@@ -39,7 +39,7 @@ extern "C" {
 
 /* Fixed 64-byte record; strings live in the pool at *_off offsets. */
 typedef struct {
-    uint32_t path_hash;  /* FNV-1a of "/sdcard/<rel path>", as reader .pos */
+    uint32_t path_hash;  /* folded FNV-1a of "/sdcard/<rel>", as reader .pos */
     uint32_t series_id;  /* picco_lib_series_id(series), 0 = standalone */
     int32_t vol_x100;
     int32_t chapter_x100;
@@ -206,8 +206,20 @@ bool picco_libidx_open(const uint8_t *buf, size_t len,
 const picco_libidx_rec_t *picco_libidx_find(const picco_libidx_view_t *v,
                                             uint32_t path_hash);
 
-/* FNV-1a of "/sdcard/<rel path>" — matches picco_reader state files. */
+/* Record by rel path: folded-hash find, falling back to the
+ * pre-fold exact-case hash so a library.idx built before the
+ * fold still resolves until the next sync rebuild. The pool path
+ * must match case-insensitively, so a hash collision never
+ * returns a different book. */
+const picco_libidx_rec_t *picco_libidx_find_path(
+    const picco_libidx_view_t *v, const char *rel_path);
+
+/* Folded FNV-1a of "/sdcard/<rel path>" — matches picco_reader
+ * state files; case-variant spellings hash alike. */
 uint32_t picco_libidx_path_hash(const char *rel_path);
+
+/* Pre-fold exact-case hash, for dual find/journal matching only. */
+uint32_t picco_libidx_path_hash_legacy(const char *rel_path);
 
 #ifdef __cplusplus
 }

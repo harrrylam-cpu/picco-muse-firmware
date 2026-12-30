@@ -98,6 +98,38 @@ int main(void)
         picco_libidx_find(&v, picco_libidx_path_hash(want_paths[4]));
     CHECK(f && f->chapter_x100 == 500);
     CHECK(picco_libidx_find(&v, 0xdeadbeef) == NULL);
+    /* Case-folded identity: variant spelling finds the record,
+     * stored hash is the folded hash of any spelling. */
+    f = picco_libidx_find_path(&v, "MANGA/OTHER SERIES/OTHER SERIES - 005.CBZ");
+    CHECK(f && f->chapter_x100 == 500);
+    CHECK(picco_libidx_path_hash("Books/Dune.epub") ==
+          picco_libidx_path_hash("books/dune.epub"));
+    CHECK(picco_libidx_path_hash_legacy("Books/Dune.epub") !=
+          picco_libidx_path_hash_legacy("books/dune.epub"));
+    CHECK(picco_libidx_find_path(&v, "books/No Such Book.epub") == NULL);
+    CHECK(picco_libidx_find_path(NULL, "books/x.epub") == NULL);
+    /* Pre-fold index: record stores the exact-case hash of the
+     * indexed spelling; find_path still resolves it under that
+     * spelling, and a hash-collision record with a different pool
+     * path is never returned. */
+    {
+        static picco_libidx_rec_t lrecs[2];
+        static const char lpool[] = "books/Dune.epub\0books/Other.epub\0";
+        memset(lrecs, 0, sizeof(lrecs));
+        lrecs[0].path_hash = picco_libidx_path_hash_legacy("books/Dune.epub");
+        lrecs[0].path_off = 0;
+        /* Collision: same folded hash as the query, foreign path. */
+        lrecs[1].path_hash = picco_libidx_path_hash("books/Dune.epub");
+        lrecs[1].path_off = 16;
+        picco_libidx_view_t lv = {lrecs, 2, lpool, sizeof(lpool), 1};
+        const picco_libidx_rec_t *lf =
+            picco_libidx_find_path(&lv, "books/Dune.epub");
+        CHECK(lf == &lrecs[0]);
+        /* Variant spelling against a pre-fold record: neither key
+         * matches the stored exact hash, so no hit (the next sync
+         * rebuild folds it) -- but never the collision record. */
+        CHECK(picco_libidx_find_path(&lv, "BOOKS/DUNE.EPUB") == NULL);
+    }
     /* Corruption is rejected, not trusted. */
     buf[0] ^= 0xff;
     CHECK(!picco_libidx_open(buf, n, &v));

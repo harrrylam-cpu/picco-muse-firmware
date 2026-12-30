@@ -141,24 +141,110 @@ int main(void)
            (2166136261u ^ (uint32_t)'a') * 16777619u);
     assert(picco_reader_state_hash("/sdcard/books/x.epub") !=
            picco_reader_state_hash("/sdcard/books/y.epub"));
+    /* Case-folded identity: variants share the state key (FAT is
+     * case-insensitive), different paths do not, non-ASCII bytes
+     * stay exact (only A-Z folds). Legacy hash keeps exact case. */
+    assert(picco_reader_state_hash("/sdcard/Manga/Gantz E/Vol.01") ==
+           picco_reader_state_hash("/sdcard/manga/gantz e/vol.01"));
+    assert(picco_reader_state_hash("/sdcard/BOOKS/Dune.EPUB") ==
+           picco_reader_state_hash("/sdcard/books/dune.epub"));
+    assert(picco_reader_state_hash("/sdcard/books/Dune.epub") !=
+           picco_reader_state_hash("/sdcard/books/Dune2.epub"));
+    assert(picco_reader_state_hash("/sdcard/books/Caf\xc3\xa9.epub") ==
+           picco_reader_state_hash("/sdcard/BOOKS/CAF\xc3\xa9.EPUB"));
+    assert(picco_reader_state_hash("/sdcard/books/Caf\xc3\xa9.epub") !=
+           picco_reader_state_hash("/sdcard/books/Caf\xc3\x89.epub"));
+    assert(picco_reader_state_hash_legacy("/sdcard/Books/Dune.epub") !=
+           picco_reader_state_hash_legacy("/sdcard/books/dune.epub"));
+    assert(picco_reader_state_hash_legacy("/sdcard/books/dune.epub") ==
+           picco_reader_state_hash("/sdcard/books/dune.epub"));
+    assert(picco_reader_state_hash(NULL) == 2166136261u);
+    /* Owner check: spelling variant validates, foreign path (hash
+     * collision) rejects, non-ASCII exact. */
+    assert(picco_path_ci_equal("/sdcard/Manga/Gantz E",
+                               "/sdcard/manga/gantz e"));
+    assert(!picco_path_ci_equal("/sdcard/manga/gantz e",
+                                "/sdcard/manga/gantz f"));
+    assert(!picco_path_ci_equal("/sdcard/books/a.epub",
+                                "/sdcard/books/a.epub.bak"));
+    assert(picco_path_ci_equal("", ""));
+    assert(!picco_path_ci_equal(NULL, "/sdcard/books/a.epub"));
+    assert(!picco_path_ci_equal("/sdcard/books/Caf\xc3\xa9",
+                                "/sdcard/books/Caf\xc3\x89"));
+    /* Merge table: places take newer mtime, tie takes larger;
+     * finished/total markers always take the max. */
+    assert(picco_state_ext_is_place("pos"));
+    assert(picco_state_ext_is_place("mpos"));
+    assert(!picco_state_ext_is_place("bread"));
+    assert(!picco_state_ext_is_place("mread"));
+    assert(!picco_state_ext_is_place("mpag"));
+    assert(!picco_state_ext_is_place(NULL));
+    /* place: src newer wins even when smaller; dst newer wins
+     * even when smaller; tie -> larger either way. */
+    assert(picco_state_merge_value(true, 5, 200, 40, 100) == 5);
+    assert(picco_state_merge_value(true, 40, 100, 5, 200) == 5);
+    assert(picco_state_merge_value(true, 40, 100, 5, 100) == 40);
+    assert(picco_state_merge_value(true, 5, 100, 40, 100) == 40);
+    assert(picco_state_merge_value(true, 7, 100, 7, 100) == 7);
+    /* marker: max regardless of mtime (either finished wins). */
+    assert(picco_state_merge_value(false, 30, 100, 12, 999) == 30);
+    assert(picco_state_merge_value(false, 12, 999, 30, 100) == 30);
+    assert(picco_state_merge_value(false, 0, 999, 30, 100) == 30);
+    /* State filename parser: exts, .bak, FAT case variants; junk
+     * (journal/index/marker/.tmp/short hash/bad ext) rejected. */
     {
-        picco_forget_entry_t list[3];
+        uint32_t h = 0;
+        char ext[8];
+        bool bak = true;
+        assert(picco_state_filename_parse("0123abcd.mpos", &h, ext,
+                                          sizeof(ext), &bak));
+        assert(h == 0x0123abcdu && strcmp(ext, "mpos") == 0 && !bak);
+        assert(picco_state_filename_parse("DEADBEEF.BREAD.BAK", &h, ext,
+                                          sizeof(ext), &bak));
+        assert(h == 0xdeadbeefu && strcmp(ext, "bread") == 0 && bak);
+        assert(picco_state_filename_parse("00000001.mpag.bak", &h, ext,
+                                          sizeof(ext), &bak) && bak);
+        assert(!picco_state_filename_parse("journal.txt", &h, ext,
+                                           sizeof(ext), &bak));
+        assert(!picco_state_filename_parse("library.idx", &h, ext,
+                                           sizeof(ext), &bak));
+        assert(!picco_state_filename_parse(".casefold-v1", &h, ext,
+                                           sizeof(ext), &bak));
+        assert(!picco_state_filename_parse("0123abcd.pos.tmp", &h, ext,
+                                           sizeof(ext), &bak));
+        assert(!picco_state_filename_parse("0123abc.pos", &h, ext,
+                                           sizeof(ext), &bak));
+        assert(!picco_state_filename_parse("0123abcd.poss", &h, ext,
+                                           sizeof(ext), &bak));
+        assert(!picco_state_filename_parse("0123abcd.pos.bak2", &h, ext,
+                                           sizeof(ext), &bak));
+        assert(!picco_state_filename_parse("0123abcg.pos", &h, ext,
+                                           sizeof(ext), &bak));
+        assert(!picco_state_filename_parse(NULL, &h, ext,
+                                           sizeof(ext), &bak));
+    }
+    {
+        picco_forget_entry_t list[4];
         size_t n = 0;
-        picco_forget_entry_t a = {11, 101, false};
-        picco_forget_entry_t b = {22, 202, true};
-        picco_forget_entry_t a2 = {11, 101, true};  /* same state file */
-        picco_forget_entry_t c = {33, 303, true};
-        picco_forget_entry_t d = {44, 404, true};
-        assert(picco_forget_list_add(list, 3, &n, a) && n == 1);
-        assert(picco_forget_list_add(list, 3, &n, b) && n == 2);
-        /* Duplicate state hash merges (tombstone ORs), no new slot. */
-        assert(picco_forget_list_add(list, 3, &n, a2) && n == 2);
+        picco_forget_entry_t a = {11, 101, 12, 102, false};
+        picco_forget_entry_t b = {22, 202, 23, 203, true};
+        picco_forget_entry_t a2 = {11, 101, 12, 102, true};
+        /* Same folded key, different legacy spelling: stays
+         * separate or one spelling's legacy cleanup is dropped. */
+        picco_forget_entry_t a3 = {11, 101, 13, 103, true};
+        picco_forget_entry_t c = {33, 303, 34, 304, true};
+        picco_forget_entry_t d = {44, 404, 45, 405, true};
+        assert(picco_forget_list_add(list, 4, &n, a) && n == 1);
+        assert(picco_forget_list_add(list, 4, &n, b) && n == 2);
+        /* Exact duplicate merges (tombstone ORs), no new slot. */
+        assert(picco_forget_list_add(list, 4, &n, a2) && n == 2);
         assert(list[0].tombstone);
-        assert(picco_forget_list_add(list, 3, &n, c) && n == 3);
+        assert(picco_forget_list_add(list, 4, &n, a3) && n == 3);
+        assert(picco_forget_list_add(list, 4, &n, c) && n == 4);
         /* Full: refused, list untouched, caller logs the overflow. */
-        assert(!picco_forget_list_add(list, 3, &n, d) && n == 3);
-        assert(!picco_forget_list_add(NULL, 3, &n, d));
-        assert(!picco_forget_list_add(list, 3, NULL, d));
+        assert(!picco_forget_list_add(list, 4, &n, d) && n == 4);
+        assert(!picco_forget_list_add(NULL, 4, &n, d));
+        assert(!picco_forget_list_add(list, 4, NULL, d));
     }
 
     /* BMP fit: upscale small, downscale big, letterbox, degenerate. */

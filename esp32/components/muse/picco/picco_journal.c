@@ -173,45 +173,86 @@ bool picco_journal_append(const char *file,
     return ok;
 }
 
+/* Which key an entry matched a record under. Stored is the
+ * no-pool fallback; with pool hashes supplied the stored hash
+ * equals one of them in any legit index, and a stored hash equal
+ * to neither is corrupt/foreign, so it never matches. */
+enum journal_key { JOURNAL_KEY_NONE = 0, JOURNAL_KEY_EXACT,
+                   JOURNAL_KEY_FOLDED, JOURNAL_KEY_STORED };
+
+static enum journal_key journal_entry_key(
+    const picco_libidx_rec_t *rec, uint32_t entry_hash,
+    const uint32_t *folded_hashes, const uint32_t *exact_hashes,
+    size_t i)
+{
+    if (exact_hashes && entry_hash == exact_hashes[i] &&
+        !(folded_hashes && entry_hash == folded_hashes[i]))
+        return JOURNAL_KEY_EXACT;
+    if (folded_hashes && entry_hash == folded_hashes[i])
+        return JOURNAL_KEY_FOLDED;
+    if (!folded_hashes && !exact_hashes &&
+        entry_hash == rec->path_hash)
+        return JOURNAL_KEY_STORED;
+    return JOURNAL_KEY_NONE;
+}
+
+static void journal_apply(picco_libidx_rec_t *rec,
+                          const picco_journal_entry_t *e)
+{
+    if ((e->flags & PICCO_JOURNAL_F_CLEARED) ||
+        (e->flags == 0 && e->progress_pct == 0)) {
+        rec->flags &= ~(PICCO_LIBIDX_F_FINISHED | PICCO_LIBIDX_F_FAV);
+        rec->progress_pct = e->progress_pct;
+    } else {
+        rec->flags |= e->flags;
+        if (e->progress_pct > rec->progress_pct)
+            rec->progress_pct = e->progress_pct;
+        if (e->flags & PICCO_LIBIDX_F_FINISHED)
+            rec->progress_pct = 100;
+    }
+    if (e->open_seq > rec->open_seq) rec->open_seq = e->open_seq;
+    if (e->opened_ts > rec->opened_ts) rec->opened_ts = e->opened_ts;
+}
+
 size_t picco_journal_merge(picco_libidx_rec_t *recs, size_t rec_count,
                            const picco_journal_entry_t *entries,
-                           size_t entry_count)
+                           size_t entry_count,
+                           const uint32_t *folded_hashes,
+                           const uint32_t *exact_hashes)
 {
     if (!recs || !entries) return 0;
-    size_t matched = 0;
-    for (size_t i = 0; i < rec_count; i++) {
-        /* 32-bit hash collision: two records share this hash, the
-         * journal entry cannot say which it meant. Fail closed —
-         * owner-checked .bread/.mread still mark the right item;
-         * guessing could put the wrong book in Delete-all-read. */
-        size_t same = 0;
-        for (size_t k = 0; k < rec_count; k++)
-            if (recs[k].path_hash == recs[i].path_hash) same++;
-        if (same > 1) continue;
+    size_t applied = 0;
+    /* Two phases: legacy exact-key entries first, folded-key
+     * (post-fold, newer) entries second; see header precedence.
+     * Stored-key entries ride the folded phase. */
+    for (int phase = 0; phase < 2; phase++) {
         for (size_t j = 0; j < entry_count; j++) {
-            if (entries[j].path_hash != recs[i].path_hash) continue;
             const picco_journal_entry_t *e = &entries[j];
-            if ((e->flags & PICCO_JOURNAL_F_CLEARED) ||
-                (e->flags == 0 && e->progress_pct == 0)) {
-                recs[i].flags &= ~(PICCO_LIBIDX_F_FINISHED |
-                                   PICCO_LIBIDX_F_FAV);
-                recs[i].progress_pct = e->progress_pct;
-            } else {
-                recs[i].flags |= e->flags;
-                if (e->progress_pct > recs[i].progress_pct)
-                    recs[i].progress_pct = e->progress_pct;
-                if (e->flags & PICCO_LIBIDX_F_FINISHED)
-                    recs[i].progress_pct = 100;
+            /* 32-bit hash collision: the entry hash matches more
+             * than one record under some key, so it cannot say
+             * which item it meant. Fail closed — owner-checked
+             * .bread/.mread still mark the right item; guessing
+             * could put the wrong book in Delete-all-read. */
+            size_t sole = SIZE_MAX;
+            enum journal_key sole_key = JOURNAL_KEY_NONE;
+            bool ambiguous = false;
+            for (size_t i = 0; i < rec_count; i++) {
+                enum journal_key key = journal_entry_key(
+                    &recs[i], e->path_hash, folded_hashes,
+                    exact_hashes, i);
+                if (key == JOURNAL_KEY_NONE) continue;
+                if (sole != SIZE_MAX) { ambiguous = true; break; }
+                sole = i;
+                sole_key = key;
             }
-            if (e->open_seq > recs[i].open_seq)
-                recs[i].open_seq = e->open_seq;
-            if (e->opened_ts > recs[i].opened_ts)
-                recs[i].opened_ts = e->opened_ts;
-            matched++;
-            break;
+            if (ambiguous || sole == SIZE_MAX) continue;
+            bool legacy_phase = sole_key == JOURNAL_KEY_EXACT;
+            if (legacy_phase != (phase == 0)) continue;
+            journal_apply(&recs[sole], e);
+            applied++;
         }
     }
-    return matched;
+    return applied;
 }
 
 void picco_journal_counts(const picco_libidx_rec_t *recs, size_t rec_count,

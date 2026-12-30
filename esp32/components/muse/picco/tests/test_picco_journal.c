@@ -55,7 +55,7 @@ int main(void)
         {0xcafef00du, 0, 0, 8, 4000},          /* tombstone */
         {0x11111111u, PICCO_LIBIDX_F_FAV, 0, 1, 1}, /* no record */
     };
-    assert(picco_journal_merge(recs, 3, merge_in, 3) == 2);
+    assert(picco_journal_merge(recs, 3, merge_in, 3, NULL, NULL) == 2);
     assert(recs[0].flags & PICCO_LIBIDX_F_FINISHED);
     assert(recs[0].progress_pct == 100 && recs[0].open_seq == 7);
     assert(!(recs[1].flags & (PICCO_LIBIDX_F_FINISHED | PICCO_LIBIDX_F_FAV)));
@@ -156,7 +156,7 @@ int main(void)
         rec.path_hash = 0xaaaa0001u;
         rec.flags = PICCO_LIBIDX_F_FINISHED;
         rec.progress_pct = 100;
-        assert(picco_journal_merge(&rec, 1, entries, n) == 1);
+        assert(picco_journal_merge(&rec, 1, entries, n, NULL, NULL) == 1);
         assert(!(rec.flags & PICCO_LIBIDX_F_FINISHED));
         const char *txt2 =
             "aaaa0001 0 0 0 0\n"
@@ -173,7 +173,7 @@ int main(void)
         picco_libidx_rec_t recs[2];
         memset(recs, 0, sizeof(recs));
         recs[0].path_hash = recs[1].path_hash = 0xdeadbeefu;
-        assert(picco_journal_merge(recs, 2, entries, n) == 0);
+        assert(picco_journal_merge(recs, 2, entries, n, NULL, NULL) == 0);
         assert(!(recs[0].flags & PICCO_LIBIDX_F_FINISHED));
         assert(!(recs[1].flags & PICCO_LIBIDX_F_FINISHED));
     }
@@ -209,6 +209,94 @@ int main(void)
         assert(acc.flags & PICCO_LIBIDX_F_FINISHED);
         assert(!(acc.flags & PICCO_JOURNAL_F_CLEARED));
     }
+
+    /* Dual-key merge (case fold): a legacy exact-case entry and a
+     * folded entry both land on the same record; folded clear
+     * supersedes legacy finish, folded partial open does not. */
+    {
+        const char *rel = "Manga/Gantz E/Vol.01";
+        uint32_t folded = picco_libidx_path_hash(rel);
+        uint32_t exact = picco_libidx_path_hash_legacy(rel);
+        assert(folded != exact);
+        assert(folded == picco_libidx_path_hash("manga/gantz e/vol.01"));
+        uint32_t folded_arr[1] = {folded};
+        uint32_t exact_arr[1] = {exact};
+        picco_libidx_rec_t rec;
+        /* Legacy finish + folded open: finish survives, seq lands. */
+        memset(&rec, 0, sizeof(rec));
+        rec.path_hash = folded;
+        picco_journal_entry_t dual[2] = {
+            {exact, PICCO_LIBIDX_F_FINISHED, 100, 5, 1000},
+            {folded, 0, 1, 9, 2000},
+        };
+        assert(picco_journal_merge(&rec, 1, dual, 2, folded_arr,
+                                   exact_arr) == 2);
+        assert(rec.flags & PICCO_LIBIDX_F_FINISHED);
+        assert(rec.open_seq == 9 && rec.progress_pct == 100);
+        /* Legacy finish + folded tombstone: newer clear wins. */
+        memset(&rec, 0, sizeof(rec));
+        rec.path_hash = folded;
+        dual[1].flags = PICCO_JOURNAL_F_CLEARED;
+        dual[1].progress_pct = 0;
+        assert(picco_journal_merge(&rec, 1, dual, 2, folded_arr,
+                                   exact_arr) == 2);
+        assert(!(rec.flags & PICCO_LIBIDX_F_FINISHED));
+        /* Legacy tombstone + folded finish: finish wins. */
+        memset(&rec, 0, sizeof(rec));
+        rec.path_hash = exact;   /* pre-upgrade index record */
+        dual[0].flags = PICCO_JOURNAL_F_CLEARED;
+        dual[0].progress_pct = 0;
+        dual[1].flags = PICCO_LIBIDX_F_FINISHED;
+        dual[1].progress_pct = 100;
+        assert(picco_journal_merge(&rec, 1, dual, 2, folded_arr,
+                                   exact_arr) == 2);
+        assert(rec.flags & PICCO_LIBIDX_F_FINISHED);
+        /* Stored hash matching neither pool key never matches. */
+        memset(&rec, 0, sizeof(rec));
+        rec.path_hash = 0x0badf00du;
+        picco_journal_entry_t stray[1] = {
+            {0x0badf00du, PICCO_LIBIDX_F_FINISHED, 100, 1, 1},
+        };
+        assert(picco_journal_merge(&rec, 1, stray, 1, folded_arr,
+                                   exact_arr) == 0);
+        assert(!(rec.flags & PICCO_LIBIDX_F_FINISHED));
+    }
+
+    /* Dual-key collision stays fail-closed: an entry hash that
+     * matches two records (one folded, one exact) finishes
+     * neither; same for two records sharing the folded key. */
+    {
+        picco_libidx_rec_t recs[2];
+        memset(recs, 0, sizeof(recs));
+        uint32_t folded_arr[2] = {0xaaaa0001u, 0xbbbb0002u};
+        uint32_t exact_arr[2] = {0xcccc0003u, 0xaaaa0001u};
+        picco_journal_entry_t e[1] = {
+            {0xaaaa0001u, PICCO_LIBIDX_F_FINISHED, 100, 5, 100},
+        };
+        assert(picco_journal_merge(recs, 2, e, 1, folded_arr,
+                                   exact_arr) == 0);
+        assert(!(recs[0].flags & PICCO_LIBIDX_F_FINISHED));
+        assert(!(recs[1].flags & PICCO_LIBIDX_F_FINISHED));
+        folded_arr[1] = 0xaaaa0001u;
+        exact_arr[1] = 0xdddd0004u;
+        assert(picco_journal_merge(recs, 2, e, 1, folded_arr,
+                                   exact_arr) == 0);
+        assert(!(recs[0].flags & PICCO_LIBIDX_F_FINISHED));
+        assert(!(recs[1].flags & PICCO_LIBIDX_F_FINISHED));
+    }
+
+    /* Finish combine table (journal_finish_state's verdict). */
+    assert(picco_journal_finish_combine(
+        true, PICCO_LIBIDX_F_FINISHED, false, 0));
+    assert(picco_journal_finish_combine(
+        true, PICCO_LIBIDX_F_FINISHED, true, 0));   /* folded open */
+    assert(!picco_journal_finish_combine(
+        true, PICCO_LIBIDX_F_FINISHED, true, PICCO_JOURNAL_F_CLEARED));
+    assert(picco_journal_finish_combine(
+        true, PICCO_JOURNAL_F_CLEARED, true, PICCO_LIBIDX_F_FINISHED));
+    assert(!picco_journal_finish_combine(false, 0, false, 0));
+    assert(!picco_journal_finish_combine(
+        true, PICCO_JOURNAL_F_CLEARED, false, 0));
 
     printf("all picco_journal tests passed\n");
     return 0;
