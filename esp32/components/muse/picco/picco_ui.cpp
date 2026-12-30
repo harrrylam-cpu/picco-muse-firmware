@@ -1109,6 +1109,7 @@ static int s_reddit_detail_count = 0;
 static int s_reddit_detail_offset = 0;  /* raw comments fetched (dupes incl.) */
 static int s_reddit_detail_at = -1;   /* post index buffer belongs to */
 static bool s_reddit_detail_more = false;
+static int64_t s_reddit_prefetch_blocked_until_us = 0;
 static bool s_reddit_doom = false;    /* doomscroll: top text posts,
                                        * full-screen like Dash News */
 static bool s_reddit_doom_comments = false; /* comments via dock */
@@ -2147,8 +2148,13 @@ static const char *reddit_wrap_skip(const char *text, int width,
     const char *p = text;
     char buf[256];
     for (int line = 0; line < skip && *p; line++) {
+        if (*p == '\n') { p++; continue; }  /* blank line, as fit_line */
         size_t len = strlen(p);
-        if (len < sizeof(buf)) {
+        if (len < sizeof(buf) && !strchr(p, '\n')) {
+            /* text_width stops at the first newline, so this
+             * one-line shortcut is only valid with none left;
+             * otherwise a short multi-line remainder was mistaken
+             * for one fitting line and its tail never rendered. */
             memcpy(buf, p, len + 1);
             if (text_width(FONT_M20, buf) <= width) return p + len;
         }
@@ -7256,6 +7262,15 @@ static void reddit_worker(void *arg)
         if (!stale()) {
         if (pool_full) more = false;
         s_reddit_detail_offset = offset;
+        /* A failed or no-progress batch must not re-arm the
+         * worker-tail auto-prefetch at the same offset forever
+         * (unbounded TLS/battery burn while Harry reads past
+         * comment 4). Manual More bypasses the backoff. */
+        if (failed || (added == 0 && (more || dup_batch)))
+            s_reddit_prefetch_blocked_until_us =
+                esp_timer_get_time() + 300000000LL;
+        else if (added > 0)
+            s_reddit_prefetch_blocked_until_us = 0;
         if (added > 0) {
             s_reddit_detail_count += added;
             s_reddit_detail_more = more &&
@@ -8039,6 +8054,7 @@ static void reddit_maybe_prefetch_comments(void)
     if (s_page != HUB_REDDIT || s_reddit_pick ||
         !s_reddit_detail || s_reddit_busy ||
         !reddit_comments_view() || !s_reddit_detail_more ||
+        esp_timer_get_time() < s_reddit_prefetch_blocked_until_us ||
         s_reddit_detail_count >= REDDIT_DETAIL_MAX_COMMENTS)
         return;
     /* Count-only scan: also called from the worker tail, where
