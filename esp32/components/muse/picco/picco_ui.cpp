@@ -387,6 +387,17 @@ static int s_lane_offset = 0;           /* shared lane page offset */
 static int64_t s_del_read_armed_until_us = 0;  /* Delete-all-read two-tap */
 static int s_del_armed = -1;          /* grid tile whose trash was tapped once */
 static int64_t s_del_until_us = 0;
+/* Both delete confirms are list-relative (a row index, a bare
+ * timestamp): any s_items rebuild/relist/reorder can shift rows
+ * under an armed confirm, so the next tap would delete a
+ * different book/chapter -- or all read -- with no confirm tap.
+ * Every rebuild site disarms both. */
+static void disarm_deletes(void)
+{
+    s_del_armed = -1;
+    s_del_until_us = 0;
+    s_del_read_armed_until_us = 0;
+}
 /* Batched delete-all job, advanced a few files per hub_tick. */
 static struct {
     bool active;
@@ -5743,6 +5754,7 @@ static void load_ui_state(void)
     if (page == HUB_LIST || page == HUB_TEXT_READ || page == HUB_MANGA_READ) {
         clear_thumbs();
         /* The merged list isn't a folder: rebuild it, don't list /sdcard. */
+        disarm_deletes();
         s_item_count = s_cur_lib == PICCO_LIB_RECENT
                            ? build_recent_favorites()
                            : picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
@@ -6121,9 +6133,7 @@ static void open_library_now(picco_lib_t lib, const char *dir)
     s_list_offset = 0;
     s_lane_offset = 0;   /* a deep lane page in one series/shelf must
                           * not open the next list mid-lane */
-    s_del_armed = -1;    /* armed deletes belong to the old list:
-                          * the same row index is a different book here */
-    s_del_read_armed_until_us = 0;
+    disarm_deletes();    /* armed deletes belong to the old list */
     s_list_focus = list_visible_idx(0);   /* not a hidden read row */
     enter_page(HUB_LIST);
     int total = picco_reader_last_total();
@@ -6189,6 +6199,7 @@ static int load_recent_items(picco_item_t *out, int cap)
  * slice will add pinning UI). No favorites = just Recent, no toast. */
 static int build_recent_favorites(void)
 {
+    disarm_deletes();   /* rebuild: armed rows shift under a confirm */
     s_cur_lib = PICCO_LIB_RECENT;
     strlcpy(s_cur_dir, "/sdcard", sizeof(s_cur_dir));
     strlcpy(s_list_title, "Favorites + Recent", sizeof(s_list_title));
@@ -6369,8 +6380,7 @@ static void open_recent_favorites_now(void)
     int n = build_recent_favorites();
     s_list_offset = 0;
     s_lane_offset = 0;
-    s_del_armed = -1;
-    s_del_read_armed_until_us = 0;
+    disarm_deletes();
     s_list_focus = n > 0 ? 0 : -1;
     enter_page(HUB_LIST);
 }
@@ -6571,8 +6581,7 @@ static void open_search_results_now(const char *query)
     }
     s_item_count = n;
     s_lane_offset = 0;
-    s_del_armed = -1;
-    s_del_read_armed_until_us = 0;
+    disarm_deletes();
     snprintf(s_list_title, sizeof(s_list_title), "Search: %.20s", query);
     trim_utf8_tail(s_list_title);
     s_list_offset = 0;
@@ -6607,6 +6616,7 @@ static void open_search_entry(int idx)
     strlcpy(s_items[0].path, s_search_idx[idx].path, sizeof(s_items[0].path));
     strlcpy(s_items[0].name, s_search_idx[idx].name, sizeof(s_items[0].name));
     s_items[0].is_dir = s_search_idx[idx].is_dir;
+    disarm_deletes();
     s_item_count = 1;
     strlcpy(s_list_title, "Search", sizeof(s_list_title));
     open_list_item(0);
@@ -14146,6 +14156,7 @@ static void delete_library_item_now(const picco_item_t &it)
     clear_thumbs();
     /* The merged list isn't a folder: rebuild it (a Search filter is
      * dropped, honestly retitled) instead of listing /sdcard itself. */
+    disarm_deletes();
     if (s_cur_lib == PICCO_LIB_RECENT) build_recent_favorites();
     else {
         memset(s_item_fav, 0, sizeof(s_item_fav));
@@ -21035,6 +21046,7 @@ static bool open_neighbor_article(int dir)
 static void relist_news(void)
 {
     if (s_cur_lib != PICCO_LIB_NEWS) return;
+    disarm_deletes();
     s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
     manga_compute_read_states();
     if (s_list_focus >= s_item_count) s_list_focus = s_item_count - 1;
@@ -39892,7 +39904,7 @@ static void activate_tile(int idx)
              * not a stale focus/offset from another shelf. */
             s_list_offset = 0;
             s_lane_offset = 0;
-            s_del_armed = -1;
+            disarm_deletes();
             s_list_focus = s_item_count > 0 ? 0 : -1;
             for (int i = 0; i < s_item_count && i < PICCO_LIST_MAX; i++)
                 if (strcmp(s_items[i].path, s_doc_path) == 0) {
@@ -40215,7 +40227,7 @@ static void library_refresh_now(void)
     }
     clear_thumbs();
     memset(s_item_fav, 0, sizeof(s_item_fav));
-    s_del_armed = -1;   /* relist: the armed row is a different book now */
+    disarm_deletes();   /* relist: the armed row is a different book now */
     s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
     manga_compute_read_states();
     list_clamp_after_relist();
@@ -40547,7 +40559,7 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
             toast(latest ? "Latest chapters first" : "Earliest chapters first");
         }
         clear_thumbs();
-        s_del_armed = -1;   /* reorder: armed index is a different book */
+        disarm_deletes();   /* reorder: armed index is a different book */
         s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
         manga_compute_read_states();
         s_list_offset = 0;
@@ -43351,6 +43363,7 @@ static bool hub_tick_inner(void)
                               s_cur_lib == s_del_job.lib &&
                               strcmp(s_cur_dir, s_del_job.dir) == 0;
             if (still_here && s_del_job.kind != 0) {
+                disarm_deletes();
                 clear_thumbs();
                 s_item_count = picco_reader_list(s_cur_dir, s_items, PICCO_LIST_MAX);
                 manga_compute_read_states();
@@ -43772,6 +43785,7 @@ static bool hub_tick_inner(void)
              * rescans itself when the sync lands, no Refresh tap needed. */
             if (s_active && s_page == HUB_LIST && s_cur_lib != PICCO_LIB_NEWS &&
                 strncmp(s_list_title, "Search", 6) != 0) {   /* "Search: q" too: don't yank results away */
+                disarm_deletes();
                 clear_thumbs();
                 if (s_cur_lib == PICCO_LIB_RECENT) build_recent_favorites();
                 else {
