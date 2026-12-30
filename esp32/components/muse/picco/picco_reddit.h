@@ -44,6 +44,21 @@ static inline bool picco_reddit_busy_hung(bool busy,
 {
     return busy && now_us - started_us >= 175000000LL;
 }
+/* Read-lane load claim: reddit_is_read reaches the loader from
+ * both UI render and the Reddit worker, and a blocked load's
+ * 30 s retry can come due mid-fetch. Two loaders over the
+ * shared 128-entry table both passed the eviction check at
+ * count 127 and wrote entry [128]. Exactly one caller claims;
+ * contenders wait for the holder (sort + read load both done
+ * under the claim) instead of running a second load. */
+static inline bool picco_reddit_read_load_claim(bool *loading)
+{
+    return !__atomic_exchange_n(loading, true, __ATOMIC_ACQ_REL);
+}
+static inline void picco_reddit_read_load_release(bool *loading)
+{
+    __atomic_store_n(loading, false, __ATOMIC_RELEASE);
+}
 static inline bool picco_reddit_arena_may_free(int workers_alive,
                                                bool pending_free,
                                                bool detail_open)

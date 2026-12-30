@@ -1216,6 +1216,7 @@ static bool s_reddit_read_loaded = false;
 static bool s_reddit_read_no_save = false; /* partial/failed load:
                                             * rewrite would clobber */
 static int64_t s_reddit_read_retry_us = 0;
+static bool s_reddit_read_loading = false; /* load claim (UI+worker) */
 /* READ lane display (Harry 2026-12-20): only posts read THIS
  * session in the subreddit on screen. Read status above stays
  * global/persisted ("if we read it, we read it"); the lane does
@@ -1257,7 +1258,7 @@ static void reddit_read_rewrite(void)
      * canonical missing) survives until the new copy lands. */
     if (!picco_store_swap_in(tmp, path, bak)) remove(tmp);
 }
-static void reddit_read_load(void)
+static void reddit_read_load_claimed(void)
 {
     if (s_reddit_sort_dirty) {
         /* Sort changed but its save failed: retry the save, never
@@ -1434,6 +1435,24 @@ static void reddit_read_load(void)
     }
     free(ram);
     if (compact || ram_n) reddit_read_rewrite();
+}
+/* One loader at a time: UI render and the Reddit worker both
+ * arrive here via reddit_is_read, and two load loops over the
+ * shared table wrote past its 128 entries. The loser waits for
+ * the holder -- sort and read load both run under the claim,
+ * so on release there is nothing left for the waiter to do
+ * (loaded, retry-gated, or card-out, exactly as a fresh call
+ * would find it). Wait is bounded by one SD file load. */
+static void reddit_read_load(void)
+{
+    if (!picco_reddit_read_load_claim(&s_reddit_read_loading)) {
+        while (__atomic_load_n(&s_reddit_read_loading,
+                               __ATOMIC_ACQUIRE))
+            vTaskDelay(pdMS_TO_TICKS(5));
+        return;
+    }
+    reddit_read_load_claimed();
+    picco_reddit_read_load_release(&s_reddit_read_loading);
 }
 static bool reddit_is_read(const picco_reddit_post_t &post)
 {

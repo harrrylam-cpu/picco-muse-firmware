@@ -1412,6 +1412,20 @@ int main(void)
     CHECK(!picco_reddit_busy_hung(true, 0, 174999999LL));
     CHECK(picco_reddit_busy_hung(true, 0, 175000000LL));
     CHECK(picco_reddit_busy_hung(true, 5000000LL, 1000000000LL));
+    /* Read-lane load claim: UI render and the Reddit worker both
+     * reach reddit_read_load via reddit_is_read; only one may run
+     * the load loop over the shared 128-entry table (two loaders
+     * at count 127 both wrote entry [128]). */
+    {
+        bool loading = false;
+        CHECK(picco_reddit_read_load_claim(&loading));
+        CHECK(loading);
+        CHECK(!picco_reddit_read_load_claim(&loading));
+        picco_reddit_read_load_release(&loading);
+        CHECK(!loading);
+        CHECK(picco_reddit_read_load_claim(&loading));
+        picco_reddit_read_load_release(&loading);
+    }
     CHECK(picco_reddit_arena_may_free(0, true, false));
     CHECK(!picco_reddit_arena_may_free(1, true, false));
     CHECK(!picco_reddit_arena_may_free(2, true, false));
