@@ -745,8 +745,16 @@ static void manga_save_pos(void)
         if (s_manga_idx < s_manga_count - 1) {
             char rsp[128];
             state_path_ext(s_manga_src, "mread", rsp, sizeof(rsp));
-            unsigned done = state_read(rsp, s_manga_src);
-            if (done > 0 && done < (unsigned)s_manga_count) {
+            unsigned done = 0;
+            enum picco_manga_mread_clear act =
+                picco_manga_mread_clear_action(
+                    state_probe(rsp, s_manga_src, &done), done,
+                    s_manga_count);
+            if (act == PICCO_MANGA_MREAD_RETRY) {
+                /* Marker unreadable: don't record the total as
+                 * handled, or the stale finish is never cleared. */
+                clear_failed = true;
+            } else if (act == PICCO_MANGA_MREAD_CLEAR) {
                 journal_cleared(s_manga_src);
                 /* A failed remove leaves the stale .mread in the
                  * Read lane; don't record the total as handled, or

@@ -95,6 +95,31 @@ static inline bool picco_manga_mpag_record_after(bool write_ok,
     return write_ok && !clear_failed;
 }
 
+/* Chapter total changed while not on the last page: what to do
+ * with a possibly stale .mread finish? A valid finish below the
+ * new total clears (chapter grew, new pages unread). An
+ * UNREADABLE marker retries: the old state_read folded it to 0
+ * ("never finished"), recorded the new total handled, and never
+ * revisited the clear, so the stale marker + journal finish kept
+ * the grown chapter in the Read deletion queue. Absent/corrupt
+ * keep (no marker evidence; a journal-only finish is not
+ * provable here without reading the journal). */
+enum picco_manga_mread_clear {
+    PICCO_MANGA_MREAD_KEEP,
+    PICCO_MANGA_MREAD_CLEAR,
+    PICCO_MANGA_MREAD_RETRY,
+};
+static inline enum picco_manga_mread_clear
+picco_manga_mread_clear_action(enum picco_state_probe v,
+                               unsigned done, int count)
+{
+    if (v == PICCO_STATE_UNREADABLE) return PICCO_MANGA_MREAD_RETRY;
+    if (v == PICCO_STATE_VALID && done > 0 && count > 0 &&
+        done < (unsigned)count)
+        return PICCO_MANGA_MREAD_CLEAR;
+    return PICCO_MANGA_MREAD_KEEP;
+}
+
 /* May the chapter mark itself finished (.mread, Read lane)?
  * Landing on the last page is not seeing it: open/seek save the
  * position BEFORE the render, and a lone progressive/corrupt last

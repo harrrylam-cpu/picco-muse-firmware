@@ -307,6 +307,23 @@ int main(void)
     assert(!picco_state_probe_blocks_save(PICCO_STATE_ABSENT));
     assert(!picco_state_probe_blocks_save(PICCO_STATE_CORRUPT));
     assert(picco_state_probe_blocks_save(PICCO_STATE_UNREADABLE));
+    /* Grown chapter, stale .mread: a valid finish below the new
+     * total clears; an unreadable marker retries (recording the
+     * total handled would strand the stale finish + journal entry
+     * in the Read deletion queue with unread pages); absent/
+     * corrupt/current-total keep. */
+    assert(picco_manga_mread_clear_action(PICCO_STATE_VALID, 44, 50) ==
+           PICCO_MANGA_MREAD_CLEAR);
+    assert(picco_manga_mread_clear_action(PICCO_STATE_UNREADABLE, 0, 50) ==
+           PICCO_MANGA_MREAD_RETRY);
+    assert(picco_manga_mread_clear_action(PICCO_STATE_VALID, 50, 50) ==
+           PICCO_MANGA_MREAD_KEEP);
+    assert(picco_manga_mread_clear_action(PICCO_STATE_VALID, 0, 50) ==
+           PICCO_MANGA_MREAD_KEEP);
+    assert(picco_manga_mread_clear_action(PICCO_STATE_ABSENT, 0, 50) ==
+           PICCO_MANGA_MREAD_KEEP);
+    assert(picco_manga_mread_clear_action(PICCO_STATE_CORRUPT, 0, 50) ==
+           PICCO_MANGA_MREAD_KEEP);
     puts("manga_seek ok");
     return 0;
 }
