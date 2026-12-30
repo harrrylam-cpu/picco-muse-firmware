@@ -66,6 +66,29 @@ int main(void)
     CHECK(picco_sync_manifest_size(true, -5) == -1);
     CHECK(picco_sync_manifest_size(true, 1e30) == -1);
 
+    /* Manifest attempt plan (overnight logs 2026-12-30): Code.gs
+     * serves its cached manifest only while <15 min old, so an
+     * hourly quiet sync almost always pays the ~1 min Drive walk,
+     * during which the script sends no bytes. The old quiet
+     * 60 s per-op timeout therefore EAGAIN'd three times in a
+     * row (manual fresh already had 120 s). First attempt gets
+     * the rebuild budget either way; retries read the cache the
+     * rebuild wrote, after a wait long enough for a timed-out
+     * server execution to finish and write it; two silent
+     * timeouts give up instead of burning a third. */
+    CHECK(picco_sync_manifest_timeout_ms(0) == 120000);
+    CHECK(picco_sync_manifest_timeout_ms(1) == 60000);
+    CHECK(picco_sync_manifest_timeout_ms(2) == 60000);
+    CHECK(picco_sync_manifest_wait_ms(1, true) == 20000);
+    CHECK(picco_sync_manifest_wait_ms(2, true) == 20000);
+    CHECK(picco_sync_manifest_wait_ms(1, false) == 3000);
+    CHECK(picco_sync_manifest_wait_ms(2, false) == 8000);
+    CHECK(picco_sync_manifest_retry(0, 1));
+    CHECK(!picco_sync_manifest_retry(1, 2));
+    CHECK(picco_sync_manifest_retry(1, 0));
+    CHECK(picco_sync_manifest_retry(1, 1));
+    CHECK(!picco_sync_manifest_retry(2, 0));
+
     /* Manifest epochs: sane range only, no UB casts. */
     CHECK(picco_sync_manifest_epoch(true, 1766000000) == 1766000000);
     CHECK(picco_sync_manifest_epoch(true, 1e30) == 0);

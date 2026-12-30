@@ -58,6 +58,7 @@ static volatile bool s_pause_req;    /* dash wants the heavy slot */
 static char s_item_prefix[192];      /* item-only download filter, "" = full */
 static volatile bool s_paused;       /* parked for dash, TLS closed */
 static volatile int s_last_http_code;  /* for give-up reasons */
+static volatile int s_last_http_err;   /* esp_err_t of last fetch */
 static volatile bool s_last_http_too_big;
 static bool s_dl_abort;                /* consecutive download failures */
 static int s_dl_fail_streak;
@@ -341,6 +342,7 @@ char *picco_http_get_deadline(const char *url, int timeout_ms,
                               int64_t deadline_cap_us)
 {
     s_last_http_code = 0;   /* a failure reason must be this fetch's */
+    s_last_http_err = 0;
     s_last_http_too_big = false;
     if (!url || !url[0]) return NULL;
     http_buf_t body = {0};
@@ -363,6 +365,7 @@ char *picco_http_get_deadline(const char *url, int timeout_ms,
     esp_err_t err = esp_http_client_perform(cli);
     int code = esp_http_client_get_status_code(cli);
     s_last_http_code = code;
+    s_last_http_err = (int)err;
     s_last_http_too_big = body.too_big;
     esp_http_client_cleanup(cli);
     if (err != ESP_OK || code != 200) {
@@ -392,6 +395,7 @@ static http_buf_t s_dl_body;
 static char *http_get_reuse(const char *url, int timeout_ms)
 {
     s_last_http_code = 0;
+    s_last_http_err = 0;
     s_last_http_too_big = false;
     s_dl_body.len = 0;
     s_dl_body.timed_out = false;
@@ -423,6 +427,7 @@ static char *http_get_reuse(const char *url, int timeout_ms)
     esp_err_t err = esp_http_client_perform(s_dl_cli);
     int code = esp_http_client_get_status_code(s_dl_cli);
     s_last_http_code = code;
+    s_last_http_err = (int)err;
     s_last_http_too_big = s_dl_body.too_big;
     if (err != ESP_OK || code != 200) {
         ESP_LOGW(TAG, "chunk GET failed: %s, HTTP %d (fresh client next)",
@@ -1914,24 +1919,41 @@ static void sync_task(void *arg)
     sizes_load();
     set_status("Checking Drive...");
     char *resp = NULL;
+    int manifest_timeouts = 0;
     for (int attempt = 0; attempt < 3 && !resp; ++attempt) {
         if (attempt > 0) {
             char st[64];
             snprintf(st, sizeof(st), "Retrying (%d/2)...", attempt);
             set_status(st);
-            if (wait_cancel(attempt == 1 ? 3000 : 8000)) break;
+            if (wait_cancel(picco_sync_manifest_wait_ms(
+                    attempt, manifest_timeouts > 0 &&
+                                 s_last_http_err ==
+                                     (int)ESP_ERR_HTTP_EAGAIN)))
+                break;
         }
         sync_pause_point();
         if (s_cancel) break;
         /* Manual Sync = realtime manifest (Harry reorganized Drive
          * and the 6 h cache hid it): first try forces a Code.gs
-         * rebuild (&fresh=1, walk can take ~1 min); retries fall
-         * back to the cached manifest so a slow walk never blocks
-         * sync entirely. Quiet/auto sync uses the cache. */
-        resp = (s_manual && attempt == 0)
-                   ? picco_gas_get("manifest", "&fresh=1", 120000)
-                   : picco_gas_get("manifest", NULL, 60000);
+         * rebuild (&fresh=1). Quiet sync does NOT reliably use
+         * the cache: Code.gs serves it only while <15 min old,
+         * so an hourly wake pays the same ~1 min silent walk --
+         * at the old quiet 60 s budget that was three EAGAINs
+         * in a row overnight 2026-12-30. Attempt plan (timeout,
+         * wait, give-up) lives in picco_sync_parse.h. */
+        ESP_LOGI(TAG, "manifest attempt %d manual=%d timeout=%d dma_largest=%u",
+                 attempt, (int)s_manual,
+                 picco_sync_manifest_timeout_ms(attempt),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+        resp = picco_gas_get("manifest",
+                             (s_manual && attempt == 0) ? "&fresh=1" : NULL,
+                             picco_sync_manifest_timeout_ms(attempt));
         if (!resp && s_last_http_too_big) break;
+        if (!resp && s_last_http_err == (int)ESP_ERR_HTTP_EAGAIN)
+            manifest_timeouts++;
+        if (!resp &&
+            !picco_sync_manifest_retry(attempt, manifest_timeouts))
+            break;
     }
     if (!resp) {
         if (s_cancel)
@@ -1941,7 +1963,7 @@ static void sync_task(void *arg)
         else if (s_last_http_code == 401 || s_last_http_code == 403)
             finish(false, "Sync failed: script refused - sign in again, or tell dash");
         else
-            finish(false, "Sync failed: no connection to the script (gave up after 3 tries)");
+            finish(false, "Sync failed: no connection to the script (gave up)");
         return;
     }
     cJSON *root = cJSON_Parse(resp);

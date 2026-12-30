@@ -75,6 +75,37 @@ static inline int64_t picco_sync_manifest_epoch(bool is_number, double v)
     return (int64_t)v;
 }
 
+/* Manifest attempt plan. Code.gs serves its cached manifest
+ * only while <15 min old; past that the request itself pays
+ * the Drive walk (~1 min, no bytes sent until it finishes),
+ * so an hourly quiet sync almost always rebuilds. Giving
+ * only manual fresh=1 the 120 s per-op budget left quiet
+ * sync at 60 s: overnight logs 2026-12-30 show three
+ * ESP_ERR_HTTP_EAGAIN (timed out before any data) in a row
+ * on two builds, ~5.5 min awake holding link.register off
+ * its 16K DMA block. First attempt gets the rebuild budget
+ * manual or quiet; retries read the cache that rebuild
+ * wrote. After a silent timeout, wait 20 s so the server
+ * execution the client abandoned can finish and write that
+ * cache (and DMA/link can recover) before retrying; two
+ * silent timeouts give up -- a third identical wait only
+ * burns battery, the next wake retries. Fast failures keep
+ * the old 3-attempt/3 s/8 s shape. */
+static inline int picco_sync_manifest_timeout_ms(int attempt)
+{
+    return attempt <= 0 ? 120000 : 60000;
+}
+static inline int picco_sync_manifest_wait_ms(int attempt,
+                                              bool prev_timed_out)
+{
+    if (prev_timed_out) return 20000;
+    return attempt <= 1 ? 3000 : 8000;
+}
+static inline bool picco_sync_manifest_retry(int attempt, int timeouts)
+{
+    return attempt < 2 && timeouts < 2;
+}
+
 /* Percent-encode a query value (token, Drive file id): a raw '&' or
  * '#' in either would split the query and smuggle parameters.
  * False when it doesn't fit whole — never fetch a cut value. */
