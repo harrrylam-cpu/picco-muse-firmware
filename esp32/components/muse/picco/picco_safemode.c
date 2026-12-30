@@ -31,6 +31,7 @@ static bool s_crash_reset;    /* this boot followed a panic/watchdog */
 static bool s_cleared;        /* counter already cleared this boot */
 static uint8_t s_bad;
 static bool s_unreadable;
+static bool s_store_failed;   /* increment/force could not be persisted */
 static char s_reason[48];
 #define UI_WEDGE_MAGIC 0x55495744u   /* "UIWD" */
 static RTC_NOINIT_ATTR uint32_t s_ui_wedge_magic;
@@ -146,7 +147,18 @@ bool picco_safemode_boot_check(void)
     s_bad = picco_safemode_next_bad(stored, s_bad, reset,
                                     PICCO_SAFEMODE_BAD_LIMIT,
                                     &store_needed);
-    if (store_needed) bad_store(s_bad);
+    if (store_needed && !bad_store(s_bad)) {
+        /* The increment exists only in RAM: the next crash boot
+         * re-reads the old value and counts from there again, so
+         * the limit is never reached. Enter safe mode this boot
+         * instead of trusting a counter that cannot persist. */
+        s_store_failed = true;
+        s_bad = picco_safemode_bad_after_store(s_bad,
+                                               PICCO_SAFEMODE_BAD_LIMIT,
+                                               store_needed, false);
+        ESP_LOGE(TAG, "bad-boot counter save failed: entering safe mode "
+                      "rather than counting in RAM only");
+    }
     ESP_LOGI(TAG, "reset reason %d (%s), bad-boot counter %d",
              (int)rr, crash ? "crash" : "clean", s_bad);
 
@@ -155,12 +167,12 @@ bool picco_safemode_boot_check(void)
         /* Stay in safe mode across any crash while fixing things, until
          * it is explicitly cleared or reverted. */
         s_bad = PICCO_SAFEMODE_BAD_LIMIT;
-        bad_store(s_bad);
+        if (!bad_store(s_bad)) s_store_failed = true;
     }
     s_active = forced || s_bad >= PICCO_SAFEMODE_BAD_LIMIT;
     if (s_active) {
         snprintf(s_reason, sizeof(s_reason), "%s (%d unproven start-ups)",
-                 forced ? "side button held" : s_unreadable ? "counter unreadable" : "boot loop", s_bad);
+                 forced ? "side button held" : s_unreadable ? "counter unreadable" : s_store_failed ? "counter save failed" : "boot loop", s_bad);
         ESP_LOGE(TAG, "SAFE MODE: %s; autosync/auto-update/pet/apps off, "
                       "OTA trial NOT marked healthy", s_reason);
     } else {

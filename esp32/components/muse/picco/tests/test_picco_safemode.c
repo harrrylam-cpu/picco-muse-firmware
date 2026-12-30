@@ -102,6 +102,20 @@ int main(void)
         assert(bad == LIMIT);
     }
 
+    /* A crash increment that cannot be stored must not read as
+     * counted: with NVS writes failing (full/corrupt) but reads
+     * working, every crash boot re-read the old value, incremented
+     * in RAM only, and never reached the limit -- an unbounded
+     * crash loop safe mode could never land in, and the trial-boot
+     * rollback's stated backstop gone with it. Fail closed to the
+     * limit this boot, like an unreadable counter. A stored
+     * increment, or no increment owed, changes nothing. */
+    assert(picco_safemode_bad_after_store(1, LIMIT, true, false) == LIMIT);
+    assert(picco_safemode_bad_after_store(2, LIMIT, true, false) == LIMIT);
+    assert(picco_safemode_bad_after_store(1, LIMIT, true, true) == 1);
+    assert(picco_safemode_bad_after_store(0, LIMIT, false, false) == 0);
+    assert(picco_safemode_bad_after_store(2, LIMIT, false, true) == 2);
+
     /* Boot check runs exactly once per boot: the early (pre-board)
      * check increments/samples, the later hub-setup call must not
      * increment again or re-sample the force buttons. */

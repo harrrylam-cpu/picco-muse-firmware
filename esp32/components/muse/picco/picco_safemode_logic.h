@@ -78,6 +78,20 @@ static inline uint8_t picco_safemode_next_bad(picco_safe_stored_t stored,
     }
 }
 
+/* An increment that could not be stored was never counted: with
+ * NVS writes failing but reads working, every crash boot re-read
+ * the old value and incremented in RAM only, so the counter never
+ * reached the limit and safe mode never landed. Fail closed to
+ * the limit this boot, like an unreadable counter; explicit clear
+ * (which retries, and repairs a wrong-typed entry) is the way out. */
+static inline uint8_t picco_safemode_bad_after_store(uint8_t bad,
+                                                     uint8_t limit,
+                                                     bool store_needed,
+                                                     bool store_ok)
+{
+    return store_needed && !store_ok ? limit : bad;
+}
+
 /* Stable uptime proves the boot. First render does not: the
  * crashing reader rendered fine, then panicked on the next page
  * decode, every reboot. Safe mode never proves itself. */
