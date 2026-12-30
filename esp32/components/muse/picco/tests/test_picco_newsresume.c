@@ -31,6 +31,13 @@ int main(void)
     assert(!picco_news_saved_theme_ok(false, a, a));
     assert(!picco_news_saved_theme_ok(true, 0, 0));
 
+    /* Themed-ness sampled across the state load inside open:
+     * a persisted themed archive restored by that load counts. */
+    assert(picco_news_open_themed(false, true));
+    assert(picco_news_open_themed(true, false));
+    assert(picco_news_open_themed(true, true));
+    assert(!picco_news_open_themed(false, false));
+
     /* Keep loading toward 200 ready (Harry), then near-end roll */
     assert(picco_news_should_prefetch(0, 25, false, false));
     assert(picco_news_should_prefetch(14, 50, false, false));

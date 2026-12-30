@@ -23837,11 +23837,13 @@ static void open_dash_news(bool force)
 {
     s_news_mode = true;
     s_news_2min = false;
-    bool was_themed = news_themed();
+    bool themed_before_load = news_themed();
+    news_load_state();   /* may restore a persisted themed batch */
+    bool was_themed = picco_news_open_themed(themed_before_load,
+                                             news_themed());
     char prev_theme[16], prev_prompt[160];
     strlcpy(prev_theme, s_news_theme, sizeof(prev_theme));
     strlcpy(prev_prompt, s_news_theme_prompt, sizeof(prev_prompt));
-    news_load_state();
     news_prefs_load();
     s_news_offsets[0] = 0;
     s_news_topup_attempts = 0;
@@ -24010,13 +24012,15 @@ static void open_dash_prompt(const char *title, const char *choice)
 {
     s_news_mode = true;
     s_news_2min = false;
-    char prev_theme[16], prev_prompt[160];
-    strlcpy(prev_theme, s_news_theme, sizeof(prev_theme));
-    strlcpy(prev_prompt, s_news_theme_prompt, sizeof(prev_prompt));
     char want_theme[16], want_prompt[160];
     strlcpy(want_theme, title, sizeof(want_theme));
     strlcpy(want_prompt, choice, sizeof(want_prompt));
-    news_load_state();
+    news_load_state();   /* may restore a persisted themed batch */
+    /* Previous batch is whatever the load restored, so a failed
+     * fetch restores its real theme, not the pre-load default. */
+    char prev_theme[16], prev_prompt[160];
+    strlcpy(prev_theme, s_news_theme, sizeof(prev_theme));
+    strlcpy(prev_prompt, s_news_theme_prompt, sizeof(prev_prompt));
     news_prefs_load();   /* thumbs prefs feed themed batches too */
     s_news_offsets[0] = 0;
     picco_muse_state_t st = {};

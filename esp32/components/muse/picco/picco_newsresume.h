@@ -184,6 +184,18 @@ static inline bool picco_news_saved_theme_ok(bool parsed,
     return parsed && archive_hash && saved_hash == archive_hash;
 }
 
+/* Whether the archive being opened is a themed batch must be
+ * sampled AFTER loading saved state: a first load that failed
+ * (SD not yet mounted) leaves the theme prompt empty, and the
+ * load inside open then restores a persisted Trivia/Adventure/
+ * History archive -- sampling before the load showed that batch
+ * as Fresh news, read-purged it, and merged news into it. */
+static inline bool picco_news_open_themed(bool themed_before_load,
+                                          bool themed_after_load)
+{
+    return themed_before_load || themed_after_load;
+}
+
 /* Harry's preload target: ~200 articles ready, latest first, so a
  * 2-minute session never waits on a fetch. */
 #define PICCO_NEWS_MAX_ARTICLES 200
