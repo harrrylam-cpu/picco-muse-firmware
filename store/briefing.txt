@@ -1,12 +1,14 @@
-dash briefing - Tue Dec 29, 2026, 5:38 p.m. MST
+dash briefing - Tue Dec 29, 2026, 7:23 p.m. MST
 
-Hey Harry - dash here: Quebec outages fell to about 75,000 by 5 p.m. Eastern; Gaza camp flooding puts 230,000 families at risk; a Qatari gas carrier was hit in Hormuz.
+Hey Harry - dash here: Vancouver police warn collectibles shops after $300,000 in Pokemon cards were stolen Christmas Day; BC Ferries warns of Wednesday disruptions; Quebec outages fell to about 64,400.
 
-- RICHMOND/B.C.: Environment Canada's yellow coastal flooding warning continues for Metro Vancouver, including Richmond, after moderate flooding was possible Tuesday 9 a.m.-2 p.m. Pacific around high tide, with minor to moderate flooding possible Wednesday (Environment Canada). Vancouver closed some downtown and South Vancouver streets Tuesday 10 a.m.-noon, including Oak St. south of Kent Ave. South (CityNews Vancouver, CTV News). A second intense storm is bringing more wind and coastal flooding to the B.C. coast, and Avalanche Canada's special warning runs through Jan. 4 for the B.C. Interior and western Alberta backcountry (Vancouver Is Awesome, Avalanche Canada).
+- RICHMOND/B.C.: Environment Canada's yellow coastal flooding warning continues for Metro Vancouver, including Richmond, with minor to moderate flooding possible Wednesday around high tide, peak risk roughly 9 a.m.-2 p.m. Pacific (Environment Canada). BC Ferries' adverse-weather advisory warns of possible disruptions Wednesday from midday on six routes, including Tsawwassen-Swartz Bay (BC Ferries). Avalanche warning runs through Jan. 4 for B.C. Interior/western Alberta (Avalanche Canada).
 
-- CUBA/CANADA: Canada, Brazil and Mexico jointly called Monday for restraint, no further U.S. military action on Cuba, and respect for Cuba's sovereignty, citing Article 2 of the UN Charter (Global Affairs Canada, AFP). The UN Security Council met Tuesday and took no action; Secretary-General António Guterres said the strikes broke international law (UN News, AP). The FAA blanket ban ended 2 p.m. Eastern Tuesday, narrowed to eastern Cuba until 2 p.m. Eastern Wednesday; American Airlines stays paused through Jan. 1 (FAA, Reuters). Ottawa's avoid-all-travel advisory stands, 1,526 Canadians are registered in Cuba, none reported affected, shelter in place (Global Affairs Canada, Global News).
+- VANCOUVER: Police urged trading-card and collectibles shops Tuesday to heighten security after a South Vancouver business on Southeast Marine Drive near Knight Street was targeted twice in one week; about $300,000 in Pokemon cards were stolen about 3:30 a.m. Christmas Day after power was cut and a rear bay door forced, following a failed Dec. 21 attempt. No arrests yet (Vancouver Police Department, The Canadian Press).
 
-- CANADA: Quebec outages fell to 86,110 households by about 4:10 p.m. Eastern Tuesday, then about 75,000 by 5 p.m., down from over 120,000 late morning, with about 500 Hydro-Quebec workers restoring power (TVA Nouvelles, The Canadian Press). Mauricie and Capitale-Nationale were hardest hit. In Montreal, a 36-year-old father, his 1-year-old daughter and the 85-year-old driver died after a car veered into Macdonald Park Monday; police do not yet know why (CBC News, The Canadian Press).
+- CUBA/CANADA: Canada, Brazil and Mexico jointly called Monday for restraint, no further U.S. military action on Cuba, and respect for Cuba's sovereignty, citing Article 2 of the UN Charter (Global Affairs Canada, AFP). The UN Security Council met Tuesday and took no action; Secretary-General Antonio Guterres said the strikes broke international law (UN News, AP). The FAA blanket ban ended 2 p.m. Eastern Tuesday, narrowed to eastern Cuba until 2 p.m. Eastern Wednesday; American Airlines stays paused through Jan. 1 (FAA, Reuters). Ottawa's avoid-all-travel advisory stands, 1,526 Canadians are registered in Cuba, none reported affected (Global Affairs Canada, Global News).
+
+- CANADA: Quebec outages fell to about 64,400 households by 6:20 p.m. Eastern Tuesday, down from about 75,000 at 5 p.m. and over 120,000 late morning, as Hydro-Quebec crews restored power (Le Journal de Quebec, The Canadian Press). Mauricie, Capitale-Nationale and Centre-du-Quebec had most remaining outages. In Montreal, a father, his 1-year-old daughter and an 85-year-old driver died after a car veered into Macdonald Park Monday (CBC News).
 
 - WORLD: Qatar's Nakilat confirmed Tuesday its LNG carrier Bu Samra was hit by multiple unidentified objects in the Strait of Hormuz on Monday, no crew injured (Al Jazeera, Nakilat). An Indian seafarer was killed in a drone attack on the MV Ocean Freedom in Hormuz, India's shipping minister said Tuesday (The Hindu). A projectile also exploded near a tanker south of Iraq's Al Faw Tuesday with no damage reported (UKMTO, Reuters). Yemen's Houthi-run health ministry says Monday's strike on Mocha killed 28 and wounded 12, blaming Saudi Arabia, which denied targeting civilians (Reuters).
 
@@ -14,14 +16,12 @@ Hey Harry - dash here: Quebec outages fell to about 75,000 by 5 p.m. Eastern; Ga
 
 - WORLD 3: President Volodymyr Zelenskyy warned Russia is preparing a mass attack of about 70 missiles on energy, water and critical infrastructure ahead of the Dec. 31-Jan. 2 New Year ceasefire (Reuters, AP). Overnight Russian strikes killed at least seven and injured 14 into Tuesday, Ukraine's Air Force says 169 attack drones were launched and 130 downed or suppressed, and Kyiv remains on emergency blackouts (regional officials, Ukrenergo). A 700-for-700 prisoner swap is set to start Dec. 30 (Reuters).
 
-- TECH: Taiwan pushed back Tuesday on Trump's suggestions it is part of China (AP). He is letting AI-chip export curbs on China become law Jan. 1 unsigned (AP, Reuters). Singapore charged Megaspeed Monday over alleged illegal transfer of 576 Nvidia-chip servers (Reuters).
-
-- MANGA: Kyoto Animation's RuriDragon TV anime airs in Japan in fall 2027, Chiaki Omigawa voicing Ruri Aoki (Shueisha, Kyoto Animation). Tsuburaya announced NEXT GRIDMAN PROJECT, by TriF Studio, no date or format yet (Tsuburaya). KADOKAWA released a trailer Tuesday for the NIKKE: OVER ZONE manga, starting Jan. 27 (PR TIMES).
+- TECH/MANGA: Taiwan pushed back Tuesday on Trump's suggestions it is part of China; he is letting AI-chip export curbs on China become law Jan. 1 unsigned (AP, Reuters). Singapore charged Megaspeed Monday over alleged illegal transfer of 576 Nvidia-chip servers (Reuters). Kyoto Animation's RuriDragon TV anime airs in Japan in fall 2027 (Shueisha, Kyoto Animation); Tsuburaya announced NEXT GRIDMAN PROJECT by TriF Studio, no date yet (Tsuburaya).
 
 Tap one. - dash
 
 OPTIONS:
 1. New items
 2. Categories
-3. Cuba joint statement and airspace
-4. Gaza flooding and Hormuz attacks
+3. Pokemon card theft and B.C. storm
+4. Cuba joint statement and airspace
