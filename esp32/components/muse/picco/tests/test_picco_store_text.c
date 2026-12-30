@@ -2,6 +2,7 @@
  *   cc -Wall -Wextra -Werror -I.. test_picco_store_text.c -o /tmp/t && /tmp/t
  */
 #include "../picco_store_text.c"  /* out-of-line bak_restore (2b) */
+#include "../picco_heavy.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -465,6 +466,13 @@ int main(void)
         f = fopen(bak, "rb"); CHECK(f == NULL); if (f) fclose(f);
         remove(path); remove(bak);
     }
+
+    /* Hung-worker abandonment boundary (store/cards): 150 s
+     * budget, abandon at 175 s, never when idle/unstamped. */
+    CHECK(!picco_worker_hung(true, 1000000, 1000000 + 174999999LL));
+    CHECK(picco_worker_hung(true, 1000000, 1000000 + 175000000LL));
+    CHECK(!picco_worker_hung(false, 1000000, 1000000 + 999000000LL));
+    CHECK(!picco_worker_hung(true, 0, 999000000LL));
 
     if (failures) printf("%d failures\n", failures);
     else printf("all store-text tests passed\n");

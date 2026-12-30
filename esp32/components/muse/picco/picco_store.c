@@ -42,6 +42,16 @@ static picco_store_status_t s_st;
 static char s_status_kind[16] = "store";   /* store | dashboard | weather */
 static volatile bool s_busy;
 static bool s_text_busy;   /* text fetch or cached load; see picco_store_text.h */
+/* Hung-worker abandonment: generation + start stamp. Abandon
+ * bumps the gen and clears busy/heavy/text-claim; every worker
+ * write (status, file swap, s_text load, finish) is gen-guarded
+ * so a late worker cannot clobber its successor. */
+static volatile uint32_t s_gen;
+static volatile int64_t s_started_us;
+static bool gen_current(uint32_t gen)
+{
+    return __atomic_load_n(&s_gen, __ATOMIC_ACQUIRE) == gen;
+}
 static int s_install_idx;
 /* Weather URL (gas + percent-encoded token + coords + city) can pass
  * 512 even though each piece fits its own buffer; match the UI's
@@ -60,13 +70,17 @@ static void set_status_for(const char *kind, const char *msg)
 }
 
 static void set_status(const char *msg) { set_status_for("store", msg); }
+static void set_status_gen(uint32_t gen, const char *kind, const char *msg)
+{
+    if (gen_current(gen)) set_status_for(kind, msg);
+}
 
 /* GET url into path; with sha (64 hex) the file must match it, else it's removed.
  * valid (optional) judges the downloaded .part before it may replace
  * path: an HTTP-200 error body must not evict the previous good copy. */
 static esp_err_t fetch_to_file(const char *url, const char *path, const char *sha, size_t max,
                                bool (*valid)(const char *tmp_path),
-                               int64_t task_deadline_us)
+                               int64_t task_deadline_us, uint32_t gen)
 {
     if (strncmp(url, "https://", 8) != 0) return ESP_ERR_INVALID_ARG;
     esp_http_client_config_t cfg = {
@@ -84,7 +98,9 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) return ESP_ERR_NO_MEM;
     char tmp[200];
-    if (snprintf(tmp, sizeof(tmp), "%s.part", path) >= (int)sizeof(tmp))
+    /* Per-generation .part: an abandoned worker still writing
+     * must not interleave with its successor's download. */
+    if (snprintf(tmp, sizeof(tmp), "%s.part%u", path, (unsigned)gen) >= (int)sizeof(tmp))
         return ESP_ERR_INVALID_ARG;   /* truncated .part could clobber another file */
     FILE *f = fopen(tmp, "wb");
     if (!f) {
@@ -151,6 +167,7 @@ static esp_err_t fetch_to_file(const char *url, const char *path, const char *sh
     } else if (sha && sha[0]) {
         err = ESP_FAIL;
     }
+    if (err == ESP_OK && !gen_current(gen)) err = ESP_FAIL;  /* abandoned: never swap over successor */
     if (err == ESP_OK && valid && !valid(tmp)) err = ESP_FAIL;
     if (err != ESP_OK) {
         /* Diagnose without the URL (it carries the sync token). */
@@ -318,30 +335,51 @@ static bool catalog_file_ok(const char *tmp_path)
     return ok;
 }
 
-static void finish(void)
+static void finish(uint32_t gen)
 {
-    /* Publish completion before clearing the starter gate: clearing
-     * s_busy first let a new job spawn, then this finish overwrote
-     * its s_st.busy=false and UI saw "done" while it ran. */
+    if (gen_current(gen)) {
+        /* Publish completion before clearing the starter gate:
+         * clearing s_busy first let a new job spawn, then this
+         * finish overwrote its s_st.busy=false and UI saw "done"
+         * while it ran. A stale (abandoned) worker touches
+         * nothing: busy/heavy already belong to its successor. */
+        s_st.busy = false;
+        s_st.seq++;
+        picco_heavy_release(PICCO_HEAVY_STORE);
+        __atomic_store_n((bool *)&s_busy, false, __ATOMIC_RELEASE);
+    }
+    picco_task_exit();
+}
+
+void picco_store_abandon_if_hung(void)
+{
+    if (!picco_worker_hung(s_busy, s_started_us, esp_timer_get_time()))
+        return;
+    ESP_LOGW(TAG, "store worker hung >175s: abandoning");
+    __atomic_add_fetch(&s_gen, 1, __ATOMIC_ACQ_REL);
     s_st.busy = false;
     s_st.seq++;
+    set_status_for(s_status_kind, "Timed out - tap to retry");
     picco_heavy_release(PICCO_HEAVY_STORE);
+    picco_store_text_release(&s_text_busy);
     __atomic_store_n((bool *)&s_busy, false, __ATOMIC_RELEASE);
-    picco_task_exit();
 }
 
 static void refresh_task(void *arg)
 {
+    uint32_t gen = (uint32_t)(uintptr_t)arg;
+    if (!gen_current(gen)) finish(gen);
     /* Up to 5 catalogs under one claim: one whole-task budget,
      * not 5 x 60 s deadlines (census 2026-12-29). */
     int64_t task_deadline_us = picco_http_deadline_in_ms(150000);
     ensure_dirs();
-    set_status("Getting the catalog...");
+    set_status_gen(gen, "store", "Getting the catalog...");
     esp_err_t e = fetch_to_file(STORE_INDEX_URL, STORE_INDEX, NULL,
                                 128 * 1024, catalog_file_ok,
-                                task_deadline_us);
+                                task_deadline_us, gen);
     int sources = 1;
     FILE *sf = fopen(STORE_SOURCES, "rb");
+    if (!gen_current(gen)) { if (sf) fclose(sf); finish(gen); }
     if (!sf) {
         /* No sources.json: extra catalogs are stale, stop merging. */
         for (int i = 1; i < STORE_MAX_SOURCES; ++i) {
@@ -370,8 +408,9 @@ static void refresh_task(void *arg)
                 if (!cJSON_IsString(u)) continue;
                 char path[64];
                 snprintf(path, sizeof(path), STORE_DIR "/index_%d.json", sources);
+                if (!gen_current(gen)) break;
                 fetch_to_file(u->valuestring, path, NULL, 128 * 1024,
-                              catalog_file_ok, task_deadline_us);
+                              catalog_file_ok, task_deadline_us, gen);
                 sources++;
             }
             for (int i = sources; i < STORE_MAX_SOURCES; ++i) {
@@ -390,34 +429,36 @@ static void refresh_task(void *arg)
     char msg[96];
     if (e == ESP_OK) snprintf(msg, sizeof(msg), "Catalog up to date (%d source%s)", sources, sources == 1 ? "" : "s");
     else strlcpy(msg, "Couldn't reach the store (Wi-Fi?)", sizeof(msg));
-    set_status(msg);
-    finish();
+    set_status_gen(gen, "store", msg);
+    finish(gen);
 }
 
 static void install_task(void *arg)
 {
+    uint32_t gen = (uint32_t)(uintptr_t)arg;
+    if (!gen_current(gen)) finish(gen);
     /* PSRAM, not a static: internal RAM is what the UI and radios need. */
     picco_store_item_t *items = (picco_store_item_t *)heap_caps_calloc(PICCO_STORE_MAX, sizeof(picco_store_item_t), MALLOC_CAP_SPIRAM);
     int n = items ? picco_store_items(items, PICCO_STORE_MAX) : 0;
     if (s_install_idx < 0 || s_install_idx >= n) {
         free(items);
-        set_status("Not in the catalog");
-        finish();
+        set_status_gen(gen, "store", "Not in the catalog");
+        finish(gen);
     }
     const picco_store_item_t *it = &items[s_install_idx];
     ensure_dirs();
     char dest[160], msg[96];
     item_dest(it, dest, sizeof(dest));
     snprintf(msg, sizeof(msg), "Installing %.40s...", it->name);
-    set_status(msg);
+    set_status_gen(gen, "store", msg);
     esp_err_t e = fetch_to_file(it->url, dest, it->sha256, MAX_ITEM_BYTES, NULL,
-                                picco_http_deadline_in_ms(150000));
+                                picco_http_deadline_in_ms(150000), gen);
     if (e == ESP_OK) snprintf(msg, sizeof(msg), "Installed %.40s", it->name);
     else if (e == ESP_ERR_INVALID_CRC) snprintf(msg, sizeof(msg), "%.40s failed its checksum", it->name);
     else snprintf(msg, sizeof(msg), "Couldn't download %.40s", it->name);
-    set_status(msg);
+    set_status_gen(gen, "store", msg);
     free(items);
-    finish();
+    finish(gen);
 }
 
 /* Load <kind>.txt into s_text without ever freeing it: the UI draws
@@ -521,14 +562,21 @@ static bool dashboard_file_ok(const char *tmp_path)
 
 static void text_task(void *arg)
 {
+    uint32_t gen = (uint32_t)(uintptr_t)arg;
+    if (!gen_current(gen)) finish(gen);
+    /* Per-job copies: a successor must not rewrite this job's
+     * URL/kind under it after abandonment. */
     char kind[16];
+    char url[sizeof(s_text_url)];
     strlcpy(kind, s_text_req_kind, sizeof(kind));
-    set_status_for(kind, "Loading...");
+    strlcpy(url, s_text_url, sizeof(url));
+    set_status_gen(gen, kind, "Loading...");
     char path[64];
     snprintf(path, sizeof(path), STORE_DIR "/%s.txt", kind);
     ensure_dirs();
     /* Cached fallback for THIS app shows instantly / offline. */
-    if (strcmp(s_text_kind, kind) != 0) load_text_file(path, kind);
+    if (gen_current(gen) && strcmp(s_text_kind, kind) != 0)
+        load_text_file(path, kind);
     /* Weather must wake Wi-Fi itself (Harry: "couldn't load
      * Wi-Fi"): radio may be napping after sleep. Un-nap, re-apply
      * saved network, wait for association, then fetch; one retry
@@ -554,18 +602,20 @@ static void text_task(void *arg)
          * second attempt still re-applies in case association
          * just needed another nudge. */
         if (!muse_wifi_connected()) continue;
-        e = fetch_to_file(s_text_url, path, NULL, 4096,
+        if (!gen_current(gen)) break;
+        e = fetch_to_file(url, path, NULL, 4096,
                           strcmp(kind, "weather") == 0 ? weather_file_ok
                                                         : dashboard_file_ok,
-                          task_deadline_us);
+                          task_deadline_us, gen);
     }
+    if (!gen_current(gen)) finish(gen);  /* successor owns text/status/claim */
     if (e == ESP_OK && !load_text_file(path, kind)) e = ESP_FAIL;
-    set_status_for(kind, e == ESP_OK ? "Updated"
+    set_status_gen(gen, kind, e == ESP_OK ? "Updated"
                : (strcmp(s_text_kind, kind) == 0 && s_text && s_text[0])
                      ? "Couldn't refresh - showing saved copy"
                      : "Couldn't load (Wi-Fi?)");
     picco_store_text_release(&s_text_busy);
-    finish();
+    finish(gen);
 }
 
 static esp_err_t spawn(TaskFunction_t fn, const char *name, const char *kind)
@@ -591,7 +641,9 @@ static esp_err_t spawn(TaskFunction_t fn, const char *name, const char *kind)
         return ESP_ERR_INVALID_STATE;
     }
     s_st.busy = true;
-    if (!picco_task_spawn(fn, name, 8192, NULL, 3)) {
+    uint32_t gen = __atomic_add_fetch(&s_gen, 1, __ATOMIC_ACQ_REL);
+    s_started_us = esp_timer_get_time();
+    if (!picco_task_spawn(fn, name, 8192, (void *)(uintptr_t)gen, 3)) {
         picco_heavy_release(PICCO_HEAVY_STORE);
         __atomic_store_n((bool *)&s_busy, false, __ATOMIC_RELEASE);
         s_st.busy = false;

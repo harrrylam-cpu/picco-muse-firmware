@@ -1135,6 +1135,14 @@ static const api_src_t SOURCES[PICCO_API_COUNT] = {
 #define API_JSON_MAX 32768   /* Lemmy/APOD/alerts are fat; PSRAM */
 
 static _Atomic bool s_busy;
+/* Hung-worker abandonment (store pattern): gen + start stamp;
+ * late worker writes/backoff/finish are gen-guarded. */
+static _Atomic uint32_t s_gen;
+static _Atomic int64_t s_started_us;
+static bool gen_current(uint32_t gen)
+{
+    return atomic_load(&s_gen) == gen;
+}
 static const char *const CARD_NAMES[PICCO_API_COUNT] = {
     "weather", "air", "markets", "stocks", "alerts",
     "lemmy", "wiki", "nasa", "tides",
@@ -1146,8 +1154,9 @@ static int s_fail_streak[PICCO_API_COUNT];
 static int64_t s_next_try_us[PICCO_API_COUNT];
 static int s_last_http_code;
 static size_t s_last_bytes;
-static void card_result(int i, bool ok, const char *why)
+static void card_result(uint32_t gen, int i, bool ok, const char *why)
 {
+    if (!gen_current(gen)) return;  /* successor owns backoff state */
     if (ok) {
         s_fail_streak[i] = 0;
         s_next_try_us[i] = 0;
@@ -1222,6 +1231,17 @@ bool picco_apicards_stale(void)
 }
 
 bool picco_apicards_busy(void) { return atomic_load(&s_busy); }
+
+void picco_apicards_abandon_if_hung(void)
+{
+    if (!picco_worker_hung(atomic_load(&s_busy), atomic_load(&s_started_us),
+                           esp_timer_get_time()))
+        return;
+    ESP_LOGW(TAG, "cards worker hung >175s: abandoning");
+    atomic_fetch_add(&s_gen, 1);
+    picco_heavy_release(PICCO_HEAVY_CARDS);
+    atomic_store(&s_busy, false);
+}
 
 bool picco_apicards_read(picco_api_kind_t kind, char *body, size_t body_cap,
                          char *sub, size_t sub_cap, int64_t *epoch_out)
@@ -1346,10 +1366,11 @@ static bool rename_over(const char *tmp, const char *path)
     return picco_store_swap_in(tmp, path, bak);
 }
 
-static bool write_cache(const char *path, const char *body, const char *sub)
+static bool write_cache(uint32_t gen, const char *path, const char *body,
+                        const char *sub)
 {
     char tmp[128];
-    snprintf(tmp, sizeof(tmp), "%.100s.part", path);
+    snprintf(tmp, sizeof(tmp), "%.96s.part%u", path, (unsigned)gen);
     FILE *f = fopen(tmp, "wb");
     if (!f) return false;
     /* One line each, whatever a parser let through: a stray
@@ -1397,7 +1418,8 @@ static bool write_cache(const char *path, const char *body, const char *sub)
         remove(tmp);
         return false;
     }
-    ok = rename_over(tmp, path);
+    if (ok && !gen_current(gen)) ok = false;  /* never swap over successor */
+    if (ok) ok = rename_over(tmp, path);
     if (!ok) remove(tmp);
     return ok;
 }
@@ -1417,7 +1439,8 @@ static void url_encode_tok(const char *in, char *out, size_t cap)
 
 static void fetch_task(void *arg)
 {
-    (void)arg;
+    uint32_t gen = (uint32_t)(uintptr_t)arg;
+    if (!gen_current(gen)) picco_task_exit();
     /* Wake Wi-Fi before card fetches (weather especially): a
      * napping radio made every fetch fail and only stale cache
      * showed. Wait for association, bounded. */
@@ -1450,6 +1473,7 @@ static void fetch_task(void *arg)
      * failure backoff for a budget they did not spend. The
      * deadline is set above, before the Wi-Fi wait. */
     for (int oi = 0; oi < PICCO_API_COUNT; oi++) {
+        if (!gen_current(gen)) break;
         int i = ORDER[oi];
         const api_src_t *src = &SOURCES[i];
         if (!src_stale_idx(i, src)) continue;
@@ -1505,12 +1529,14 @@ static void fetch_task(void *arg)
                             (int64_t)time(NULL)) > 0)
                         body = merged;
                     char tmp[128];
-                    snprintf(tmp, sizeof(tmp), "%.100s.part", src->path);
+                    snprintf(tmp, sizeof(tmp), "%.96s.part%u", src->path,
+                             (unsigned)gen);
                     FILE *f = fopen(tmp, "wb");
                     if (f) {
                         size_t len = strlen(body);
                         ok = fwrite(body, 1, len, f) == len && !ferror(f);
                         if (fclose(f) != 0) ok = false;
+                        if (ok && !gen_current(gen)) ok = false;
                         if (ok) ok = rename_over(tmp, src->path);
                         if (!ok) remove(tmp);
                     }
@@ -1525,7 +1551,7 @@ static void fetch_task(void *arg)
                          CARD_NAMES[i]);
                 break;
             }
-            card_result(i, ok, gas[0] && token[0] ? "fetch/validate"
+            card_result(gen, i, ok, gas[0] && token[0] ? "fetch/validate"
                                                   : "not linked");
             continue;
         }
@@ -1558,7 +1584,7 @@ static void fetch_task(void *arg)
                 ok = json && picco_api_parse_tides(json, (int64_t)now,
                                                    body, sizeof(body),
                                                    sub, sizeof(sub)) &&
-                     write_cache(src->path, body, sub);
+                     write_cache(gen, src->path, body, sub);
                 free(json);
             }
             free(st);
@@ -1568,13 +1594,13 @@ static void fetch_task(void *arg)
                          CARD_NAMES[i]);
                 break;
             }
-            card_result(i, ok, "fetch/parse");
+            card_result(gen, i, ok, "fetch/parse");
             continue;
         }
         char *json = fetch_json(src->url, task_deadline_us, &budget_cut);
         char body[192], sub[80];
         bool ok = json && src->parse(json, body, sizeof(body), sub, sizeof(sub)) &&
-                  write_cache(src->path, body, sub);
+                  write_cache(gen, src->path, body, sub);
         bool had_json = json != NULL;
         free(json);
         if (budget_cut && !ok) {
@@ -1583,10 +1609,12 @@ static void fetch_task(void *arg)
                      CARD_NAMES[i]);
             break;
         }
-        card_result(i, ok, had_json ? "parse/write" : "fetch");
+        card_result(gen, i, ok, had_json ? "parse/write" : "fetch");
     }
-    picco_heavy_release(PICCO_HEAVY_CARDS);
-    atomic_store(&s_busy, false);
+    if (gen_current(gen)) {
+        picco_heavy_release(PICCO_HEAVY_CARDS);
+        atomic_store(&s_busy, false);
+    }
     picco_task_exit();
 }
 
@@ -1601,7 +1629,10 @@ esp_err_t picco_apicards_refresh_start(void)
         atomic_store(&s_busy, false);
         return ESP_ERR_INVALID_STATE;
     }
-    if (!picco_task_spawn(fetch_task, "picco_cards", 8192, NULL, 3)) {
+    uint32_t gen = atomic_fetch_add(&s_gen, 1) + 1;
+    atomic_store(&s_started_us, esp_timer_get_time());
+    if (!picco_task_spawn(fetch_task, "picco_cards", 8192,
+                          (void *)(uintptr_t)gen, 3)) {
         picco_heavy_release(PICCO_HEAVY_CARDS);
         atomic_store(&s_busy, false);
         return ESP_ERR_NO_MEM;

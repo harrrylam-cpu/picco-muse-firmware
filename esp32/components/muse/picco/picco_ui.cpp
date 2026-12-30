@@ -780,19 +780,66 @@ static int s_comic_prev_at = 0;       /* at before the last publish */
 static int s_comic_latest = 0;        /* newest known xkcd number */
 static char s_comic_status[128] = "Loading today's comic...";
 static volatile bool s_comic_busy = false;
-/* Prefetch phase after a strip publishes: busy clears at publish so
- * a tap isn't refused while the next strip warms, but the heavy
- * claim stays held through the prefetch (no concurrent TLS). A tap
- * in that window takes the claim over (phase 1 -> 2) and its load
- * queues on the comics mutex behind the prefetch; the prefetch
- * worker then must not release the claim the tap now owns. */
-static volatile int s_comic_prefetch_phase = 0;  /* 0 none, 1 prefetching, 2 taken over */
-static bool comic_prefetch_takeover(void)
+/* Prefetch token after a strip publishes: busy clears at publish
+ * so a tap isn't refused while the next strip warms, but the
+ * heavy claim stays held through the prefetch (no concurrent
+ * TLS). Token is +gen while that prefetch holds the claim, -gen
+ * once a tap takes it over, 0 when none is outstanding (see
+ * picco_comics.h transitions). A tap's load queues on the comics
+ * mutex behind the prefetch, but a zoom render doesn't queue, so
+ * zoom/refusal completion hands the token back to +gen and lets
+ * the prefetch worker release — releasing there freed the claim
+ * under a still-running prefetch TLS load. */
+static volatile int s_comic_prefetch_token = 0;
+static int s_comic_prefetch_gen = 0;  /* worker/UI, token-guarded */
+static int comic_prefetch_takeover(void)
 {
-    int expect = 1;
-    return __atomic_compare_exchange_n(&s_comic_prefetch_phase, &expect, 2,
-                                       false, __ATOMIC_ACQ_REL,
-                                       __ATOMIC_ACQUIRE);
+    for (;;) {
+        int token = __atomic_load_n(&s_comic_prefetch_token,
+                                    __ATOMIC_ACQUIRE);
+        if (token <= 0) return 0;
+        if (__atomic_compare_exchange_n(&s_comic_prefetch_token, &token,
+                                        -token, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return token;
+    }
+}
+/* Prefetch worker done: clear only its own generation. */
+static void comic_prefetch_finish(int gen)
+{
+    for (;;) {
+        int token = __atomic_load_n(&s_comic_prefetch_token,
+                                    __ATOMIC_ACQUIRE);
+        int action = picco_comics_prefetch_finish_action(token, gen);
+        if (action == PICCO_COMICS_TOKEN_TOUCH_NOTHING) return;
+        if (__atomic_compare_exchange_n(&s_comic_prefetch_token, &token,
+                                        0, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+            if (action == PICCO_COMICS_TOKEN_CLEAR_RELEASE)
+                picco_heavy_release(PICCO_HEAVY_COMICS);
+            return;
+        }
+    }
+}
+/* Tap job/refusal done without starting its own prefetch: hand
+ * the claim back to the prefetch it took over from, or release
+ * it if that prefetch already finished (gen 0 = own claim). */
+static void comic_claim_handback(int gen)
+{
+    for (;;) {
+        int token = __atomic_load_n(&s_comic_prefetch_token,
+                                    __ATOMIC_ACQUIRE);
+        int action = picco_comics_claim_handback_action(token, gen);
+        if (action == PICCO_COMICS_TOKEN_TOUCH_NOTHING) return;
+        if (action == PICCO_COMICS_TOKEN_RELEASE_ONLY) {
+            picco_heavy_release(PICCO_HEAVY_COMICS);
+            return;
+        }
+        if (__atomic_compare_exchange_n(&s_comic_prefetch_token, &token,
+                                        gen, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return;
+    }
 }
 static int s_comic_src = 0;            /* 0 xkcd, 1 SMBC, 2+ feed sources */
 static bool s_comic_src_loaded = false;
@@ -6667,7 +6714,7 @@ static void open_keyboard_now(KbTarget target, HubPage ret_page)
  * clearing it early let a tap spawn a second worker (heavy_gate's
  * "Comics" self-match + re-entrant claim), and whichever finished
  * first released the slot while the other still ran TLS. */
-struct ComicJob { int num; int dir; int skips; int src; bool zoom_only; };  /* xkcd num 0 = latest; SMBC num = index */
+struct ComicJob { int num; int dir; int skips; int src; bool zoom_only; int takeover_gen; };  /* xkcd num 0 = latest; SMBC num = index */
 
 static void comic_worker(void *arg)
 {
@@ -6677,6 +6724,7 @@ static void comic_worker(void *arg)
     int skips = job->skips;
     int src = job->src;
     bool zoom_only = job->zoom_only;
+    int takeover_gen = job->takeover_gen;
     delete job;
     picco_comic_t meta = {};
     char img_path[160] = {0};
@@ -6712,14 +6760,14 @@ static void comic_worker(void *arg)
             snprintf(note, sizeof(note),
                      "That %s can't be shown - skipping it",
                      picco_comics_source_name(src));
-            auto *nj = new ComicJob{next, dir, skips + 1, src, false};
+            auto *nj = new ComicJob{next, dir, skips + 1, src, false, takeover_gen};
             s_comic_started_us = esp_timer_get_time();
             strlcpy(s_comic_status, note, sizeof(s_comic_status));
             request_draw();
             if (!picco_task_spawn(comic_worker, "picco_comics",
                                   10240, nj, 3)) {
                 delete nj;
-                picco_heavy_release(PICCO_HEAVY_COMICS);
+                comic_claim_handback(takeover_gen);
                 s_comic_busy = false;
                 strlcpy(s_comic_status,
                         "Out of memory - try again",
@@ -6775,14 +6823,14 @@ static void comic_worker(void *arg)
                             snprintf(note, sizeof(note),
                                      "xkcd #%d didn't decode - showing #%d",
                                      meta.num, next);
-                        auto *nj = new ComicJob{next, dir, skips + 1, src, false};
+                        auto *nj = new ComicJob{next, dir, skips + 1, src, false, takeover_gen};
                         s_comic_started_us = esp_timer_get_time();
                         strlcpy(s_comic_status, note, sizeof(s_comic_status));
                         request_draw();
                         if (!picco_task_spawn(comic_worker, "picco_comics",
                                               10240, nj, 3)) {
                             delete nj;
-                            picco_heavy_release(PICCO_HEAVY_COMICS);
+                            comic_claim_handback(takeover_gen);
                             s_comic_busy = false;
                             strlcpy(s_comic_status,
                                     "Out of memory - try again",
@@ -6883,24 +6931,22 @@ static void comic_worker(void *arg)
     request_draw();
     if (prefetch || prefetch_feed >= 0) {
         /* Strip is on screen: release busy now, prefetch after.
-         * Heavy claim held through the prefetch unless a tap takes
-         * it over (see s_comic_prefetch_phase). */
-        __atomic_store_n(&s_comic_prefetch_phase, 1, __ATOMIC_RELEASE);
+         * Heavy claim held through the prefetch under a fresh
+         * generation token, superseding any taken-over prefetch
+         * still finishing (its finish then touches nothing). */
+        int gen = picco_comics_prefetch_next_gen(s_comic_prefetch_gen);
+        s_comic_prefetch_gen = gen;
+        __atomic_store_n(&s_comic_prefetch_token, gen, __ATOMIC_RELEASE);
         s_comic_busy = false;
         request_draw();
         if (prefetch) picco_comics_prefetch(prefetch);
         if (prefetch_feed >= 0)
             picco_feed_comic_prefetch(prefetch_feed, prefetch_index);
-        int expect = 1;
-        if (__atomic_compare_exchange_n(&s_comic_prefetch_phase, &expect, 0,
-                                        false, __ATOMIC_ACQ_REL,
-                                        __ATOMIC_ACQUIRE))
-            picco_heavy_release(PICCO_HEAVY_COMICS);
-        else
-            __atomic_store_n(&s_comic_prefetch_phase, 0, __ATOMIC_RELEASE);
-            /* taken over: the tap's worker owns + releases the claim */
+        comic_prefetch_finish(gen);
     } else {
-        picco_heavy_release(PICCO_HEAVY_COMICS);
+        /* No prefetch of our own (incl. zoom): hand the claim
+         * back to a taken-over prefetch still running. */
+        comic_claim_handback(takeover_gen);
         s_comic_busy = false;
         request_draw();
     }
@@ -6917,7 +6963,8 @@ static bool start_comic_job(int num, int dir = 1, bool zoom_only = false)
      * the heavy claim. Take the claim over instead of refusing the
      * tap; the load queues on the comics mutex behind the prefetch
      * (and is a cache hit when Harry tapped toward it). */
-    bool took_over = comic_prefetch_takeover();
+    int takeover_gen = comic_prefetch_takeover();
+    bool took_over = takeover_gen != 0;
     /* No self-match: busy is checked above, so a "Comics" busy report
      * here means another comics job (e.g. offline prefetch) owns it. */
     if (!took_over && !heavy_gate(nullptr)) return false;
@@ -6926,7 +6973,7 @@ static bool start_comic_job(int num, int dir = 1, bool zoom_only = false)
         strlcpy(s_comic_status,
                 "Comics cache on the microSD - insert it / turn USB drive off",
                 sizeof(s_comic_status));
-        if (took_over) picco_heavy_release(PICCO_HEAVY_COMICS);
+        if (took_over) comic_claim_handback(takeover_gen);
         request_draw();
         return false;
     }
@@ -6935,7 +6982,7 @@ static bool start_comic_job(int num, int dir = 1, bool zoom_only = false)
         return false;
     }
     picco_comics_init();
-    auto *job = new ComicJob{num, dir, 0, s_comic_src, zoom_only};
+    auto *job = new ComicJob{num, dir, 0, s_comic_src, zoom_only, takeover_gen};
     s_comic_busy = true;
     s_comic_started_us = esp_timer_get_time();
     s_comic_shown_s = -1;
@@ -6953,7 +7000,7 @@ static bool start_comic_job(int num, int dir = 1, bool zoom_only = false)
     request_draw();
     if (!picco_task_spawn(comic_worker, "picco_comics", 10240, job, 3)) {
         delete job;
-        picco_heavy_release(PICCO_HEAVY_COMICS);
+        comic_claim_handback(takeover_gen);
         s_comic_busy = false;
         strlcpy(s_comic_status, "Out of memory", sizeof(s_comic_status));
         request_draw();
@@ -42487,6 +42534,10 @@ static bool quiet_sync_step(void)
      * the whole sync + briefing + cards + OTA sequence. */
     static RTC_NOINIT_ATTR uint32_t s_last_quiet_magic, s_last_quiet_epoch;
     static bool s_quiet_pruned = false;
+    /* Hung store/cards workers must not burn the quiet join
+     * deadline or pin sleep_blocked (hub tick may not run here). */
+    picco_store_abandon_if_hung();
+    picco_apicards_abandon_if_hung();
     if (s_state == 2) {
         /* Book-cache prune rides the end of the quiet wake, after
          * the OTA decision on every path that reaches one, once
@@ -42989,6 +43040,8 @@ bool picco_hub_tick(void)
 {
     picco_ui_heartbeat();
     reddit_abandon_if_hung();
+    picco_store_abandon_if_hung();
+    picco_apicards_abandon_if_hung();
     loading_anim_step();
     nvs_coalesce_tick();   /* 30 s coalesced app-use/recent flush */
     /* Muse's idle auto-sleep only darkens the light and leaves the last page on

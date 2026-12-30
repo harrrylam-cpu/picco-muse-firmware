@@ -100,6 +100,8 @@ void picco_api_age_label(int64_t epoch, int64_t now, char *out, size_t cap);
  * ESP_ERR_INVALID_STATE if already running / no SD / nothing stale. */
 esp_err_t picco_apicards_refresh_start(void);
 bool picco_apicards_busy(void);
+/* UI-task tick: abandon a cards worker hung past its budget. */
+void picco_apicards_abandon_if_hung(void);
 /* Any cache missing or past its refresh age (clock permitting). */
 bool picco_apicards_stale(void);
 /* Read one cached card. False when no usable cache exists. */

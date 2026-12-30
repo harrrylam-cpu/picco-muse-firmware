@@ -51,6 +51,9 @@ typedef struct {
     char status[96];
     uint32_t seq;   /* bumps on every change */
 } picco_store_status_t;
+/* UI-task tick: abandon a store/weather worker hung past its
+ * budget (gen-invalidated; a late worker touches nothing). */
+void picco_store_abandon_if_hung(void);
 void picco_store_get_status(picco_store_status_t *out);
 void picco_store_get_status_for(const char *kind, picco_store_status_t *out);
 
