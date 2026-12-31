@@ -15318,17 +15318,36 @@ static void build_lock_cards(void)
  * Style = s_cfg.sleep. Panels persist in NVS "picco_lock" (own
  * namespace: a torn pick can never take reading settings with it).
  * All content is cached/local — no network on lock/sleep, ever. */
+/* Write the RAM pick to NVS; false leaves it dirty for retry. */
+static bool lock_prefs_write(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("picco_lock", NVS_READWRITE, &h) != ESP_OK)
+        return false;
+    bool ok = nvs_set_blob(h, "panels", s_lock_panels,
+                           sizeof(s_lock_panels)) == ESP_OK;
+    ok = (nvs_set_u8(h, "panel_n", (uint8_t)s_lock_panel_count) ==
+          ESP_OK) && ok;
+    ok = (nvs_commit(h) == ESP_OK) && ok;
+    nvs_close(h);
+    return ok;
+}
+
 static void lock_prefs_load(void)
 {
     /* Transient NVS error: show defaults with saving blocked
      * (retried every 30 s) instead of latching them over Harry's
      * stored pick on the next edit. An edit made while blocked is
      * his intent and wins on recovery; otherwise stored wins. */
-    if (s_lock_panels_loaded &&
+    if (s_lock_panels_loaded && !s_lock_panels_dirty &&
         (!s_lock_panels_no_save ||
          esp_timer_get_time() < s_lock_panels_retry_us))
         return;
-    bool retrying = s_lock_panels_loaded && s_lock_panels_no_save;
+    if (s_lock_panels_loaded && s_lock_panels_dirty &&
+        esp_timer_get_time() < s_lock_panels_retry_us)
+        return;   /* dirty retry backoff: don't hammer NVS per draw */
+    bool retrying = s_lock_panels_loaded &&
+                    (s_lock_panels_no_save || s_lock_panels_dirty);
     uint8_t ram[PICCO_LOCK_PANELS_MAX];
     memcpy(ram, s_lock_panels, sizeof(ram));
     int ram_n = s_lock_panel_count;
@@ -15394,6 +15413,15 @@ static void lock_prefs_load(void)
     }
     if (s_lock_panel_focus < 0 || s_lock_panel_focus >= PICCO_LOCK_PANELS_MAX)
         s_lock_panel_focus = 0;
+    if (s_lock_panels_dirty) {
+        /* Recovery restored Harry's blocked edit in RAM only;
+         * persist it now or sleep/reboot before his next edit
+         * silently reverts to the stored pick. Failure keeps it
+         * dirty behind the same 30 s backoff. */
+        s_lock_panels_dirty = !lock_prefs_write();
+        if (s_lock_panels_dirty)
+            s_lock_panels_retry_us = esp_timer_get_time() + 30000000LL;
+    }
 }
 
 static void lock_prefs_save(void)
@@ -15404,21 +15432,10 @@ static void lock_prefs_save(void)
         toast("Couldn't save lock panels");
         return;
     }
-    nvs_handle_t h;
-    if (nvs_open("picco_lock", NVS_READWRITE, &h) != ESP_OK) {
-        /* Keep dirty: the RAM pick is Harry's intent and the next
-         * chip/Done/Back save (or load recovery) retries it. */
-        s_lock_panels_dirty = true;
-        toast("Couldn't save lock panels");
-        return;
-    }
-    bool ok = nvs_set_blob(h, "panels", s_lock_panels,
-                           sizeof(s_lock_panels)) == ESP_OK;
-    ok = (nvs_set_u8(h, "panel_n", (uint8_t)s_lock_panel_count) == ESP_OK) && ok;
-    ok = (nvs_commit(h) == ESP_OK) && ok;
-    nvs_close(h);
-    s_lock_panels_dirty = !ok;   /* clear only on committed success */
-    if (!ok) toast("Couldn't save lock panels");
+    /* Keep dirty on failure: the RAM pick is Harry's intent and
+     * load recovery (or the next chip/Done/Back save) retries it. */
+    s_lock_panels_dirty = !lock_prefs_write();
+    if (s_lock_panels_dirty) toast("Couldn't save lock panels");
 }
 
 /* The 4 slots actually shown: Harry's pick, gaps filled from the
