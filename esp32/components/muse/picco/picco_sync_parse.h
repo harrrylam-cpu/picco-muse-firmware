@@ -487,6 +487,23 @@ static inline bool picco_sync_failed_keep_old(int64_t old_size)
     return old_size > 0;
 }
 
+/* Whether a failed download counts toward the 20-in-a-row abort
+ * streak. Only transport/systemic failures do: no HTTP response,
+ * a 5xx from the script, or a local write failure (card full --
+ * every later file fails the same way). A per-file refusal
+ * (4xx, a 200 whose chunk reply disagrees, a dest folder) must
+ * not: the queue is sorted, so 20 persistently bad files early
+ * in it aborted every sync at the same point and nothing behind
+ * them ever landed, hourly retries burning awake time. */
+static inline bool picco_sync_dl_fail_counts(int http_code,
+                                             bool http_attempted,
+                                             bool local_systemic)
+{
+    if (local_systemic) return true;
+    if (!http_attempted) return false;
+    return http_code == 0 || http_code >= 500;
+}
+
 /* A download that landed empty (the Drive file was truncated to
  * 0 after the manifest, or a page conversion produced nothing)
  * must not swap over a readable old copy: the swap removes the

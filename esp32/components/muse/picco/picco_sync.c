@@ -62,6 +62,8 @@ static volatile int s_last_http_err;   /* esp_err_t of last fetch */
 static volatile bool s_last_http_too_big;
 static bool s_dl_abort;                /* consecutive download failures */
 static int s_dl_fail_streak;
+static bool s_dl_http_attempted;       /* last download reached HTTP */
+static bool s_dl_local_systemic;       /* last download failed writing */
 static int s_dl_failed_any;            /* failures this sync, for the finish line */
 static bool s_dl_index_incomplete;     /* a failure left an item unprovable */
 
@@ -653,6 +655,8 @@ static bool sync_rel_path_ok(const char *rel)
 static bool download_drive_file(const char *file_id, const char *rel_path,
                                 int64_t expected)
 {
+    s_dl_http_attempted = false;
+    s_dl_local_systemic = false;
     if (!sync_rel_path_ok(rel_path)) {
         ESP_LOGW(TAG, "skipping unsafe sync path: %.80s", rel_path ? rel_path : "(null)");
         return false;
@@ -677,7 +681,7 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
     char part_path[264];
     snprintf(part_path, sizeof(part_path), "%s.part", local_path);
     FILE *f = fopen(part_path, "wb");
-    if (!f) return false;
+    if (!f) { s_dl_local_systemic = true; return false; }
 
     size_t offset = 0;
     bool ok = true;
@@ -701,6 +705,7 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
         }
         char *url = gas_url_build("download", extra);
         if (!url) { ok = false; break; }
+        s_dl_http_attempted = true;
         char *resp = http_get_reuse(url, 90000);
         if (!resp && !s_cancel) {   /* one fresh retry, then smaller */
             if (!wait_cancel(1500)) resp = http_get_reuse(url, 90000);
@@ -770,6 +775,7 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
         }
         known_total = total;
         if (dec_len > 0 && fwrite(b64, 1, dec_len, f) != dec_len) {
+            s_dl_local_systemic = true;   /* card full: systemic */
             free(resp);
             ok = false;
             break;
@@ -788,7 +794,7 @@ static bool download_drive_file(const char *file_id, const char *rel_path,
     /* Buffered writes can fail at the final flush (card full): an
      * unchecked fclose would swap a truncated .part over the good
      * copy. Verify what actually landed, too. */
-    if (fclose(f) != 0) ok = false;
+    if (fclose(f) != 0) { ok = false; s_dl_local_systemic = true; }
     if (ok) {
         struct stat pst;
         if (stat(part_path, &pst) != 0 || pst.st_size != (off_t)offset)
@@ -1867,7 +1873,16 @@ static void download_items(cJSON *items, bool news)
             } else {
                 s_dl_index_incomplete = true;
             }
-            if (++s_dl_fail_streak >= 20) {
+            /* Only transport/systemic failures count toward the
+             * abort streak (see picco_sync_dl_fail_counts): 20
+             * per-file refusals early in the sorted queue used to
+             * abort every sync at the same point, so nothing
+             * behind them ever landed. Per-file failures neither
+             * count nor reset the streak; success resets it. */
+            if (picco_sync_dl_fail_counts(s_last_http_code,
+                                          s_dl_http_attempted,
+                                          s_dl_local_systemic) &&
+                ++s_dl_fail_streak >= 20) {
             /* Per-file skip first (one bad file must not pause all);
              * only a long streak = dead script/network. Resume: tap
              * Sync again, finished files are skipped by size. */

@@ -350,6 +350,20 @@ int main(void)
     CHECK(!picco_sync_empty_keep_old(1, 12345));
     CHECK(!picco_sync_empty_keep_old(-1, 12345));
 
+    /* Download abort streak: only transport/systemic failures
+     * count. 20 per-file refusals (404/403/bad chunk reply) early
+     * in the sorted queue aborted every sync at the same point,
+     * so nothing behind them ever landed. */
+    CHECK(picco_sync_dl_fail_counts(0, true, false));    /* no response */
+    CHECK(picco_sync_dl_fail_counts(500, true, false));
+    CHECK(picco_sync_dl_fail_counts(503, true, false));
+    CHECK(picco_sync_dl_fail_counts(200, true, true));   /* card-full write */
+    CHECK(!picco_sync_dl_fail_counts(404, true, false));
+    CHECK(!picco_sync_dl_fail_counts(403, true, false));
+    CHECK(!picco_sync_dl_fail_counts(410, true, false));
+    CHECK(!picco_sync_dl_fail_counts(200, true, false)); /* bad chunk reply */
+    CHECK(!picco_sync_dl_fail_counts(0, false, false));  /* dest folder etc */
+
     if (failures) {
         printf("%d failures\n", failures);
         return 1;
