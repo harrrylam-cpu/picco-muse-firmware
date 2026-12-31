@@ -104,6 +104,18 @@ static inline int64_t picco_heavy_deadline_min(int64_t a, int64_t b)
     if (!b) return a;
     return a < b ? a : b;
 }
+/* Owners whose worker writes SD under the claim alone, with no
+ * busy flag covering every phase: deep sleep must wait them out
+ * or it tears the write. Comics clears its busy flag before the
+ * prefetch download/prune/manifest swap, so the claim is the
+ * only signal in that window. Sync/OTA/cards/briefing/reddit
+ * are covered by their own busy/status checks at the sleep
+ * sites. Pure helper so host tests pin the census. */
+static inline bool picco_heavy_is_sd_writer(picco_heavy_t who)
+{
+    return who == PICCO_HEAVY_COMICS || who == PICCO_HEAVY_STORE ||
+           who == PICCO_HEAVY_SOURCES || who == PICCO_HEAVY_DASH;
+}
 const char *picco_heavy_name(picco_heavy_t who);
 
 #ifdef __cplusplus

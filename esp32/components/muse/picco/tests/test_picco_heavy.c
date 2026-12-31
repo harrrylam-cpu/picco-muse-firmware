@@ -98,6 +98,20 @@ int main(void)
     assert(picco_heavy_deadline_min(0, 0) == 0);
     assert(picco_heavy_deadline_min(30, 42) == 30);
     assert(picco_heavy_deadline_min(42, 30) == 30);
+    /* Sleep writer census: owners whose worker writes SD/flash
+     * under the claim alone (no busy flag covering every phase)
+     * must block deep sleep. Comics clears its busy flag before
+     * the prefetch download/prune, so the claim is the only
+     * signal then — omitting it slept mid-write. Sync/OTA/cards/
+     * briefing/reddit are covered by their own busy/status
+     * checks at the sleep sites, not this helper. */
+    assert(picco_heavy_is_sd_writer(PICCO_HEAVY_COMICS));
+    assert(picco_heavy_is_sd_writer(PICCO_HEAVY_STORE));
+    assert(picco_heavy_is_sd_writer(PICCO_HEAVY_SOURCES));
+    assert(picco_heavy_is_sd_writer(PICCO_HEAVY_DASH));
+    assert(!picco_heavy_is_sd_writer(PICCO_HEAVY_NONE));
+    assert(!picco_heavy_is_sd_writer(PICCO_HEAVY_PAIR));
+    assert(!picco_heavy_is_sd_writer(PICCO_HEAVY_LOGS));
     printf("test_picco_heavy: ok\n");
     return 0;
 }

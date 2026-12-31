@@ -43118,15 +43118,15 @@ extern "C" bool picco_ui_sleep_pending(void)
  * running sync (SD writes) or OTA install
  * (flash writes). */
 /* Heavy SD writers beyond the busy flags below: store install,
- * sources cache and the dash reply save run under their heavy claim;
- * Reddit keeps a UI busy flag. Deep sleep over any of them
- * tears the write (or kills the turn with no partial save). */
+ * sources cache, the dash reply save and comics (busy clears
+ * before the prefetch download/prune, claim held through it)
+ * run under their heavy claim; Reddit keeps a UI busy flag.
+ * Deep sleep over any of them tears the write (or kills the
+ * turn with no partial save). */
 static bool heavy_writer_busy(void)
 {
     if (s_reddit_busy) return true;
-    picco_heavy_t o = picco_heavy_owner();
-    return o == PICCO_HEAVY_STORE || o == PICCO_HEAVY_SOURCES ||
-           o == PICCO_HEAVY_DASH;
+    return picco_heavy_is_sd_writer(picco_heavy_owner());
 }
 extern "C" bool picco_ui_sleep_blocked(void)
 {
