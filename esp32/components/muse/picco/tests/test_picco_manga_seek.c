@@ -255,6 +255,15 @@ int main(void)
     assert(!picco_manga_prefetch_chain(5, -1, true, false, true));
     /* Backed out of the reader: no chain (cross-task thumb free). */
     assert(!picco_manga_prefetch_chain(5, 6, true, false, false));
+    /* Stale-prev abort (efficiency 1a): prev decodes only while
+     * Harry is still on the spawn page; moved on -> skip prev so
+     * the chain starts the new next decode immediately. Next slot
+     * always decodes (it is the forward page either way). */
+    assert(picco_manga_prefetch_decode_slot(5, 5, true));
+    assert(!picco_manga_prefetch_decode_slot(5, 6, true));
+    assert(!picco_manga_prefetch_decode_slot(5, 4, true));
+    assert(picco_manga_prefetch_decode_slot(5, 5, false));
+    assert(picco_manga_prefetch_decode_slot(5, 6, false));
     /* Prefetch publish keys on the generation captured at spawn,
      * not the one current when the task first runs: a task spawned
      * for the old chapter but scheduled after a new chapter bumped

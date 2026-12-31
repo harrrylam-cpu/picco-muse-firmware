@@ -4453,6 +4453,12 @@ static void manga_prefetch_task(void *arg)
     for (int o = 0; o < 2; ++o) {
         int i = order[o];
         if (gen != s_manga_gen) break;   /* chapter changed under us */
+        /* Moved on during the next decode: prev is stale, skip it
+         * so the chain below starts the new next decode now. */
+        if (!picco_manga_prefetch_decode_slot(page,
+                                              picco_manga_current_page(),
+                                              i == 0))
+            break;
         int want = page + (i ? 1 : -1);
         if (want < 0 || want >= picco_manga_page_count()) {
             manga_cache_lock();

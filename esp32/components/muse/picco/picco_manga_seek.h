@@ -485,6 +485,18 @@ static inline bool picco_manga_prefetch_chain(int spawned_page,
            current_page != spawned_page;
 }
 
+/* Stale-prev abort: the prev decode runs after next, and during a
+ * rapid forward run Harry has already turned past the spawn page,
+ * so decoding prev only delays the chain that starts the new
+ * next decode. Skip prev once he has moved on; at reading pace
+ * (still on spawn page) prev decodes, preserving instant-prev. */
+static inline bool picco_manga_prefetch_decode_slot(int spawned_page,
+                                                    int current_page,
+                                                    bool prev_slot)
+{
+    return !prev_slot || current_page == spawned_page;
+}
+
 /* A prefetch publishes only for the chapter generation captured
  * when it was spawned. Capturing at task start instead let a task
  * spawned for the old chapter but first scheduled after a new
