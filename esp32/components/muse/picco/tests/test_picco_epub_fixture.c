@@ -224,11 +224,12 @@ static void stop_after_first(void *ctx, const picco_fmt_prog_info_t *info)
 }
 
 static char s_vanish_prog[160];
+static bool s_last_stalled;
 static void delete_prog_after_first(void *ctx,
                                     const picco_fmt_prog_info_t *info)
 {
     (void)ctx;
-    (void)info;
+    s_last_stalled = info->stalled;
     if (s_vanish_prog[0]) {
         remove(s_vanish_prog);   /* .prog vanishes mid-conversion */
         s_vanish_prog[0] = '\0';
@@ -742,9 +743,17 @@ int main(void)
         snprintf(vtxt, sizeof(vtxt), "%s", cache);
         vtxt[strlen(vtxt) - 5] = '\0';       /* strip .prog */
         s_stop = false;
+        s_last_stalled = false;
         assert(picco_fmt_convert_rest(ROOT "/vanish.epub", &s_stop, false,
                                       delete_prog_after_first,
                                       NULL) != ESP_OK);
+        /* The failure must report stalled: the reader tick respawns
+         * background conversion whenever it is wanted and not
+         * running, so an unreported persistent error (SD full,
+         * OOM, vanished prog) respawned every tick, reopening the
+         * zip/OPF each time and burning battery unbounded. Stalled
+         * pauses auto-retry; Harry's Next tap retries urgently. */
+        assert(s_last_stalled);
         assert(!exists(vtxt));               /* no garbage .txt */
         assert(picco_fmt_open_cache(ROOT "/vanish.epub", 0, cache,
                                     sizeof(cache), &info) == ESP_OK);

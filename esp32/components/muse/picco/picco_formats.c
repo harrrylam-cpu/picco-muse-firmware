@@ -1975,6 +1975,23 @@ static esp_err_t epub_convert_until(const char *src, epub_mode_t mode,
     esp_err_t err = epub_convert_until_locked(src, mode, cover_offset, stop,
                                               urgent, progress, ctx,
                                               out_path, out_cap, info);
+    if (err != ESP_OK && mode == EPUB_MODE_REST && progress) {
+        /* Report the failure as stalled, whichever exit took it
+         * (session open, chapter IO, finalize): the reader tick
+         * respawns background conversion while it is wanted and
+         * not running, so a persistent error with no stalled
+         * report respawned every tick, reopening the zip/OPF and
+         * burning battery unbounded. Stalled pauses auto-retry;
+         * Harry's Next tap retries urgently and clears it. The
+         * zeroed counts are ignored by the progress sink (bytes
+         * and estimate only ever grow, complete/truncated only
+         * ever set). A clean stop returns ESP_OK, never here. */
+        picco_fmt_prog_info_t pi;
+        memset(&pi, 0, sizeof(pi));
+        pi.partial = true;
+        pi.stalled = true;
+        progress(ctx, &pi);
+    }
     if (s_convert_mu) xSemaphoreGive(s_convert_mu);
     return err;
 }
