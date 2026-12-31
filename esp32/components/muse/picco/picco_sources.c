@@ -372,7 +372,6 @@ static esp_err_t start_job(job_t job, const char *msg, bool reserved)
     return ESP_OK;
 }
 
-esp_err_t picco_sources_refresh_start(void) { return start_job(JOB_REFRESH, "Getting your sources...", false); }
 
 esp_err_t picco_sources_set_start(const char *id, bool on)
 {

@@ -57,7 +57,6 @@ int picco_safemode_bad_boots(void);
 const char *picco_safemode_reason(void);
 
 /* First render is NOT proof (no-op, kept for callers). */
-void picco_safemode_first_render(void);
 /* 60 s stable uptime proves the boot: clear the counter.
  * No-op in safe mode, and only writes NVS once. */
 void picco_safemode_mark_healthy(void);

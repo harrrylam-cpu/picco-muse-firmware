@@ -23,10 +23,6 @@ bool picco_fmt_is_epub(const char *path);
 bool picco_fmt_is_pdf(const char *path);
 bool picco_fmt_is_cbz(const char *path);
 
-/* Convert an EPUB or PDF into a cached .txt file on the SD card (reuses an
- * existing cache). Writes the cache path to out_path. */
-esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t cap);
-
 /* Progressive EPUB open (Harry 2026-12-21: first/current chapter first,
  * the rest converts in the background; a mid-book resume never
  * reconverts earlier chapters). A partial conversion lives in
@@ -95,9 +91,6 @@ void picco_fmt_forget_stat(const char *src_path, size_t size, long mtime);
  * may be open or converting. Returns sets deleted. */
 int picco_fmt_prune_cache(int keep_sets, int max_delete);
 
-/* A JPEG (bytes in memory) decoded and fitted to a 480x800 gray page. */
-esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray_480x800);
-
 /* A JPEG or PNG fitted into W x H gray (W x H bytes): a zoomed page is 960 x 1600. */
 esp_err_t picco_fmt_image_sized(const uint8_t *img, size_t len, uint8_t *gray, int W, int H);
 /* PNG page streamed from SD (no whole-file copy: big manga PNGs
@@ -128,8 +121,6 @@ const char *picco_cbz_page_name(int idx);   /* entry basename, "" if none */
  * For formats the page decoder does not take itself (GIF pages go
  * through the Comics decoder in the reader). */
 uint8_t *picco_cbz_extract_page(int idx, size_t *len);
-/* Decode page idx into a caller-supplied 480*800 8-bit grayscale buffer. */
-esp_err_t picco_cbz_render_page(int idx, uint8_t *gray_480x800);
 /* The first page of the previous (dir < 0) or next chapter, a chapter being a
  * folder inside the archive; with one folder, 10 pages back or on. */
 int picco_cbz_chapter_page(int page, int dir);

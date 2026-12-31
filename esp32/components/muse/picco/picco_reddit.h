@@ -384,14 +384,6 @@ int picco_reddit_parse_comments(const char *json,
                                 picco_reddit_comment_t *out,
                                 int max_comments);
 
-/* Pure packing (host-tested): heights[] are per-comment pixel
- * heights, budget_px the page area. Returns end index (exclusive)
- * of the page starting at start: always at least one comment (a
- * long one gets its own page, drawn truncated to fit), then more
- * while they fit, so short comments fill the screen. */
-int picco_reddit_comment_page_end(const int *heights, int n,
-                                  int start, int budget_px);
-
 /* Pure parsers (host-tested): Code.gs Reddit shapes
  * (action=reddit_ask / reddit_comments). 0 when not configured. */
 int picco_reddit_parse_gas(const char *json,
@@ -478,8 +470,6 @@ void picco_reddit_set_sort(int sort);
  * unless this is set for the sub Harry tapped. */
 void picco_reddit_set_allow_nsfw(bool allow);
 
-int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
-                       char *err, size_t err_cap, bool *from_reddit);
 /* Endless pagination: after_in cursor ("" first page), after_out
  * receives next cursor ("" when exhausted / Lemmy fallback). */
 /* Returns count, 0 on failure, -1 for a valid Reddit reply with
@@ -496,8 +486,6 @@ int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
 /* Download a post image to the card cache (or reuse it).
  * Returns true with img_path set. Worker-task only. */
 void picco_reddit_image_cancel(void);
-bool picco_reddit_image(const picco_reddit_post_t *post,
-                        char *img_path, size_t img_cap);
 /* Download one image URL at a proxy width (800 = detail hi-rez,
  * also used to prefetch the next gallery pic). Cache key includes
  * the width. Worker-task only. */

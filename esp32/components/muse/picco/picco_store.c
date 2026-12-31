@@ -664,21 +664,6 @@ esp_err_t picco_store_install_start(int idx)
     return spawn(install_task, "picco_inst", "store");
 }
 
-esp_err_t picco_store_remove(int idx)
-{
-    if (s_busy) return ESP_ERR_INVALID_STATE;   /* don't race an install of the same item */
-    picco_store_item_t *items = (picco_store_item_t *)heap_caps_calloc(PICCO_STORE_MAX, sizeof(picco_store_item_t), MALLOC_CAP_SPIRAM);
-    if (!items) return ESP_ERR_NO_MEM;
-    int n = picco_store_items(items, PICCO_STORE_MAX);
-    esp_err_t r = ESP_ERR_INVALID_ARG;
-    if (idx >= 0 && idx < n) {
-        char dest[160];
-        item_dest(&items[idx], dest, sizeof(dest));
-        r = remove(dest) == 0 ? ESP_OK : ESP_FAIL;
-    }
-    free(items);
-    return r;
-}
 
 esp_err_t picco_store_fetch_text_start_as(const char *url, const char *kind)
 {

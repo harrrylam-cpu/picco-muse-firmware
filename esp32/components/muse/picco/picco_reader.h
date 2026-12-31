@@ -90,7 +90,6 @@ picco_reader_forget_list_t *picco_reader_forget_capture(const char *path);
 void picco_reader_forget_apply(picco_reader_forget_list_t *list,
                                const char *path);
 void picco_reader_forget_discard(picco_reader_forget_list_t *list);
-void picco_reader_forget(const char *path);
 
 /* Open a text/markdown/news document, restoring saved byte offset.
  * EPUB/PDF cache documents load a RAM window around the saved
@@ -161,10 +160,6 @@ void picco_manga_set_save_suppressed(bool suppressed);
 void picco_manga_save_current(void);   /* placeholder landing: place only */
 void picco_manga_note_opened(void);    /* landing: journal for Recent */
 const char *picco_manga_page_name(void);   /* file name of the current page */
-esp_err_t picco_manga_show_page(int page_idx);
-/* The page dithered into a 480x800 BW1 bitmap (60-byte rows, set bit = ink), for
- * the Hub to draw as part of its screen. */
-esp_err_t picco_manga_render_bw1(int page_idx, uint8_t *bw1);
 /* The same, zoomed: one quarter (0..3: top right, top left, bottom right, bottom
  * left) of the page at twice the size; quarter < 0 is the whole page. */
 esp_err_t picco_manga_render_bw1_zoom(int page_idx, uint8_t *bw1, int quarter);

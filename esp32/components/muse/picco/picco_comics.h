@@ -388,7 +388,6 @@ picco_comic_render_t picco_comics_render_bw1(const char *img_path,
 int picco_smbc_load(int index, picco_comic_t *out,
                     char *img_path, size_t img_cap,
                     char *err, size_t err_cap);
-int picco_smbc_count(void);
 
 /* Current newest-first index of a strip filename, or -1 when it is
  * no longer listed. SMBC positions are folder indices, so a sync

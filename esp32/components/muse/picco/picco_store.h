@@ -33,7 +33,6 @@ esp_err_t picco_store_refresh_start(void);
 int picco_store_items(picco_store_item_t *out, int max);
 /* Async: download, verify and install catalog item idx. */
 esp_err_t picco_store_install_start(int idx);
-esp_err_t picco_store_remove(int idx);
 /* Async: fetch a dashboard/weather app's text (at most 4 KB).
  * kind is "dashboard" or "weather": each keeps its own cache file,
  * loaded text and status, so one app never shows the other's page

@@ -317,46 +317,6 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
     return ESP_OK;
 }
 
-esp_err_t picco_ai_suggest_start(const char *context)
-{
-    if (__atomic_exchange_n(&s_busy, true, __ATOMIC_ACQ_REL))
-        return ESP_ERR_INVALID_STATE;
-    if (!picco_heavy_claim(PICCO_HEAVY_AI)) {
-        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
-        return ESP_ERR_INVALID_STATE;   /* quiet job: never queue behind TLS */
-    }
-    if (!picco_ai_configured()) {
-        picco_heavy_release(PICCO_HEAVY_AI);
-        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
-        return ESP_ERR_INVALID_STATE;
-    }
-    ai_job_t *job = (ai_job_t *)heap_caps_calloc(1, sizeof(ai_job_t),
-                                                 MALLOC_CAP_SPIRAM);
-    if (job) {
-        job->q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
-        job->ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
-    }
-    if (!job || !job->q || !job->ctx) {
-        if (job) { free(job->q); free(job->ctx); free(job); }
-        picco_heavy_release(PICCO_HEAVY_AI);
-        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
-    if (context) picco_ai_copy_utf8(job->ctx, AI_CTX_MAX + 1, context);
-    strlcpy(job->task, "suggest", sizeof(job->task));
-    job->quiet = true;
-    /* Keep the last suggestions until fresh ones land: clearing
-     * here meant a failed quiet fetch erased them for nothing. */
-    s_quiet = true;   /* not s_st.busy: nothing on screen says "Thinking" */
-    job->gen = atomic_fetch_add(&s_gen, 1) + 1;
-    atomic_store(&s_started_us, esp_timer_get_time());
-    if (!picco_task_spawn(ai_task, "picco_ai", 8192, job, 3)) {
-        free(job->q); free(job->ctx); free(job);
-        picco_heavy_release(PICCO_HEAVY_AI);
-        s_quiet = false;
-        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
-        return ESP_ERR_NO_MEM;
-    }
-    return ESP_OK;
-}
 
 void picco_ai_abandon_if_hung(void)
 {

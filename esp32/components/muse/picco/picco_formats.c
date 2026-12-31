@@ -2498,22 +2498,6 @@ static esp_err_t pdf_to_text(const char *src, const char *dst,
 
 /* Whole-book conversion, kept for callers that need the finished
  * cache synchronously; the reader uses the progressive open. */
-esp_err_t picco_fmt_to_text_cache(const char *src_path, char *out_path, size_t cap)
-{
-    if (!src_path || !out_path) return ESP_ERR_INVALID_ARG;
-    struct stat st;
-    if (stat(src_path, &st) != 0) return ESP_ERR_NOT_FOUND;
-    if (picco_fmt_is_pdf(src_path))
-        return picco_fmt_open_cache(src_path, 0, out_path, cap, NULL);
-    if (!picco_fmt_is_epub(src_path)) return ESP_ERR_NOT_SUPPORTED;
-    picco_fmt_prog_info_t info;
-    esp_err_t err = picco_fmt_open_cache(src_path, 0, out_path, cap, &info);
-    if (err != ESP_OK || info.complete) return err;
-    err = picco_fmt_convert_rest(src_path, NULL, true, NULL, NULL);
-    if (err != ESP_OK) return err;
-    return picco_fmt_prog_info(src_path, &info, out_path, cap) && info.complete
-               ? ESP_OK : ESP_FAIL;
-}
 
 void picco_fmt_forget_stat(const char *src_path, size_t size, long mtime)
 {
@@ -3429,17 +3413,6 @@ static uint8_t *image_decode_gray(const uint8_t *img, size_t len, int min_w, int
     return jpeg_decode_gray(img, len, min_w, min_h, ow, oh, oom);
 }
 
-esp_err_t picco_fmt_jpeg_page(const uint8_t *jpg, size_t len, uint8_t *gray)
-{
-    if (!jpg || !gray) return ESP_ERR_INVALID_ARG;
-    int w = 0, h = 0;
-    bool oom = false;
-    uint8_t *tmp = image_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h, &oom);
-    if (!tmp) return oom ? ESP_ERR_NO_MEM : ESP_FAIL;
-    fit_to_page(tmp, w, h, gray);
-    free(tmp);
-    return ESP_OK;
-}
 
 
 static void png_strip_sink(void *ctx, const uint8_t *grow, int w, int y)
@@ -3867,31 +3840,6 @@ esp_err_t picco_cbz_render_page_sized(int idx, uint8_t *gray, int W, int H)
     return err;
 }
 
-esp_err_t picco_cbz_render_page(int idx, uint8_t *gray)
-{
-    if (idx < 0 || idx >= s_cbz_count || !gray) return ESP_ERR_INVALID_ARG;
-    const picco_zip_entry_t *e = &s_cbz.ents[s_cbz_pages[idx]];
-    if (!(has_ext(e->name, ".jpg") || has_ext(e->name, ".jpeg") ||
-        has_ext(e->name, ".jfif") || has_ext(e->name, ".jpe") ||
-        has_ext(e->name, ".png"))) {
-        ESP_LOGW(TAG, "unsupported page format (convert to JPEG or PNG): %s", e->name);
-        memset(gray, 0xFF, PAGE_W * PAGE_H);
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-    size_t len = 0;
-    bool extract_oom = false;
-    uint8_t *jpg = picco_zip_extract_oom(&s_cbz, s_cbz_pages[idx], &len,
-                                         &extract_oom);
-    if (!jpg) return extract_oom ? ESP_ERR_NO_MEM : ESP_FAIL;
-    int w = 0, h = 0;
-    bool oom = false;
-    uint8_t *tmp = image_decode_gray(jpg, len, PAGE_W, PAGE_W, &w, &h, &oom);
-    free(jpg);
-    if (!tmp) return oom ? ESP_ERR_NO_MEM : ESP_FAIL;
-    fit_to_page(tmp, w, h, gray);
-    free(tmp);
-    return ESP_OK;
-}
 
 /* Chapters inside a .cbz are its folders: ch01/001.jpg, ch02/001.jpg... */
 static size_t dir_prefix_len(const char *name)

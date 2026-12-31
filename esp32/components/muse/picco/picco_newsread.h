@@ -45,7 +45,6 @@ bool picco_news_is_read(const char *path);
 int picco_news_purge(const char *keep_path);
 /* The trash can: deletes the article now. UI task. */
 /* Delete every read article now (the Clear read button). Returns count. */
-int picco_news_delete_all_read(void);
 /* Copy up to max read-article paths (for batched delete with
  * progress); returns count. Delete each with picco_news_delete_now. */
 int picco_news_read_paths(char (*out)[192], int max);

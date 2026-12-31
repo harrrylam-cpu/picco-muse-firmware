@@ -43,7 +43,6 @@ void picco_sources_load_cache(void);
 bool picco_sources_refresh_blocking(void);
 
 /* In the background: fetch the list; switch one on or off; add a feed by URL. */
-esp_err_t picco_sources_refresh_start(void);
 esp_err_t picco_sources_set_start(const char *id, bool on);
 esp_err_t picco_sources_fav_start(const char *id, bool fav);
 esp_err_t picco_sources_add_start(const char *url);

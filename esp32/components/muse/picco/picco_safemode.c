@@ -203,13 +203,6 @@ static void clear_counter(const char *why)
     ESP_LOGI(TAG, "boot proven (%s): bad-boot counter cleared", why);
 }
 
-void picco_safemode_first_render(void)
-{
-    /* No longer proof of a healthy boot: Harry's reader rendered,
-     * then panicked decoding the next PNG page, 26 reboots in a
-     * row, and this clear kept safe mode from ever landing.
-     * Kept as a no-op for callers; 60 s stable uptime clears. */
-}
 static bool stable_uptime(void)
 {
     return picco_safemode_healthy_clears((uint8_t)s_bad,

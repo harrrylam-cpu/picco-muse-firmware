@@ -1749,20 +1749,6 @@ int picco_reddit_parse_gas_subs(const char *json,
     return n;
 }
 
-int picco_reddit_comment_page_end(const int *heights, int n,
-                                  int start, int budget_px)
-{
-    if (!heights || n <= 0 || start < 0 || start >= n) return start;
-    int used = 0, end = start;
-    while (end < n) {
-        int h = heights[end] > 0 ? heights[end] : 1;
-        if (h > 100000) h = 100000;   /* used+h must not overflow */
-        if (end > start && h > budget_px - used) break;
-        used += h;
-        end++;
-    }
-    return end;
-}
 
 /* Pagination cursor / more flag, parsed properly: a strstr scan
  * could match look-alike text inside a post and missed spaced
@@ -2099,12 +2085,6 @@ void picco_reddit_set_sort(int sort)
     s_reddit_sort = sort < 0 ? 0 : sort > 2 ? 2 : sort;
 }
 
-int picco_reddit_fetch(int mode, picco_reddit_post_t *out, int max_posts,
-                       char *err, size_t err_cap, bool *from_reddit)
-{
-    return picco_reddit_fetch_page(mode, out, max_posts, err, err_cap,
-                                   from_reddit, NULL, NULL, 0, 0);
-}
 
 int picco_reddit_fetch_page(int mode, picco_reddit_post_t *out,
                             int max_posts, char *err, size_t err_cap,
@@ -2442,13 +2422,6 @@ static bool image_attempt(const char *url, const char *tmp,
     return ok;
 }
 
-bool picco_reddit_image(const picco_reddit_post_t *post,
-                        char *img_path, size_t img_cap)
-{
-    if (!post) return false;
-    return picco_reddit_image_url(picco_reddit_post_img(post),
-                                  240, img_path, img_cap, 0);
-}
 
 bool picco_reddit_image_url(const char *url, int width,
                             char *img_path, size_t img_cap,

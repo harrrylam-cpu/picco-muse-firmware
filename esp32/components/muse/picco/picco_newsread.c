@@ -439,27 +439,6 @@ int picco_news_read_paths(char (*out)[192], int max)
     return n;
 }
 
-int picco_news_delete_all_read(void)
-{
-    lock();
-    load();
-    if (!s_loaded) { unlock(); return 0; }
-    int deleted = 0, w = 0;
-    for (int i = 0; i < s_n; ++i) {
-        if (remove(s_read[i].path) == 0 || errno == ENOENT) {
-            deleted++;
-            note_gone(s_read[i].path);
-            continue;
-        }
-        ESP_LOGW(TAG, "clear remove failed, keeping: %s", s_read[i].path + 13);
-        if (w != i) s_read[w] = s_read[i];
-        w++;
-    }
-    if (deleted) { s_n = w; save(); }
-    unlock();
-    ESP_LOGI(TAG, "cleared %d read articles", deleted);
-    return deleted;
-}
 
 #define LIB_GONE_FILE "/sdcard/.picco_state/lib_gone.txt"   /* books and manga: never pruned */
 

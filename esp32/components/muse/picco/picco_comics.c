@@ -3037,13 +3037,6 @@ static int smbc_list(char (**names_out)[SMBC_NAME_MAX])
     return comic_dir_list(PICCO_SMBC_DIR, names_out);
 }
 
-int picco_smbc_count(void)
-{
-    char (*names)[SMBC_NAME_MAX] = NULL;
-    int n = smbc_list(&names);
-    free(names);
-    return n < 0 ? 0 : n;
-}
 
 int picco_smbc_index_of(const char *name)
 {

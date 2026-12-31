@@ -572,10 +572,6 @@ void picco_reader_forget_apply(picco_reader_forget_list_t *list,
     picco_reader_forget_discard(list);
 }
 
-void picco_reader_forget(const char *path)
-{
-    picco_reader_forget_apply(NULL, path);
-}
 
 /* Position files: "<pos>\n<source path>\n", written via .tmp + rename so
  * power loss mid-write can't truncate the saved place away. The path line
@@ -2708,35 +2704,9 @@ static esp_err_t manga_page_gray_sized(int page_idx, uint8_t *gray, int W, int H
     return err;
 }
 
-esp_err_t picco_manga_show_page(int page_idx)
-{
-    manga_lock();
-    if (page_idx < 0 || page_idx >= s_manga_count) {
-        manga_unlock();
-        return ESP_ERR_INVALID_ARG;
-    }
-    s_manga_idx = page_idx;
-    manga_save_pos();
-    uint8_t *gray = (uint8_t *)heap_caps_malloc(480 * 800, MALLOC_CAP_SPIRAM);
-    if (!gray) {
-        manga_unlock();
-        return ESP_ERR_NO_MEM;
-    }
-    esp_err_t err = manga_page_gray(page_idx, gray);
-    if (picco_manga_render_unseen((int)err)) s_manga_truncated = true;
-    if (err == ESP_OK) {
-        s_manga_seen_idx = page_idx;
-        manga_save_pos();   /* seen last page may finish now */
-        err = picco_eink_present_gray4(gray);
-    }
-    free(gray);
-    manga_unlock();
-    return err;
-}
 
 /* Page idx dithered (Floyd-Steinberg) into a 480x800 BW1 bitmap: rows of 60 bytes,
  * MSB first, set bit = ink. Drawn by the Hub like any other part of its screen. */
-esp_err_t picco_manga_render_bw1(int page_idx, uint8_t *bw1) { return picco_manga_render_bw1_zoom(page_idx, bw1, -1); }
 
 static esp_err_t manga_render_locked(int page_idx, uint8_t *bw1, int quarter,
                                      bool make_current);
