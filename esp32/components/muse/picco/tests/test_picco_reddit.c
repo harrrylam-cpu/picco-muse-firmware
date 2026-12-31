@@ -34,6 +34,40 @@ static const char *JSON =
     "\"counts\":{\"score\":0,\"comments\":0}}"
     "]}";
 
+/* Modeled font: ASCII/'?' 11px, 3-byte codepoint 20px, 4-byte
+ * 22px; a truncated sequence measures '?' per byte, as
+ * sanitize_utf8 + measureText do on device. */
+int wrap_test_measure(const char *s, void *ctx)
+{
+    (void)ctx;
+    int w = 0;
+    while (*s && *s != '\n') {
+        size_t n = picco_reddit_utf8_scalar_bytes(s);
+        w += n == 3 ? 20 : n == 4 ? 22 : 11;
+        s += n;
+    }
+    return w;
+}
+/* fit_line replica (muse_eink_ui.cpp): where the next line
+ * starts after one wrapped line. */
+const char *wrap_test_fit_next(const char *text, int w)
+{
+    size_t brk = 0, i = 0;
+    for (; text[i] && text[i] != '\n';
+         i += picco_reddit_utf8_scalar_bytes(text + i)) {
+        if (text[i] == ' ') brk = i;
+        size_t end = i + picco_reddit_utf8_scalar_bytes(text + i);
+        char buf[512];
+        memcpy(buf, text, end);
+        buf[end] = '\0';
+        if (wrap_test_measure(buf, NULL) > w && i > 0) {
+            size_t n = brk ? brk : i;
+            return text + n + (text[n] == ' ');
+        }
+    }
+    return text + i + (text[i] == '\n');
+}
+
 int main(void)
 {
     /* Boss residency bar: Reddit static <=96K target (112K hard)
@@ -1478,6 +1512,47 @@ int main(void)
     CHECK(picco_reddit_pending_action(false, true, false, 1, true,
                                       true, true, true) ==
           PICCO_REDDIT_PENDING_NONE);
+
+    /* Continuation slices break where fit_line breaks, codepoint
+     * by codepoint: the old byte-wise skip measured prefixes
+     * ending mid-codepoint ('?' per byte after sanitize), so
+     * long CJK/emoji comments continued mid-character. Modeled
+     * widths: ASCII/'?' 11px, CJK 20px, emoji 22px. */
+    {
+        extern int wrap_test_measure(const char *, void *);
+        extern const char *wrap_test_fit_next(const char *, int);
+        static char cjk[200 * 3 + 1];
+        for (int i = 0; i < 200; i++)
+            memcpy(cjk + i * 3, "\xE4\xBD\xA0", 3);
+        cjk[600] = '\0';
+        const char *p = cjk;
+        for (int line = 1; line <= 6; line++) {
+            p = wrap_test_fit_next(p, 452);
+            CHECK(picco_reddit_wrap_skip(cjk, 452, line,
+                                         wrap_test_measure,
+                                         NULL) == p);
+        }
+        static char mixed[4096];
+        mixed[0] = '\0';
+        for (int i = 0; i < 40; i++)
+            strcat(mixed, "hello \xF0\x9F\x98\x80 world "
+                          "\xE4\xBD\xA0\xE5\xA5\xBD again\n\n"
+                          "next para here ");
+        p = mixed;
+        for (int line = 1; line <= 12 && *p; line++) {
+            p = wrap_test_fit_next(p, 452);
+            CHECK(picco_reddit_wrap_skip(mixed, 452, line,
+                                         wrap_test_measure,
+                                         NULL) == p);
+        }
+        /* Short multi-line remainder is not one line. */
+        CHECK(picco_reddit_wrap_skip("ab\ncd", 452, 1,
+                                     wrap_test_measure,
+                                     NULL)[0] == 'c');
+        CHECK(picco_reddit_wrap_skip("ab\n\ncd", 452, 2,
+                                     wrap_test_measure,
+                                     NULL)[0] == 'c');
+    }
 
     if (failures) printf("%d failures\n", failures);
     else printf("all reddit tests passed\n");

@@ -2248,39 +2248,19 @@ static int reddit_comment_pages(bool store = true)
 }
 
 /* Start of wrapped line `skip` in text (word-boundary wrap at
- * width, mirroring draw_wrapped's fit). */
+ * width, mirroring draw_wrapped's fit). Pure helper in
+ * picco_reddit.h walks codepoints like fit_line; the old
+ * byte-wise walk broke long CJK/emoji comments mid-character
+ * on continuation pages. */
+static int reddit_measure_m20(const char *prefix, void *)
+{
+    return text_width(FONT_M20, prefix);
+}
 static const char *reddit_wrap_skip(const char *text, int width,
                                     int skip)
 {
-    const char *p = text;
-    char buf[256];
-    for (int line = 0; line < skip && *p; line++) {
-        if (*p == '\n') { p++; continue; }  /* blank line, as fit_line */
-        size_t len = strlen(p);
-        if (len < sizeof(buf) && !strchr(p, '\n')) {
-            /* text_width stops at the first newline, so this
-             * one-line shortcut is only valid with none left;
-             * otherwise a short multi-line remainder was mistaken
-             * for one fitting line and its tail never rendered. */
-            memcpy(buf, p, len + 1);
-            if (text_width(FONT_M20, buf) <= width) return p + len;
-        }
-        size_t fit = 0, brk = 0;
-        for (size_t i = 0; p[i] && p[i] != '\n' && i < sizeof(buf) - 1;
-             i++) {
-            if (p[i] == ' ') brk = i;
-            memcpy(buf, p, i + 1);
-            buf[i + 1] = '\0';
-            if (text_width(FONT_M20, buf) > width && i > 0) {
-                fit = brk ? brk : i;
-                break;
-            }
-            fit = i + 1;
-        }
-        if (!fit) break;
-        p += fit + (p[fit] == ' ' || p[fit] == '\n' ? 1 : 0);
-    }
-    return p;
+    return picco_reddit_wrap_skip(text, width, skip,
+                                  reddit_measure_m20, nullptr);
 }
 
 static void reddit_turn(int dir);

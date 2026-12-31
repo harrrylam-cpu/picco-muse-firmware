@@ -120,6 +120,73 @@ static inline int picco_reddit_pending_action(bool busy, bool worker_tail,
     if (detail_advance) return PICCO_REDDIT_PENDING_CLEAR;
     return PICCO_REDDIT_PENDING_NONE;
 }
+/* Comment continuation slices must break lines exactly where
+ * draw_wrapped's fit_line does, or the slice re-wraps to a
+ * different line count and its tail is dots-truncated away.
+ * fit_line walks codepoints; the old byte-wise skip measured
+ * prefixes ending mid-codepoint, which sanitize_utf8 turns
+ * into one '?' per byte, so a long CJK/emoji comment's
+ * continuation pages started mid-character and garbled/lost
+ * text. Pure here with the font measure injected; scalar
+ * lengths mirror muse_eink_text.h utf8_scalar_bytes. */
+static inline size_t picco_reddit_utf8_scalar_bytes(const char *s)
+{
+    unsigned char c = (unsigned char)s[0];
+    if (!c) return 0;
+    if (c < 0x80) return 1;
+    size_t n = c >= 0xC2 && c <= 0xDF ? 2
+               : c >= 0xE0 && c <= 0xEF ? 3
+               : c >= 0xF0 && c <= 0xF4 ? 4 : 1;
+    if (n == 1) return 1;
+    for (size_t i = 1; i < n; i++)
+        if (((unsigned char)s[i] & 0xC0) != 0x80) return 1;
+    unsigned char second = (unsigned char)s[1];
+    if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+        (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90))
+        return 1;
+    return n;
+}
+typedef int (*picco_reddit_measure_fn)(const char *prefix, void *ctx);
+/* Start of wrapped line `skip` in text, mirroring fit_line:
+ * break at the last space that fits, else between codepoints. */
+static inline const char *picco_reddit_wrap_skip(
+    const char *text, int width, int skip,
+    picco_reddit_measure_fn measure, void *ctx)
+{
+    const char *p = text;
+    char buf[256];
+    for (int line = 0; line < skip && *p; line++) {
+        if (*p == '\n') { p++; continue; }  /* blank line, as fit_line */
+        size_t len = strlen(p);
+        if (len < sizeof(buf) && !strchr(p, '\n')) {
+            /* One-line shortcut only with no newline left:
+             * measure stops at the first newline, so a short
+             * multi-line remainder is not one fitting line. */
+            memcpy(buf, p, len + 1);
+            if (measure(buf, ctx) <= width) return p + len;
+        }
+        size_t brk = 0, i = 0;
+        bool broke = false;
+        for (; p[i] && p[i] != '\n'; i += picco_reddit_utf8_scalar_bytes(p + i)) {
+            if (p[i] == ' ') brk = i;
+            size_t end = i + picco_reddit_utf8_scalar_bytes(p + i);
+            if (end >= sizeof(buf)) break;  /* unreachable at device
+                                             * width/font; line ends
+                                             * here rather than
+                                             * measuring a cut prefix */
+            memcpy(buf, p, end);
+            buf[end] = '\0';
+            if (measure(buf, ctx) > width && i > 0) {
+                size_t n = brk ? brk : i;
+                p += n + (p[n] == ' ' ? 1 : 0);
+                broke = true;
+                break;
+            }
+        }
+        if (!broke) p += i + (p[i] == '\n' ? 1 : 0);
+    }
+    return p;
+}
 typedef struct {
     char text[1536];  /* exact comment text (wording untouched;
                        * longer than the old 640 cap that cut
