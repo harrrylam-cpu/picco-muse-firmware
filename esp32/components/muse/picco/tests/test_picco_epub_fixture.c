@@ -8,6 +8,7 @@
  *      -include host_stubs/host_compat.h \
  *      test_picco_epub_fixture.c ../picco_formats.c \
  *      ../picco_archive.c ../picco_textnorm.c ../picco_heavy.c \
+ *      ../picco_natural.c ../picco_formats_parse.c \
  *      -o /tmp/t && /tmp/t
  *
  * Covers: first-chunk open (partial, no .txt), resume from partial
@@ -322,7 +323,10 @@ int main(void)
         at = found + strlen(order[i]);
     }
     assert(count_sub(text, "NAVTOKEN") == 0);
-    assert(count_sub(text, "1 chapter couldn't be read") == 1);
+    /* gone.xhtml plus the placeholder pic.jpg spine page: both
+     * unseen, both counted missing, book truncated. */
+    assert(count_sub(text, "2 chapters couldn't be read") == 1);
+    assert(info.truncated);
     free(text);
     /* 8 chapter marks: title, 1, 2, pic, 3, 4, 5, 6 (missing/nav none). */
     assert(picco_fmt_prog_chapters(BOOK, chaps, 16) == 8);
@@ -358,7 +362,7 @@ int main(void)
     assert(count_sub(text, "GARBAGETAIL") == 0);
     assert(count_sub(text, "CHAPTERTHREE") == 1);
     assert(count_sub(text, "CHAPTERSIX") == 1);
-    assert(count_sub(text, "1 chapter couldn't be read") == 1);
+    assert(count_sub(text, "2 chapters couldn't be read") == 1);
     free(text);
 
     /* DRM still refuses, with no partial cache left behind. */
@@ -702,6 +706,15 @@ int main(void)
         assert(picco_fmt_prog_info(ROOT "/imgspine.epub", &info, cache,
                                    sizeof(cache)));
         assert(info.complete);
+        /* Placeholder spine pages are unseen pages: the book must
+         * report truncated (finish blocked), with the .trunc
+         * sidecar, never complete-and-finishable over them. */
+        assert(info.truncated);
+        {
+            char tp[192];
+            snprintf(tp, sizeof(tp), "%s.trunc", cache);
+            assert(exists(tp));
+        }
         text = read_all(cache, &tlen);
         assert(count_sub(text, "IMGSPINEONE") == 1);
         assert(count_sub(text, "IMGSPINETWO") == 1);

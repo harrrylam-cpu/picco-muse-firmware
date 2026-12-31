@@ -70,7 +70,9 @@ static void cache_path_for(const char *src, size_t size, long mtime, char *out, 
     h ^= (uint32_t)size;
     h *= 16777619u;
     h ^= (uint32_t)mtime;   /* replaced book at same path/size must not serve stale text */
-    h ^= 0x76370000u;   /* cache format v7: v6 + scene breaks (<hr>/<br><br>) */
+    h ^= 0x76380000u;   /* cache format v8: v7 + placeholder image spine
+                         * pages count missing/truncated, so v7 caches
+                         * that baked them finishable reconvert */
     snprintf(out, cap, CACHE_DIR "/%08lx.txt", (unsigned long)h);
 }
 
@@ -1598,13 +1600,19 @@ static epub_item_result_t epub_convert_one(epub_sess_t *s, int64_t deadline_us,
                 strlcpy(t.chap_dir, s->opf_dir, sizeof(t.chap_dir));
                 fputc('\f', out);
                 if (!epub_picture(&t, s->man[m].href) && !t.picture_oom) {
-                    /* A page that can't show still holds its place, named. */
+                    /* A page that can't show still holds its place, named.
+                     * It is an unseen page, so count it missing: finalize
+                     * then marks truncated (.trunc sidecar) and the book
+                     * cannot finish-mark over it. pictures_capped already
+                     * truncates on its own flag; OOM never reaches here
+                     * (staged chapter discarded, retried). */
                     const char *base = strrchr(s->man[m].href, '/');
                     fprintf(out, "[Page image couldn't be shown: %s]\n",
                             base ? base + 1 : s->man[m].href);
                     t.newlines = 1;
                     t.space = true;
                     t.chars += 40;   /* placeholder is content */
+                    if (!t.pictures_capped) missing = 1;
                 }
                 chapter = true;
                 break;
