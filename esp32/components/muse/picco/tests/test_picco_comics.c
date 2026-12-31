@@ -1248,6 +1248,13 @@ int main(void)
          * known-empty manifest filename rank is the order. */
         CHECK(!picco_comics_feed_prune_may(true, true, false, 40));
         CHECK(picco_comics_feed_prune_may(true, true, false, 0));
+        /* Cached-first only for a stale-RAM tap: the prefetch
+         * stale-manifest refresh forces online, or it serves the
+         * cached newest strip and new strips never appear. */
+        CHECK(picco_comics_feed_try_cache_first(false, false));
+        CHECK(!picco_comics_feed_try_cache_first(false, true));
+        CHECK(!picco_comics_feed_try_cache_first(true, false));
+        CHECK(!picco_comics_feed_try_cache_first(true, true));
     }
 
     /* Offline pick keeps manifest positions: a bad/undownloaded

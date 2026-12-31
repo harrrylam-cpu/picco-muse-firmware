@@ -220,6 +220,14 @@ bool picco_comics_manifest_merge_may(bool read_known, bool alloc_ok);
  * is the order, so it may). Pure. */
 bool picco_comics_feed_prune_may(bool read_known, bool stems_ok,
                                  bool scratch_ok, int ns);
+/* Cached-first gate for a feed load: a tap with a stale RAM feed
+ * serves the card copy instantly and lets prefetch refresh behind
+ * it, but the prefetch stale-manifest refresh itself must force
+ * online -- through the cached-first path it no-oped on the cached
+ * newest strip, the manifest never advanced, and no new strip
+ * ever appeared. Pure. */
+bool picco_comics_feed_try_cache_first(bool ram_fresh,
+                                       bool force_online);
 /* Index of a stem in a manifest-ordered stem list, or -1. Pure. */
 int picco_comics_stem_index(char (*stems)[32], int n, const char *stem);
 /* Offline pick by manifest position: display index counts every

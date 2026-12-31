@@ -1592,6 +1592,12 @@ bool picco_comics_feed_prune_may(bool read_known, bool stems_ok,
     return scratch_ok || ns == 0;
 }
 
+bool picco_comics_feed_try_cache_first(bool ram_fresh,
+                                       bool force_online)
+{
+    return !ram_fresh && !force_online;
+}
+
 int picco_comics_stem_index(char (*stems)[32], int n, const char *stem)
 {
     if (!stems || !stem || !stem[0]) return -1;
@@ -3520,7 +3526,8 @@ static int feed_load_cached(int feed, int index, picco_comic_t *out,
     return 0;
 }
 
-static int feed_load_locked(int feed, int index, picco_comic_t *out,
+static int feed_load_locked(int feed, int index, bool force_online,
+                            picco_comic_t *out,
                             char *img_path, size_t img_cap,
                             char *err, size_t err_cap)
 {
@@ -3535,10 +3542,12 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
     /* Cached-first when the RAM feed is stale: a strip already on
      * the card shows instantly (offline too); the prefetch phase
      * refreshes the feed/manifest behind it. Only a cache miss
-     * (or no manifest yet) pays the network on the tap. */
+     * (or no manifest yet) pays the network on the tap. The
+     * prefetch refresh forces online past this, or it would serve
+     * the cached newest strip and never refetch the feed. */
     bool ram_fresh = s_feed_cached == feed && s_feed_count > 0 &&
                      esp_timer_get_time() - s_feed_at_us < 3600000000LL;
-    if (!ram_fresh) {
+    if (picco_comics_feed_try_cache_first(ram_fresh, force_online)) {
         char (*stems)[32] = heap_caps_malloc(
             PICCO_COMICS_CACHE_KEEP * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         int ns = stems ? feed_manifest_read(dir, stems,
@@ -3707,18 +3716,27 @@ static int feed_load_locked(int feed, int index, picco_comic_t *out,
     return 0;
 }
 
-int picco_feed_comic_load(int feed, int index, picco_comic_t *out,
-                          char *img_path, size_t img_path_cap,
-                          char *err, size_t err_cap)
+static int feed_comic_load(int feed, int index, bool force_online,
+                           picco_comic_t *out,
+                           char *img_path, size_t img_path_cap,
+                           char *err, size_t err_cap)
 {
     if (!out || !img_path || img_path_cap < 32) return -1;
     memset(out, 0, sizeof(*out));
     picco_comics_init();
     if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
-    int rc = feed_load_locked(feed, index, out, img_path,
+    int rc = feed_load_locked(feed, index, force_online, out, img_path,
                               img_path_cap, err, err_cap);
     if (s_mu) xSemaphoreGive(s_mu);
     return rc;
+}
+
+int picco_feed_comic_load(int feed, int index, picco_comic_t *out,
+                          char *img_path, size_t img_path_cap,
+                          char *err, size_t err_cap)
+{
+    return feed_comic_load(feed, index, false, out, img_path,
+                           img_path_cap, err, err_cap);
 }
 
 void picco_feed_comic_prefetch(int feed, int index)
@@ -3740,9 +3758,11 @@ void picco_feed_comic_prefetch(int feed, int index)
               esp_timer_get_time() - s_feed_fail_at[feed] < 600000000LL)) {
             picco_comic_t meta;
             char path[160], err[64];
-            /* Index 0 online: refreshes manifest + warms newest. */
-            picco_feed_comic_load(feed, 0, &meta, path, sizeof(path),
-                                  err, sizeof(err));
+            /* Index 0 forced online: refreshes manifest + warms
+             * newest. Cached-first here no-oped on the cached
+             * newest strip and the feed never advanced. */
+            feed_comic_load(feed, 0, true, &meta, path, sizeof(path),
+                            err, sizeof(err));
         }
     }
     picco_comic_t meta;
