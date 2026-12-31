@@ -205,7 +205,7 @@ static picco_muse_seen_t s_rejected; /* msg ids proven foreign:
                                 * continuing post-ack) drop too */
 /* Committed-final ids beyond the 16-entry seen ring: a replayed
  * final evicted from the ring appended the whole text twice. */
-static char s_commit_ids[48][80];
+static EXT_RAM_BSS_ATTR char s_commit_ids[48][80]; /* PSRAM: internal BSS is DMA-scarce */
 static int s_commit_ids_next;
 /* Last delta segment committed on a message switch, replaceable by
  * that message's real final instead of the final dropping as seen. */
@@ -1648,7 +1648,7 @@ esp_err_t picco_muse_fresh_news(void)
      * for a Canadian (money, safety, policy affecting him, major
      * events), not dry institutional/financial-projection items.
      * No source line/bullet (Harry: "I dont care about source"). */
-    static char prompt[4096];
+    static EXT_RAM_BSS_ATTR char prompt[4096];
     snprintf(prompt, sizeof(prompt), "%s",
         "Fresh news doomscroll batch for my Picco e-ink reader - "
         "research what is actually new right now. Tap-driven, I will "
@@ -1689,7 +1689,7 @@ esp_err_t picco_muse_fresh_news(void)
 esp_err_t picco_muse_tap_option(const char *choice, bool briefing)
 {
     if (!choice || !choice[0]) return ESP_ERR_INVALID_ARG;
-    static char q[4096];
+    static EXT_RAM_BSS_ATTR char q[4096];
     snprintf(q, sizeof(q),
              "[Tapped on my Picco] %.*s\nAnswer in the same doomscroll "
              "format: each article fits ONE Picco page, no scrolling, "
@@ -1755,7 +1755,7 @@ void picco_muse_cancel(void)
 esp_err_t picco_muse_retry_last(void)
 {
     ensure_lock();
-    static char prompt[4096];   /* not 4k of UI stack */
+    static EXT_RAM_BSS_ATTR char prompt[4096];   /* not 4k of UI stack */
     bool news, briefing;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_state.busy || !s_prompt_full[0]) {
