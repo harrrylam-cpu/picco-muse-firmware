@@ -119,8 +119,10 @@ size_t picco_reader_converted_bytes(void);
 void picco_reader_stop_conversion(void);
 /* Ensure background conversion is running (deferred spawn after a
  * switch, wake back into the reader). Call from the UI tick while
- * the reader page is up. */
-void picco_reader_tick(void);
+ * the reader page is up. Returns true when preservation landed on
+ * the deep saved place and moved the offset under the page on
+ * screen (UI must invalidate its page measurement + redraw). */
+bool picco_reader_tick(void);
 const char *picco_reader_path(void);   /* the open document's original path ("" if none) */
 const char *picco_manga_source(void);  /* the open manga folder or .cbz */
 bool picco_manga_is_cbz(void);

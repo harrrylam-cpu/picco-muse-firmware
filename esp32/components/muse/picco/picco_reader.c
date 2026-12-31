@@ -1342,8 +1342,9 @@ void picco_reader_stop_conversion(void)
     s_doc_gen++;   /* stale callbacks can no longer touch this doc */
 }
 
-void picco_reader_tick(void)
+bool picco_reader_tick(void)
 {
+    size_t offset_before = s_doc_offset;
     doc_refresh();
     /* Conversion caught up with a preserved deep place (fresh
      * prefix clamp): land on the real place if Harry is still
@@ -1377,6 +1378,10 @@ void picco_reader_tick(void)
     if (s_doc_partial && s_bg_wanted && !s_bg_running)
         bg_ensure(s_bg_urgent_wanted);
     if (!s_bg_running) s_bg_urgent_wanted = false;
+    /* True when preservation landed on the deep place and moved
+     * the offset: the UI's page measurement is stale (see
+     * picco_reader_land_action). */
+    return s_doc_offset != offset_before;
 }
 
 bool picco_reader_partial(void)

@@ -395,6 +395,29 @@ static inline bool picco_reader_preserve_release(size_t avail,
     return complete && !truncated;
 }
 
+/* What the UI must do when a reader tick releases preservation.
+ * Landing on the deep saved place moves the offset under the
+ * clamp page still on screen: that page's measurement is stale,
+ * so a Next tap (or a waited turn consumed the same tick) would
+ * advance from the deep offset by clamp chars, skipping the
+ * resume page unseen and persisting past it. Invalidate the
+ * measurement, redraw onto the landed page, and drop any waited
+ * turn. A release that leaves the offset where it was (Harry
+ * browsed away, or the place was stale) needs none of that. */
+typedef struct {
+    bool invalidate_page;
+    bool redraw;
+    bool clear_wait;
+} picco_reader_land_action_t;
+
+static inline picco_reader_land_action_t
+picco_reader_land_action(size_t offset_before, size_t offset_after)
+{
+    bool moved = offset_before != offset_after;
+    picco_reader_land_action_t a = { moved, moved, moved };
+    return a;
+}
+
 /* Manga chapter read state from its saved markers. mread_total is
  * the page count when the chapter was finished; actual_pages is the
  * count now (0 = unknown). A chapter that GREW after finishing

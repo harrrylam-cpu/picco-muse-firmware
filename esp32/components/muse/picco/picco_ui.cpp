@@ -43488,7 +43488,21 @@ static bool hub_tick_inner(void)
         /* Progressive EPUB: keep background conversion running
          * (deferred spawn after a switch, wake back into the book)
          * and land a waited page/chapter turn when bytes arrive. */
-        picco_reader_tick();
+        {
+            size_t off_before = 0, total_before = 0;
+            picco_reader_page_text(&off_before, &total_before);
+            bool moved = picco_reader_tick();
+            size_t off_after = 0, total_after = 0;
+            picco_reader_page_text(&off_after, &total_after);
+            /* Preservation landed on the deep place: the clamp
+             * page on screen and its measurement are stale, and a
+             * waited turn must not fire past the resume page. */
+            picco_reader_land_action_t land = picco_reader_land_action(
+                off_before, moved ? off_after : off_before);
+            if (land.invalidate_page) s_last_page_valid = false;
+            if (land.clear_wait) s_reader_wait_mode = 0;
+            if (land.redraw) request_draw();
+        }
         if (s_reader_wait_mode) {
             size_t off = 0, total = 0;
             picco_reader_page_text(&off, &total);

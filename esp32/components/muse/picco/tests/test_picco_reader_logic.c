@@ -545,6 +545,18 @@ int main(void)
         assert(picco_reader_preserve_release(5001, 5000, false, false));
         assert(picco_reader_preserve_release(4000, 5000, true, false));
         assert(!picco_reader_preserve_release(4000, 5000, true, true));
+        /* Preserve-release landing on the deep place moves the
+         * offset under the clamp page still on screen: its page
+         * measurement is stale, so a Next tap would skip the
+         * resume page unseen and persist past it. The UI must
+         * invalidate + redraw + drop any waited turn. A release
+         * that does not move the offset (browsed away / stale
+         * place) needs none of that. */
+        picco_reader_land_action_t land =
+            picco_reader_land_action(11264, 50000);
+        assert(land.invalidate_page && land.redraw && land.clear_wait);
+        land = picco_reader_land_action(11264, 11264);
+        assert(!land.invalidate_page && !land.redraw && !land.clear_wait);
     }
 
     /* Async open: one worker, escape cancels the landing, a
