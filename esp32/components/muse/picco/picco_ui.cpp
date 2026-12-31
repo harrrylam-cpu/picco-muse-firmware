@@ -23834,6 +23834,9 @@ static void news_prefs_publish(void)
 {
     char more[256] = "", less[256] = "";
     for (int i = 0; i < s_news_pref_count; i++) {
+        /* Drop the bogus marker pref older thumbs recorded. */
+        const char *one[1] = {s_news_prefs[i].topic};
+        if (picco_news_thumb_topic_idx(one, 1) < 0) continue;
         char *dst = s_news_prefs[i].score > 0 ? more
                     : s_news_prefs[i].score < 0 ? less : nullptr;
         if (!dst) continue;
@@ -23997,8 +24000,15 @@ static void news_thumb(int delta)
     /* Blocked load (card in, read failed): the thumb still counts
      * in RAM and as a pending delta merged over stored scores on
      * recovery, instead of rewriting the file from the subset. */
-    const char *raw_topic = s_news_sugg_count > 0 ? s_news_sugg[0]
-                                                  : s_news_headline;
+    /* SUGGESTIONS[0] is always "Top story": thumb the first real
+     * category after it, headline only when none exists. */
+    const char *sugg_ptrs[8];
+    for (int i = 0; i < s_news_sugg_count && i < 8; i++)
+        sugg_ptrs[i] = s_news_sugg[i];
+    int topic_idx = picco_news_thumb_topic_idx(sugg_ptrs,
+                                               s_news_sugg_count);
+    const char *raw_topic = topic_idx >= 0 ? s_news_sugg[topic_idx]
+                                           : s_news_headline;
     /* A tab/control in the topic split the prefs file record
      * (topic<TAB>score) and the pref vanished on reboot. */
     char topic_buf[72];

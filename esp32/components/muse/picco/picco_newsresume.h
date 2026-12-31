@@ -424,6 +424,32 @@ static inline int picco_news_pref_apply(int score, int delta)
     return score;
 }
 
+/* Thumb topic index: SUGGESTIONS[0] is always the literal
+ * "Top story" marker by batch format, so thumbing sugg[0] taught
+ * dash "more/less Top story" for every article and never the
+ * category Harry meant. First non-marker suggestion wins; -1
+ * when there is none (caller falls back to the headline). */
+static inline int picco_news_thumb_topic_idx(const char *const *topics,
+                                             int n)
+{
+    if (!topics) return -1;
+    for (int i = 0; i < n; i++) {
+        const char *t = topics[i];
+        if (!t || !t[0]) continue;
+        const char *marker = "top story";
+        int j = 0;
+        while (marker[j] && t[j]) {
+            char c = t[j];
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if (c != marker[j]) break;
+            j++;
+        }
+        if (marker[j] == '\0' && t[j] == '\0') continue;
+        return i;
+    }
+    return -1;
+}
+
 /* A reply/archive/briefing with only whitespace is no batch at
  * all: adopting it blocked the briefing fallback, and rendering
  * it computed zero articles and indexed starts[-1]. Unicode

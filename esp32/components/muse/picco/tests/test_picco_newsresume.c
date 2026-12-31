@@ -178,6 +178,22 @@ int main(void)
     assert(picco_news_pref_apply(-5, -1) == -5);
     assert(picco_news_pref_apply(2, -1) == 1);
 
+    /* Thumb topic: SUGGESTIONS[0] is always "Top story" by format,
+     * so the thumb must land on the first real category, never on
+     * the marker itself. */
+    {
+        const char *s1[] = {"Top story", "Canada", "Housing"};
+        const char *s2[] = {"top story"};
+        const char *s3[] = {"Local", "Transit"};
+        const char *s4[] = {"Top story", "TOP STORY", "World"};
+        assert(picco_news_thumb_topic_idx(s1, 3) == 1);
+        assert(picco_news_thumb_topic_idx(s2, 1) == -1);
+        assert(picco_news_thumb_topic_idx(s3, 2) == 0);
+        assert(picco_news_thumb_topic_idx(s4, 3) == 2);
+        assert(picco_news_thumb_topic_idx(NULL, 0) == -1);
+        assert(picco_news_thumb_topic_idx(s1, 0) == -1);
+    }
+
     /* Append-fit overflow cannot wrap into a fit */
     assert(!picco_news_append_fits((size_t)-1, 1, 32768));
     assert(!picco_news_append_fits(0, (size_t)-1, 32768));
