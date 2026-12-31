@@ -7,6 +7,7 @@
 #include "picco_task.h"
 #include "picco_sync.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,24 +30,47 @@ static const char *TAG = "picco.ai";
 
 static picco_ai_status_t s_st;
 static bool s_busy;   /* claimed/released with __atomic builtins */
-static char s_task[16];
-static char *s_q, *s_ctx;      /* PSRAM copies for the worker */
 static char *s_text[2];        /* PSRAM double buffer: worker writes the
                                   inactive one, then swaps, so the UI
                                   never renders a half-written answer */
 static int s_text_cur;         /* index the UI reads (atomic) */
 static char *s_sugg;           /* PSRAM: suggested questions, one per line */
 static bool s_quiet;           /* this job is the suggestions: leave the answer and status alone */
-static int64_t s_started_us;   /* Thinking clock (non-quiet jobs) */
+/* Hung-worker abandonment (briefing/store pattern): gen + start
+ * stamp. The whole-task budget is 90 s (20 s quiet), but a worker
+ * hung in TLS past it kept s_busy set forever, wedging Ask,
+ * heavy_busy_what, sleep_blocked and USB drive enable (which
+ * refuses while ai_busy) until reboot. Abandon bumps the gen and
+ * clears busy/heavy; the per-job buffers below mean a late worker
+ * frees only its own q/ctx, and every shared write (status, text
+ * swap, suggestions, finish) is gen-guarded. */
+static _Atomic uint32_t s_gen;
+static _Atomic int64_t s_started_us;   /* Thinking clock + hung stamp */
+static bool gen_current(uint32_t gen)
+{
+    return atomic_load(&s_gen) == gen;
+}
+typedef struct {
+    uint32_t gen;
+    bool quiet;
+    char task[16];
+    char *q, *ctx;      /* PSRAM copies, owned by the worker */
+} ai_job_t;
 
 static void set_status(const char *m)
 {
     picco_ai_copy_status(s_st.status, sizeof(s_st.status), m);
     s_st.seq++;
 }
+static void set_status_gen(uint32_t gen, const char *m)
+{
+    if (gen_current(gen)) set_status(m);
+}
 
 static void ai_task(void *arg)
 {
+    ai_job_t *job = (ai_job_t *)arg;
+    const uint32_t gen = job->gen;
     char gas[256] = {0}, token[128] = {0};
     picco_sync_get_credentials(gas, sizeof(gas), token, sizeof(token));
     char *url = (char *)heap_caps_malloc(8192, MALLOC_CAP_SPIRAM);
@@ -56,28 +80,28 @@ static void ai_task(void *arg)
     char *body_buf = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
     size_t body_len = 0;
     bool too_big = false;
-    const bool quiet = s_quiet;
+    const bool quiet = job->quiet;
     bool quiet_ok = false;
     picco_ai_status_t keep = s_st;   /* restored after quiet work */
-    if (!quiet) s_st.ok = false;   /* quiet: Follow stays visible */
+    if (!quiet && gen_current(gen)) s_st.ok = false;   /* quiet: Follow stays visible */
     if (!url || !eq || !ec || !etok || !body_buf) {
-        set_status("Out of memory");
+        set_status_gen(gen, "Out of memory");
     } else {
         body_buf[0] = '\0';
-        picco_ai_url_encode(s_q ? s_q : "", eq, AI_Q_MAX * 3 + 1);
-        picco_ai_url_encode(s_ctx ? s_ctx : "", ec, AI_CTX_MAX * 3 + 1);
+        picco_ai_url_encode(job->q ? job->q : "", eq, AI_Q_MAX * 3 + 1);
+        picco_ai_url_encode(job->ctx ? job->ctx : "", ec, AI_CTX_MAX * 3 + 1);
         picco_ai_url_encode(token, etok, 128 * 3 + 1);
         if (!picco_ai_url_https(gas)) {
             /* The token rides in this URL: never send it over http. */
-            set_status("Apps Script URL must start https://");
+            set_status_gen(gen, "Apps Script URL must start https://");
             goto done;
         }
         for (int i = 0; i < 5; i++)   /* follower checks lowercase https */
             if (gas[i] >= 'A' && gas[i] <= 'Z') gas[i] = (char)(gas[i] - 'A' + 'a');
         int un = snprintf(url, 8192, "%s%saction=ai&token=%s&task=%s&q=%s&ctx=%s",
-                          gas, strchr(gas, '?') ? "&" : "?", etok, s_task, eq, ec);
+                          gas, strchr(gas, '?') ? "&" : "?", etok, job->task, eq, ec);
         if (un < 0 || un >= 8192) {   /* a cut URL asks the wrong thing */
-            set_status("Apps Script URL too long");
+            set_status_gen(gen, "Apps Script URL too long");
             goto done;
         }
         esp_http_client_config_t cfg = {
@@ -146,12 +170,12 @@ static void ai_task(void *arg)
         if (!read_ok) {
             ESP_LOGW(TAG, "ai request: HTTP %d, body %u B%s", code,
                      (unsigned)body_len, too_big ? " (too big)" : "");
-            if (too_big) set_status("Reply too long for the Picco");
-            else if (timed_out) set_status("Apps Script took too long - try again");
+            if (too_big) set_status_gen(gen, "Reply too long for the Picco");
+            else if (timed_out) set_status_gen(gen, "Apps Script took too long - try again");
             else {
                 char m[64];
                 picco_ai_http_message(code, m, sizeof(m));
-                set_status(m);
+                set_status_gen(gen, m);
             }
         } else {
             cJSON *r = cJSON_Parse(body_buf);
@@ -162,31 +186,33 @@ static void ai_task(void *arg)
                 /* A quiet job must never touch the answer on screen:
                  * falling through on a blank reply (or sugg OOM)
                  * swapped s_text under Harry's answer. */
-                if (cJSON_IsTrue(ok) && cJSON_IsString(text) &&
+                if (gen_current(gen) && cJSON_IsTrue(ok) && cJSON_IsString(text) &&
                     picco_ai_has_content(text->valuestring)) {
                     if (!s_sugg) s_sugg = (char *)heap_caps_malloc(512, MALLOC_CAP_SPIRAM);
-                    if (s_sugg) {
+                    if (s_sugg && gen_current(gen)) {
                         picco_ai_copy_answer(s_sugg, 512, text->valuestring);
                         quiet_ok = true;
                     }
                 }
-            } else if (cJSON_IsTrue(ok) && cJSON_IsString(text) &&
+            } else if (gen_current(gen) && cJSON_IsTrue(ok) && cJSON_IsString(text) &&
                        picco_ai_has_content(text->valuestring)) {
                 int next = 1 - __atomic_load_n(&s_text_cur, __ATOMIC_ACQUIRE);
                 if (!s_text[next])
                     s_text[next] = (char *)heap_caps_malloc(AI_REPLY_MAX, MALLOC_CAP_SPIRAM);
                 if (s_text[next]) {
                     picco_ai_copy_answer(s_text[next], AI_REPLY_MAX, text->valuestring);
-                    __atomic_store_n(&s_text_cur, next, __ATOMIC_RELEASE);
-                    s_st.ok = true;
-                    set_status("Done");
+                    if (gen_current(gen)) {
+                        __atomic_store_n(&s_text_cur, next, __ATOMIC_RELEASE);
+                        s_st.ok = true;
+                        set_status_gen(gen, "Done");
+                    }
                 } else {
-                    set_status("Out of memory");
+                    set_status_gen(gen, "Out of memory");
                 }
             } else if (cJSON_IsTrue(ok)) {
                 /* ok with no/empty/non-string text is not a web page
                  * or a mystery: say the answer came back empty. */
-                set_status("dash sent an empty answer - try again");
+                set_status_gen(gen, "dash sent an empty answer - try again");
             } else {
                 char m[64];
                 if (cJSON_IsString(e) && e->valuestring[0]) {
@@ -198,30 +224,31 @@ static void ai_task(void *arg)
                                                  : body_len >= AI_REPLY_MAX - 1 ? "Reply too long for the Picco"
                                                                                 : "Unexpected reply (see log)");
                 }
-                set_status(m);
+                set_status_gen(gen, m);
             }
             cJSON_Delete(r);
         }
     }
 done:
     free(url); free(eq); free(ec); free(etok); free(body_buf);
-    free(s_q); free(s_ctx);
-    s_q = s_ctx = NULL;
-    if (quiet) {   /* the answer on screen and its status stay as they were */
-        uint32_t seq = s_st.seq;
-        s_st = keep;
-        s_st.seq = seq;
-        if (quiet_ok) s_st.sugg_seq++;   /* failed fetch: no new suggestions */
+    free(job->q); free(job->ctx); free(job);
+    if (gen_current(gen)) {
+        if (quiet) {   /* the answer on screen and its status stay as they were */
+            uint32_t seq = s_st.seq;
+            s_st = keep;
+            s_st.seq = seq;
+            if (quiet_ok) s_st.sugg_seq++;   /* failed fetch: no new suggestions */
+        }
+        s_quiet = false;
+        /* Publish completion BEFORE releasing busy/heavy: the other way
+         * round, a queued tap could start the next job in the gap and
+         * this task's late busy/seq writes would clobber its status
+         * (the UI then saved the old answer as the new app/note). */
+        s_st.busy = false;
+        s_st.seq++;
+        picco_heavy_release(PICCO_HEAVY_AI);
+        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
     }
-    s_quiet = false;
-    /* Publish completion BEFORE releasing busy/heavy: the other way
-     * round, a queued tap could start the next job in the gap and
-     * this task's late busy/seq writes would clobber its status
-     * (the UI then saved the old answer as the new app/note). */
-    s_st.busy = false;
-    s_st.seq++;
-    picco_heavy_release(PICCO_HEAVY_AI);
-    __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
     picco_task_exit();
 }
 
@@ -255,24 +282,31 @@ esp_err_t picco_ai_start(const char *task, const char *question, const char *con
         set_status("Set up your Apps Script first (Connect)");
         return ESP_ERR_INVALID_STATE;
     }
-    strlcpy(s_task, task, sizeof(s_task));
-    strlcpy(s_st.task, s_task, sizeof(s_st.task));
-    s_q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
-    s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
-    if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+    ai_job_t *job = (ai_job_t *)heap_caps_calloc(1, sizeof(ai_job_t),
+                                                 MALLOC_CAP_SPIRAM);
+    if (job) {
+        job->q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
+        job->ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
+    }
+    if (!job || !job->q || !job->ctx) {
+        if (job) { free(job->q); free(job->ctx); free(job); }
         picco_heavy_release(PICCO_HEAVY_AI);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         s_st.ok = false;
         set_status("Out of memory");
         return ESP_ERR_NO_MEM; }
-    if (question) picco_ai_copy_utf8(s_q, AI_Q_MAX + 1, question);
-    if (context) picco_ai_copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
+    strlcpy(job->task, task, sizeof(job->task));
+    strlcpy(s_st.task, job->task, sizeof(s_st.task));
+    if (question) picco_ai_copy_utf8(job->q, AI_Q_MAX + 1, question);
+    if (context) picco_ai_copy_utf8(job->ctx, AI_CTX_MAX + 1, context);
     s_st.busy = true;
     s_st.ok = false;   /* the old answer is not this job's result */
-    s_started_us = esp_timer_get_time();
+    s_quiet = false;
+    job->gen = atomic_fetch_add(&s_gen, 1) + 1;
+    atomic_store(&s_started_us, esp_timer_get_time());
     set_status("Thinking...");
-    if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
-        free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+    if (!picco_task_spawn(ai_task, "picco_ai", 8192, job, 3)) {
+        free(job->q); free(job->ctx); free(job);
         picco_heavy_release(PICCO_HEAVY_AI);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         s_st.busy = false;
@@ -296,24 +330,50 @@ esp_err_t picco_ai_suggest_start(const char *context)
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         return ESP_ERR_INVALID_STATE;
     }
-    s_q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
-    s_ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
-    if (!s_q || !s_ctx) { free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+    ai_job_t *job = (ai_job_t *)heap_caps_calloc(1, sizeof(ai_job_t),
+                                                 MALLOC_CAP_SPIRAM);
+    if (job) {
+        job->q = (char *)heap_caps_calloc(1, AI_Q_MAX + 1, MALLOC_CAP_SPIRAM);
+        job->ctx = (char *)heap_caps_calloc(1, AI_CTX_MAX + 1, MALLOC_CAP_SPIRAM);
+    }
+    if (!job || !job->q || !job->ctx) {
+        if (job) { free(job->q); free(job->ctx); free(job); }
         picco_heavy_release(PICCO_HEAVY_AI);
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE); return ESP_ERR_NO_MEM; }
-    if (context) picco_ai_copy_utf8(s_ctx, AI_CTX_MAX + 1, context);
-    strlcpy(s_task, "suggest", sizeof(s_task));
+    if (context) picco_ai_copy_utf8(job->ctx, AI_CTX_MAX + 1, context);
+    strlcpy(job->task, "suggest", sizeof(job->task));
+    job->quiet = true;
     /* Keep the last suggestions until fresh ones land: clearing
      * here meant a failed quiet fetch erased them for nothing. */
     s_quiet = true;   /* not s_st.busy: nothing on screen says "Thinking" */
-    if (!picco_task_spawn(ai_task, "picco_ai", 8192, NULL, 3)) {
-        free(s_q); free(s_ctx); s_q = s_ctx = NULL;
+    job->gen = atomic_fetch_add(&s_gen, 1) + 1;
+    atomic_store(&s_started_us, esp_timer_get_time());
+    if (!picco_task_spawn(ai_task, "picco_ai", 8192, job, 3)) {
+        free(job->q); free(job->ctx); free(job);
         picco_heavy_release(PICCO_HEAVY_AI);
         s_quiet = false;
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+
+void picco_ai_abandon_if_hung(void)
+{
+    if (!picco_worker_hung(picco_ai_busy(),
+                           atomic_load(&s_started_us),
+                           esp_timer_get_time()))
+        return;
+    ESP_LOGW(TAG, "ai worker hung >175s: abandoning");
+    atomic_fetch_add(&s_gen, 1);
+    picco_heavy_release(PICCO_HEAVY_AI);
+    if (!s_quiet) {
+        s_st.busy = false;
+        s_st.ok = false;
+        set_status("dash took too long - try again");
+    }
+    s_quiet = false;
+    __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
 }
 
 const char *picco_ai_suggestions(void) { return s_sugg ? s_sugg : ""; }
@@ -325,8 +385,9 @@ void picco_ai_get_status(picco_ai_status_t *out)
     if (!out) return;
     *out = s_st;   /* may be torn mid-write: sanitize the copy */
     out->elapsed_s = 0;
-    if (out->busy && s_started_us) {
-        int64_t us = esp_timer_get_time() - s_started_us;
+    int64_t started_us = atomic_load(&s_started_us);
+    if (out->busy && started_us) {
+        int64_t us = esp_timer_get_time() - started_us;
         if (us > 0) out->elapsed_s = (uint32_t)(us / 1000000);
     }
     picco_ai_status_sane(out->task, sizeof(out->task),
