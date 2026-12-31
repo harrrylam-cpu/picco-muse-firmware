@@ -1,6 +1,6 @@
-dash briefing - Thu Dec 31, 2026, 12:30 a.m. MST
+dash briefing - Thu Dec 31, 2026, 1:10 a.m. MST
 
-Hey Harry - dash: China extended tariff relief on Canadian farm and seafood goods through 2028; no Iran strike decision announced, Ukraine truce holding.
+Hey Harry - dash: Israel is reportedly preparing to strike Iran within 24-72 hours, unverified; Ukraine truce holding after a deadly pre-truce day.
 
 - RICHMOND/B.C.: TransLink is free 5 p.m. Dec. 31 to 5 a.m. Jan. 1, buses/SkyTrain/SeaBus plus two evening West Coast Express trips, 63 extra buses, SkyTrain an hour later, NightBus after (CBC British Columbia). Environment Canada's coastal flooding warning covered Metro Vancouver including Richmond Wednesday around high tide (Environment Canada); BC Ferries said at-risk sailings were expected to proceed (BC Ferries).
 
@@ -8,20 +8,20 @@ Hey Harry - dash: China extended tariff relief on Canadian farm and seafood good
 
 - CANADA/CHINA: China will keep suspending tariffs on certain Canadian farm and seafood imports Jan. 1, 2027-Dec. 31, 2028, including 100% duties on rapeseed meal and peas and 25% on lobster and crab, and widen relief to sea cucumber, geoduck, some shrimp, pork and fish (Reuters, Xinhua). Canadian Blood Services says the Dec. 21 cyberattack is contained, no personal health/financial info compromised; online booking still down, walk-ins urged (Globe and Mail).
 
-- IRAN/U.S.: President Trump met top national security aides at Mar-a-Lago Wednesday evening to weigh resuming major strikes on Iran, possibly in coming days, officials told Reuters, CBS and Axios; no decision announced. Iran's navy reported a sixth tanker fire in 24 hours in the Strait of Hormuz (CrispNG global wrap).
+- IRAN/ISRAEL/U.S.: An unnamed Israeli defence source told Belaaz Israel is preparing to attack Iran within 24-72 hours; no government has confirmed it and the timetable is unverified. The New York Times reported Israel on heightened alert as President Trump weighed major strikes at Mar-a-Lago Wednesday, with no decision announced (Reuters, CBS, Axios). Iran's navy reported a sixth tanker fire in 24 hours in the Strait of Hormuz (CrispNG global wrap).
 
 - U.S./CHINA: Trump signed legislation Wednesday banning Chinese cars in the U.S. through at least 2042, with Commerce able to extend indefinitely; Chinese heavy-duty trucks/buses restricted to 2032 (Reuters). Lawmakers cited national security and jobs.
 
 - CUBA/CANADA: Pope Leo XIV called Wednesday for sincere U.S.-Cuba dialogue (AP, Reuters). Cuba's President Miguel Diaz-Canel rejected Washington's drone-threat justification as slanderous and false (BBC News). Trump said Secretary of State Marco Rubio is holding "extremely good" daily talks with Cuban officials (AP, BBC World); Cuba's UN envoy denied talks. Ottawa's avoid-all-travel advisory stands; 1,526 Canadians registered in Cuba, none reported affected (Global Affairs Canada).
 
-- WORLD: The 48-hour Russia-Ukraine New Year truce took effect Wednesday evening Kyiv time and runs to Jan. 1 evening, covering all weapons across Ukraine and the Black Sea (BBC, Reuters, TASS). Russia and Ukraine exchanged 350 prisoners each Wednesday in Belarus; another 350 each due Dec. 31 (AP, Reuters). Kremlin aide Yuri Ushakov said a new U.S.-coordinated peace-talk round could be held in Abu Dhabi as early as January (Reuters).
+- WORLD: The 48-hour Russia-Ukraine New Year truce is in effect until Jan. 1 evening. Kursk governor Alexander Khinshtein said a Ukrainian strike on Lgov Wednesday killed 18 and injured 40, hitting a grocery store, bus station and police facilities; Kyiv has not commented and figures are unverified (BBC, Kyiv Independent). Russia and Ukraine exchanged 350 prisoners each Wednesday; another 350 each due Dec. 31 (AP, Reuters). A new U.S.-coordinated peace-talk round could be held in Abu Dhabi as early as January (Reuters).
 
-- TECH/MANGA: SK hynix will buy $6.9 billion of ASML DUV chipmaking tools over two years for AI-driven capacity (Reuters). The OMORI manga switches to bimonthly serialization, returning in February's April 2027 issue of Afternoon (Anime News Network). Heavenly Delusion enters its final arc, skips one issue, returns in Afternoon's April 2027 issue in February (Anime News Network via Asakai Media). Monogatari Series: Off & Monster Season returns Dec. 31 in Japan.
+- TECH/MANGA: SK hynix will buy $6.9 billion of ASML DUV chipmaking tools over two years for AI-driven capacity (Reuters). Kodansha's K MANGA said a third-party service breach exposed 90,125 users' reference IDs and birth year/month, no login credentials (Anime News Network). Heavenly Delusion enters its final arc, returns in February's April 2027 Afternoon issue (Anime News Network).
 
 Tap one
 
 OPTIONS:
 1. New items
 2. Categories
-3. Canada-China tariffs
-4. Iran strike decision
+3. Iran strike window
+4. Ukraine truce
