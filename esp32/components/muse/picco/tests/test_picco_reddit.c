@@ -1426,6 +1426,18 @@ int main(void)
         CHECK(picco_reddit_read_load_claim(&loading));
         picco_reddit_read_load_release(&loading);
     }
+    /* Worker/tail counters cross UI and worker tasks (successor
+     * start vs abandoned exit): updates must be atomic, a lost
+     * increment let the arena reap under a live successor and a
+     * lost decrement pinned it forever. */
+    {
+        int workers = 0;
+        CHECK(picco_reddit_counter_inc(&workers) == 1);
+        CHECK(picco_reddit_counter_inc(&workers) == 2);
+        CHECK(picco_reddit_counter_dec(&workers) == 1);
+        CHECK(picco_reddit_counter_load(&workers) == 1);
+        CHECK(picco_reddit_counter_dec(&workers) == 0);
+    }
     CHECK(picco_reddit_arena_may_free(0, true, false));
     CHECK(!picco_reddit_arena_may_free(1, true, false));
     CHECK(!picco_reddit_arena_may_free(2, true, false));

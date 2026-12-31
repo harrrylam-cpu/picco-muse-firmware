@@ -59,6 +59,26 @@ static inline void picco_reddit_read_load_release(bool *loading)
 {
     __atomic_store_n(loading, false, __ATOMIC_RELEASE);
 }
+/* Worker/tail counters are updated from both the UI task
+ * (successor start) and worker tasks (abandoned exit): plain
+ * read-modify-write lost updates, letting the arena reap
+ * under a live successor or pinning it forever. */
+static inline int picco_reddit_counter_inc(int *counter)
+{
+    return __atomic_add_fetch(counter, 1, __ATOMIC_ACQ_REL);
+}
+static inline int picco_reddit_counter_dec(int *counter)
+{
+    return __atomic_sub_fetch(counter, 1, __ATOMIC_ACQ_REL);
+}
+static inline int picco_reddit_counter_load(const int *counter)
+{
+    return __atomic_load_n(counter, __ATOMIC_ACQUIRE);
+}
+/* Arena/segs reap runs on the UI task only, once no worker at
+ * all is alive: the worker tail freeing them raced Harry
+ * reopening detail (busy already cleared) and rendering over
+ * the freed arena/segs. */
 static inline bool picco_reddit_arena_may_free(int workers_alive,
                                                bool pending_free,
                                                bool detail_open)

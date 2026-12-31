@@ -1137,9 +1137,9 @@ static int s_reddit_pending_turn = 0;  /* Next/Prev during fetch */
 /* Packed detail arena: heap transient (57,344B), allocated on
  * detail open, freed on Back/exit. Was 159,600B static forever.
  * Posts stay resident: scroll preserved, Back instant. */
-static volatile int s_reddit_workers = 0;  /* incl. abandoned */
-static volatile int s_reddit_tail = 0;  /* current-gen worker in
-                                         * its post-busy tail */
+static int s_reddit_workers = 0;  /* incl. abandoned, atomic */
+static int s_reddit_tail = 0;     /* current-gen worker in its
+                                         * post-busy tail, atomic */
 static unsigned char *s_reddit_detail_arena = nullptr;
 static bool s_reddit_arena_pending_free = false;
 static bool reddit_detail_arena_ensure(void)
@@ -1165,7 +1165,8 @@ static void reddit_detail_arena_reset(void)
 static void reddit_detail_arena_release(bool worker_busy,
                                         bool tail_force = false)
 {
-    if (!tail_force && (worker_busy || s_reddit_workers > 0)) {
+    if (!tail_force &&
+        (worker_busy || picco_reddit_counter_load(&s_reddit_workers) > 0)) {
         s_reddit_arena_pending_free = true; return;
     }
     free(s_reddit_detail_arena);
@@ -2157,6 +2158,19 @@ static void reddit_segs_release(void)
     free(s_reddit_segs);
     s_reddit_segs = nullptr;
     s_reddit_segs_cap = 0;
+}
+/* UI-task reap of a pending arena/segs free (Back during a
+ * fetch): only once every worker, abandoned included, has
+ * exited and detail is closed, so no task can be writing or
+ * rendering over the memory being freed. */
+static void reddit_arena_reap(void)
+{
+    if (!picco_reddit_arena_may_free(
+            picco_reddit_counter_load(&s_reddit_workers),
+            s_reddit_arena_pending_free, s_reddit_detail))
+        return;
+    reddit_detail_arena_release(false, true);
+    reddit_segs_release();
 }
 /* store=false is a count-only scan for the worker task: it must
  * never touch s_reddit_segs, which the UI task reallocs and
@@ -7787,7 +7801,7 @@ static void reddit_worker(void *arg)
          * the arena/segs) while this tail may still free them.
          * An abandoned hung worker never reaches here, so its
          * stale count cannot trap consumption. */
-        s_reddit_tail = s_reddit_tail + 1;
+        picco_reddit_counter_inc(&s_reddit_tail);
         picco_heavy_release(PICCO_HEAVY_REDDIT);
         s_reddit_busy = false;
     }
@@ -7829,18 +7843,12 @@ static void reddit_worker(void *arg)
     if (!stale() && !s_reddit_pending_turn &&
         !s_reddit_doom_advance && !s_reddit_detail_advance)
         reddit_maybe_prefetch_comments();
-    /* Free before dropping the worker count: render-side
-     * consumption waits on the tail count, so decrementing first let
-     * the UI reopen detail (reusing arena/segs) while this tail
-     * still freed them under it. */
-    if (picco_reddit_arena_may_free(s_reddit_workers - 1,
-                                    s_reddit_arena_pending_free,
-                                    s_reddit_detail)) {
-        reddit_detail_arena_release(false, true);
-        reddit_segs_release();
-    }
-    s_reddit_workers = s_reddit_workers - 1;
-    if (tail_counted) s_reddit_tail = s_reddit_tail - 1;
+    /* Never free arena/segs here: busy is already cleared, so
+     * Harry can reopen detail and render over them while this
+     * tail runs. The UI task reaps once no worker is alive
+     * (reddit_arena_reap in the hub tick). */
+    picco_reddit_counter_dec(&s_reddit_workers);
+    if (tail_counted) picco_reddit_counter_dec(&s_reddit_tail);
     /* A render during the tail saw worker_tail and waited; make
      * sure another render consumes the queued turn/advance. */
     if (s_reddit_pending_turn || s_reddit_doom_advance ||
@@ -7892,7 +7900,7 @@ static void start_reddit_job(bool fetch_list, bool append,
                               comments_offset, auto_comments,
                               s_reddit_gen};
     s_reddit_busy = true;
-    s_reddit_workers = s_reddit_workers + 1;
+    picco_reddit_counter_inc(&s_reddit_workers);
     s_reddit_started_us = esp_timer_get_time();
     if (!auto_comments)
     strlcpy(s_reddit_status,
@@ -7902,7 +7910,7 @@ static void start_reddit_job(bool fetch_list, bool append,
     request_draw();
     if (!picco_task_spawn(reddit_worker, "picco_reddit", 10240, job, 3)) {
         delete job;
-        s_reddit_workers = s_reddit_workers - 1;
+        picco_reddit_counter_dec(&s_reddit_workers);
         picco_heavy_release(PICCO_HEAVY_REDDIT);
         s_reddit_busy = false;
         strlcpy(s_reddit_status, "Out of memory", sizeof(s_reddit_status));
@@ -8252,7 +8260,7 @@ static void reddit_search_worker(void *arg)
     if (!picco_reddit_gen_current(gen, s_reddit_gen)) {
         /* Abandoned as hung: apply nothing, clear nothing --
          * busy/heavy belong to the successor job now. */
-        s_reddit_workers = s_reddit_workers - 1;
+        picco_reddit_counter_dec(&s_reddit_workers);
         picco_task_exit();
         return;
     }
@@ -8310,7 +8318,7 @@ static void reddit_search_worker(void *arg)
         picco_heavy_release(PICCO_HEAVY_REDDIT);
         s_reddit_busy = false;
     }
-    s_reddit_workers = s_reddit_workers - 1;
+    picco_reddit_counter_dec(&s_reddit_workers);
     request_draw();
     picco_task_exit();
 }
@@ -8329,7 +8337,7 @@ static void start_reddit_search(const char *query)
     strlcpy(job->query, query, sizeof(job->query));
     job->gen = s_reddit_gen;
     s_reddit_busy = true;
-    s_reddit_workers = s_reddit_workers + 1;
+    picco_reddit_counter_inc(&s_reddit_workers);
     s_reddit_started_us = esp_timer_get_time();
     s_reddit_sub_result_count = 0;
     strlcpy(s_reddit_status, "Searching subreddits...",
@@ -8338,7 +8346,7 @@ static void start_reddit_search(const char *query)
     if (!picco_task_spawn(reddit_search_worker, "picco_rsearch",
                           10240, job, 3)) {
         delete job;
-        s_reddit_workers = s_reddit_workers - 1;
+        picco_reddit_counter_dec(&s_reddit_workers);
         picco_heavy_release(PICCO_HEAVY_REDDIT);
         s_reddit_busy = false;
         toast("Out of memory");
@@ -25656,7 +25664,9 @@ static void render_reddit_detail(Screen &screen)
 static void reddit_consume_pending(void)
 {
     switch (picco_reddit_pending_action(
-                s_reddit_busy, s_reddit_tail > 0, s_reddit_pick,
+                s_reddit_busy,
+                picco_reddit_counter_load(&s_reddit_tail) > 0,
+                s_reddit_pick,
                 s_reddit_pending_turn,
                 s_reddit_doom, s_reddit_detail, s_reddit_doom_advance,
                 s_reddit_detail_advance)) {
@@ -42695,6 +42705,7 @@ static bool quiet_sync_step(void)
     picco_apicards_abandon_if_hung();
     picco_briefing_abandon_if_hung();
     picco_ai_abandon_if_hung();
+    reddit_arena_reap();
     if (s_state == 2) {
         /* Book-cache prune rides the end of the quiet wake, after
          * the OTA decision on every path that reaches one, once
@@ -43197,6 +43208,7 @@ bool picco_hub_tick(void)
 {
     picco_ui_heartbeat();
     reddit_abandon_if_hung();
+    reddit_arena_reap();
     picco_store_abandon_if_hung();
     picco_apicards_abandon_if_hung();
     picco_briefing_abandon_if_hung();
