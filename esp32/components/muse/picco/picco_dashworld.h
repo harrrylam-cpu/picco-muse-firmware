@@ -84,6 +84,12 @@ enum { PICCO_PET_FEED = 0, PICCO_PET_PLAY = 1, PICCO_PET_NAP = 2 };
  * happiest, wide awake): the UI says so instead of awarding XP for
  * spamming a button that changes nothing. Junk stats clamp. */
 bool picco_pet_action_useful(int action, int hunger, int happy, int energy);
+/* Tap-to-feed foods (Harry 2026-12-31: feed game, no news on the pet
+ * page). Each food trades tummy/happy/energy differently so the choice
+ * matters; junk index clamps to a real food. */
+enum { PICCO_PET_FOOD_COUNT = 4 };
+typedef struct { const char *name; const char *say; int full, happy, energy; } picco_pet_food_t;
+const picco_pet_food_t *picco_pet_food(int index);
 /* Away-decay for `hours` whole hours: tummy -4/h (floor 5), happy
  * -2/h (floor 10), energy +6/h resting (cap 100). Floors never
  * RAISE a stat that was already below them. Hours cap at 72 (stats

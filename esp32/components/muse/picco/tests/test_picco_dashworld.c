@@ -108,6 +108,17 @@ int main(void)
     CHECK(!picco_pet_action_useful(99, 0, 0, 0));
     CHECK(!picco_pet_action_useful(PICCO_PET_FEED, 500, 0, 0));  /* junk clamps */
 
+    /* Foods: four distinct tap-to-feed choices, junk clamps. */
+    CHECK(PICCO_PET_FOOD_COUNT == 4);
+    for (int i = 0; i < PICCO_PET_FOOD_COUNT; i++) {
+        const picco_pet_food_t *f = picco_pet_food(i);
+        CHECK(f->name[0] && f->say[0] && f->full > 0 && f->happy > 0);
+    }
+    CHECK(picco_pet_food(3)->full > picco_pet_food(1)->full);   /* soup fills most */
+    CHECK(picco_pet_food(2)->happy > picco_pet_food(3)->happy); /* cake happiest */
+    CHECK(picco_pet_food(-9) == picco_pet_food(0));
+    CHECK(picco_pet_food(99) == picco_pet_food(3));
+
     /* Decay: hourly steps, floors, cap, never raises a low stat. */
     int hu = 70, ha = 70, en = 80;
     picco_pet_decay(1, &hu, &ha, &en);

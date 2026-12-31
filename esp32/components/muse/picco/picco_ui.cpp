@@ -323,6 +323,7 @@ enum : freeink::ui::ActionId {
     ACT_PICCO_PET_PLAY = 631,
     ACT_PICCO_PET_NAP = 632,
     ACT_PICCO_PET_TAP = 633,
+    ACT_PICCO_PET_FOOD_BASE = 634,   /* +0..3 tap-to-feed foods */
     ACT_PICCO_SRC_FAV_BASE = 640,   /* SRC_PER_PAGE star toggles */
     ACT_PICCO_APP_GRID_BASE = 650,  /* 16 Apps grid tiles / Reddit sub chips */
     ACT_PICCO_APPS_PREV = 733,  /* was 666: Reddit picker buttons own APP_GRID+16..18 */
@@ -13493,7 +13494,7 @@ static void render_pet(Screen &screen)
     int bob = (mood != PET_SLEEPY && mood != PET_DREAM &&
                (s_pet_frame & 1)) ? du / 2 : 0;
     draw_dash_accessory(screen, dx, dy + bob, du);
-    screen.frame().hit(Rect{(int16_t)(g_w / 2 - 90), 130, 180, 210}, ACT_PICCO_PET_TAP);
+    screen.frame().hit(Rect{(int16_t)(g_w / 2 - 110), 118, 220, 232}, ACT_PICCO_PET_TAP);
     const char *say = s_pet_say;
     if (esp_timer_get_time() >= s_pet_react_until) {
         if (s_pet.hunger < 30) say = "my tummy is rumbling...";
@@ -13536,11 +13537,18 @@ static void render_pet(Screen &screen)
     draw_button(screen, Rect{(int16_t)(30 + 2 * bw), 548, (int16_t)bw, 56},
                 s_pet.energy < 25 ? "Nap!" : "Nap", ACT_PICCO_PET_NAP,
                 s_pet.energy < 25);
-    /* The true-agent path: dash researches fresh news live (picco_muse_text). */
-    draw_button(screen, Rect{14, 616, (int16_t)(g_w - 28), 52}, "Fresh news from dash",
-                ACT_PICCO_DASH_NEWS, true);
-    draw_wrapped(30, 680, g_w - 60, FONT_M14,
-                 "Tap dash (double/triple too). Swipe up feed, down nap, sideways play. Side buttons switch worlds, Select taps dash. Reading grows his worlds.",
+    /* Tap-to-feed foods (Harry: feed game, no news on this page).
+     * Four big targets; each food trades tummy/happy/energy. */
+    const int fw = (g_w - 28 - 3 * 8) / 4;
+    for (int i = 0; i < PICCO_PET_FOOD_COUNT; i++) {
+        const picco_pet_food_t *food = picco_pet_food(i);
+        draw_button(screen, Rect{(int16_t)(14 + i * (fw + 8)), 612, (int16_t)fw, 64},
+                    food->name,
+                    (freeink::ui::ActionId)(ACT_PICCO_PET_FOOD_BASE + i),
+                    s_pet.hunger < 30);
+    }
+    draw_wrapped(30, 686, g_w - 60, FONT_M14,
+                 "Tap a food to feed dash. Tap dash too (double/triple!). Swipe up feed, down nap, sideways play.",
                  3, 4, true, Color::DarkGray);
 }
 static void pet_action(int id)
@@ -13561,6 +13569,16 @@ static void pet_action(int id)
         if (!picco_pet_action_useful(PICCO_PET_NAP, s_pet.hunger, s_pet.happy, s_pet.energy))
             pet_react("wide awake! let's read", PET_HAPPY, 3);
         else { pet_bump(-5, 5, 30, "zzz... dream of books...", PET_DREAM); dash_award_xp(PICCO_XP_NAP); }
+    }
+    else if (id >= ACT_PICCO_PET_FOOD_BASE &&
+             id < (int)ACT_PICCO_PET_FOOD_BASE + (int)PICCO_PET_FOOD_COUNT) {
+        const picco_pet_food_t *food = picco_pet_food(id - ACT_PICCO_PET_FOOD_BASE);
+        if (!picco_pet_action_useful(PICCO_PET_FEED, s_pet.hunger, s_pet.happy, s_pet.energy))
+            pet_react("I'm full! no more, thanks", PET_HAPPY, 3);
+        else {
+            pet_bump(food->full, food->happy, food->energy, food->say, PET_HAPPY);
+            dash_award_xp(PICCO_XP_FEED);
+        }
     }
     else if (id == ACT_PICCO_PET_TAP) {
         int64_t now = esp_timer_get_time();
@@ -40766,6 +40784,10 @@ static void on_action(const freeink::ui::ActionEvent &ev, void *)
     case ACT_PICCO_PET_PLAY:
     case ACT_PICCO_PET_NAP:
     case ACT_PICCO_PET_TAP:
+    case ACT_PICCO_PET_FOOD_BASE:
+    case ACT_PICCO_PET_FOOD_BASE + 1:
+    case ACT_PICCO_PET_FOOD_BASE + 2:
+    case ACT_PICCO_PET_FOOD_BASE + 3:
         pet_action((int)ev.action);
         break;
     case ACT_PICCO_LIST_PREV:
@@ -41280,6 +41302,10 @@ void picco_hub_setup(App &app)
         ACT_PICCO_MUSE_TYPE, ACT_PICCO_MUSE_QUICK1, ACT_PICCO_MUSE_QUICK2,
         ACT_PICCO_NEWS_CLEAR_READ,
         ACT_PICCO_PET_FEED, ACT_PICCO_PET_PLAY, ACT_PICCO_PET_NAP, ACT_PICCO_PET_TAP,
+        (freeink::ui::ActionId)(ACT_PICCO_PET_FOOD_BASE + 0),
+        (freeink::ui::ActionId)(ACT_PICCO_PET_FOOD_BASE + 1),
+        (freeink::ui::ActionId)(ACT_PICCO_PET_FOOD_BASE + 2),
+        (freeink::ui::ActionId)(ACT_PICCO_PET_FOOD_BASE + 3),
         ACT_PICCO_DASH_NEWS, ACT_PICCO_NEWS_PREV, ACT_PICCO_NEWS_NEXT, ACT_PICCO_NEWS_REFRESH,
         ACT_PICCO_NEWS_BACK, ACT_PICCO_NEWS_LIKE, ACT_PICCO_NEWS_LESS,
         ACT_PICCO_NEWS_LANES, ACT_PICCO_NEWS_2MIN, ACT_PICCO_NEWS_DOCK,

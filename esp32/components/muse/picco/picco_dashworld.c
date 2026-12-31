@@ -106,6 +106,17 @@ bool picco_pet_action_useful(int action, int hunger, int happy, int energy)
     }
 }
 
+const picco_pet_food_t *picco_pet_food(int index)
+{
+    static const picco_pet_food_t foods[PICCO_PET_FOOD_COUNT] = {
+        { "Onigiri", "onigiri! my favourite, nom!", 18, 8, 2 },
+        { "Orange", "orange! zingy and sweet!", 10, 10, 6 },
+        { "Cake", "cake!! best day ever!", 12, 16, -2 },
+        { "Soup", "warm soup... cozy tummy", 24, 5, 4 },
+    };
+    return &foods[clampi(index, 0, PICCO_PET_FOOD_COUNT - 1)];
+}
+
 void picco_pet_decay(int64_t hours, int *hunger, int *happy, int *energy)
 {
     if (!hunger || !happy || !energy) return;
