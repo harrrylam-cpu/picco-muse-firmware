@@ -427,6 +427,27 @@ static inline int picco_manga_gif_dw(size_t len, int W)
     return dw < W ? dw : W;
 }
 
+/* Side-key/button turn while the chapter-end card is up. Taps
+ * and swipes are card-guarded, but keys turned the page UNDER
+ * the card: prev went back to re-read while the 15 s auto-next
+ * countdown kept running and then jumped to the next chapter
+ * anyway ("tap anything to stay" never reached the keys), and
+ * next re-showed the card and re-armed the countdown. Next is
+ * the card's Next-chapter choice now; prev dismisses the card
+ * (countdown cancelled with it) and turns back. */
+enum picco_endcard_turn {
+    PICCO_ENDCARD_TURN_NONE,
+    PICCO_ENDCARD_TURN_NEXT,
+    PICCO_ENDCARD_TURN_DISMISS,
+};
+static inline enum picco_endcard_turn
+picco_endcard_turn_action(bool endcard, int dir)
+{
+    if (!endcard || dir == 0) return PICCO_ENDCARD_TURN_NONE;
+    return dir > 0 ? PICCO_ENDCARD_TURN_NEXT
+                   : PICCO_ENDCARD_TURN_DISMISS;
+}
+
 /* Chapter jump that lands where Harry already is is no jump. */
 static inline int picco_manga_jump_or_none(int cur, int target)
 {

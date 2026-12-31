@@ -3212,6 +3212,7 @@ static void leave_current_page(void);  /* flush dirty state before opening anoth
 static void go_home(void);
 static void endcard_action(int row);
 static void endcard_show(bool manga);
+static void endcard_dismiss(void);  /* card + auto-next countdown */
 static int build_recent_favorites(void);   /* merged Favorites + Recent list into s_items */
 extern "C" bool picco_ui_sleep_blocked(void);
 static void go_back(void);
@@ -3344,7 +3345,7 @@ static void enter_page(HubPage p)
         s_sub_return = HUB_APPS;
     }
     s_quick = false;
-    s_endcard = false;
+    endcard_dismiss();
     s_page = p;
     if (p == HUB_LOCK) {
         /* Returning to lock (Back from Settings/Sync opened over
@@ -4959,7 +4960,7 @@ static void open_display_job(OpenJob *job)
     s_open_loading = true;
     s_page = HUB_OPENING;
     s_quick = false;
-    s_endcard = false;
+    endcard_dismiss();
     apply_orientation();
     navigation_changed();
     request_draw();
@@ -6167,7 +6168,7 @@ static void scan_defer(ScanKind kind, const char *title)
     s_scan.started_us = esp_timer_get_time();
     s_page = HUB_OPENING;
     s_quick = false;
-    s_endcard = false;
+    endcard_dismiss();
     apply_orientation();
     navigation_changed();
     request_draw();
@@ -21006,7 +21007,7 @@ static void begin_sleep(void)
         return;
     }
     s_quick = false;
-    s_endcard = false;
+    endcard_dismiss();
     pause_current_game();   /* gravity never runs under the sleep screen */
     if (muse_ble_remote_on()) muse_ble_remote_set(false);   /* no advertising asleep */
     says_save_best();    /* a mid-level best survives the night */
@@ -21306,6 +21307,7 @@ static void reader_wait_start(int mode)
  * old dead "No next chapter" at the converted end. */
 static void reader_chapter_key(int dir)
 {
+    endcard_dismiss();   /* explicit jump supersedes the card */
     int r = picco_reader_chapter(dir);
     if (r < 0) reader_wait_start(2);
     else if (r == 0)
@@ -21319,6 +21321,17 @@ static void reader_chapter_key(int dir)
 /* A page turn; in News, turning past the end (or before the start) moves to the next article. */
 static void reader_turn(int dir)
 {
+    switch (picco_endcard_turn_action(s_endcard, dir)) {
+    case PICCO_ENDCARD_TURN_NEXT:
+        endcard_action(0);
+        return;
+    case PICCO_ENDCARD_TURN_DISMISS:
+        endcard_dismiss();
+        apply_orientation();
+        break;
+    default:
+        break;
+    }
     note_reading_today();
     if (!picco_reader_is_open()) { toast("No book open"); return; }
     if (!s_last_page_valid) { request_draw(); return; }   /* render first */
@@ -21767,6 +21780,13 @@ static bool endcard_unfavorite(void)
     }
     return true;
 }
+/* Every card clear goes through here: s_endcard=false alone
+ * left the auto-next deadline armed behind the next card. */
+static void endcard_dismiss(void)
+{
+    s_endcard = false;
+    s_endcard_until_us = 0;
+}
 static void endcard_show(bool manga)
 {
     s_endcard = true;
@@ -21834,7 +21854,7 @@ static void endcard_action(int row)
     if (row != 0) s_endcard_until_us = 0;   /* any tap cancels auto-next */
     switch (row) {
     case 0:   /* Next chapter */
-        s_endcard = false;
+        endcard_dismiss();
         apply_orientation();
         if (s_endcard_manga) {
             if (manga_sibling(1) != 1) {
@@ -21880,18 +21900,18 @@ static void endcard_action(int row)
         request_draw();
         break;
     case 7:
-        s_endcard = false;
+        endcard_dismiss();
         go_home();
         break;
     case 10:  /* tap-blocker gap: stay, auto-next already cancelled */
         request_draw();
         break;
     case 9:   /* sleep timer after chapter: sleep now */
-        s_endcard = false;
+        endcard_dismiss();
         begin_sleep();
         break;
     default:   /* Keep reading */
-        s_endcard = false;
+        endcard_dismiss();
         apply_orientation();
         request_draw();
         break;
@@ -21953,6 +21973,17 @@ static void draw_end_card(Screen &screen)
 /* A manga page turn; zoomed, the next quarter first (manga order), then the next page. */
 static void manga_turn(int dir)
 {
+    switch (picco_endcard_turn_action(s_endcard, dir)) {
+    case PICCO_ENDCARD_TURN_NEXT:
+        endcard_action(0);   /* next chapter now, not in 15 s */
+        return;
+    case PICCO_ENDCARD_TURN_DISMISS:
+        endcard_dismiss();   /* stay and re-read: no auto-next */
+        apply_orientation();
+        break;
+    default:
+        break;
+    }
     s_flip_start_us = esp_timer_get_time();
     s_flip_decode_end_us = 0;
     s_flip_queue_ms = s_perf_key_us
@@ -39682,7 +39713,7 @@ static void go_back(void)
     if (s_page == HUB_HOME && !s_quick && !s_endcard) return;   /* already home */
     if (s_quick || s_endcard) {
         s_quick = false;
-        s_endcard = false;
+        endcard_dismiss();
         apply_orientation();
         request_draw();
         return;
@@ -41668,6 +41699,7 @@ static void apply_key(int key)
         int p = picco_manga_current_page();
         note_reading_today();
         if (key == PICCO_KEY_PREV_CHAPTER || key == PICCO_KEY_NEXT_CHAPTER) {
+            endcard_dismiss();   /* explicit jump supersedes the card */
             s_rmenu = false;   /* menu chapter buttons already closed it;
                                 * a side long-press left it over the new chapter */
             int dir = key == PICCO_KEY_NEXT_CHAPTER ? 1 : -1;

@@ -368,6 +368,19 @@ int main(void)
     assert(picco_manga_journal_clear_action(PICCO_STATE_UNREADABLE,
            PICCO_STATE_VALID, 44, 50, true, false) ==
            PICCO_MANGA_MREAD_KEEP);
+    /* Endcard up + side-key turn: next = next chapter now,
+     * prev = dismiss card (and its auto-next countdown) and
+     * turn back to re-read; no card = ordinary turn. */
+    assert(picco_endcard_turn_action(true, 1) ==
+           PICCO_ENDCARD_TURN_NEXT);
+    assert(picco_endcard_turn_action(true, -1) ==
+           PICCO_ENDCARD_TURN_DISMISS);
+    assert(picco_endcard_turn_action(false, 1) ==
+           PICCO_ENDCARD_TURN_NONE);
+    assert(picco_endcard_turn_action(false, -1) ==
+           PICCO_ENDCARD_TURN_NONE);
+    assert(picco_endcard_turn_action(true, 0) ==
+           PICCO_ENDCARD_TURN_NONE);
     puts("manga_seek ok");
     return 0;
 }
