@@ -6,6 +6,7 @@
 #include "picco_img_scale.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures;
@@ -1617,6 +1618,16 @@ int main(void)
         CHECK(picco_img_sniff(png, 29) == PICCO_IMG_PNG_INTERLACED);
         CHECK(picco_img_sniff(gif, 13) == PICCO_IMG_GIF);
         CHECK(picco_img_sniff(soi, 2) == PICCO_IMG_UNKNOWN);
+        /* Fill bytes walking the marker to the head's last byte:
+         * the segment length is past the buffer, and sniff read
+         * it anyway (heap OOB on the 64 KB caller buffer).
+         * Exact-size malloc so ASan catches a regression. */
+        uint8_t *fill = malloc(6);
+        static const uint8_t fill_src[6] =
+            {0xFF, 0xD8, 0xFF, 0xFF, 0xFF, 0xC0};
+        memcpy(fill, fill_src, 6);
+        CHECK(picco_img_sniff(fill, 6) == PICCO_IMG_UNKNOWN);
+        free(fill);
         CHECK(picco_img_sniff(NULL, 0) == PICCO_IMG_UNKNOWN);
         CHECK(picco_img_sniff(html, 2) == PICCO_IMG_UNKNOWN);
     }

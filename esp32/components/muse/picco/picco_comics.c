@@ -1694,6 +1694,11 @@ picco_img_t picco_img_sniff(const uint8_t *head, size_t len)
             continue;
         }
         if (m == 0xDA || m == 0xD9) break; /* SOS/EOI before any SOF */
+        /* Fill bytes can walk i to the head's last byte; the
+         * segment length then sits past the sniff head (or past
+         * a short file), and reading it ran off the caller's
+         * 64 KB buffer. SOF unproven: UNKNOWN, kept on SOI. */
+        if (i + 4 > len) return PICCO_IMG_UNKNOWN;
         size_t seg = ((size_t)head[i + 2] << 8) | head[i + 3];
         if (seg < 2) return PICCO_IMG_UNKNOWN;
         if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)
