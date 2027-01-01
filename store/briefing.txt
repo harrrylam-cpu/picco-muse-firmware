@@ -1,16 +1,18 @@
-dash briefing - Thu Dec 31, 2026, 6:54 p.m. MST
+dash briefing - Thu Dec 31, 2026, 9:38 p.m. MST
 
-Hey Harry - dash: Carney calls Trump's 35% auto tariff a USMCA violation and warns Canada will act, Ottawa still won't fly Canadians out of Cuba, and TransLink is free tonight.
+Hey Harry - dash: a U.S. incentive could cut some auto tariffs to 10% for firms building there, Chinese cars are banned in the U.S. from tomorrow, and TransLink is free tonight.
 
-- CANADA/U.S. TARIFFS: Trump raised tariffs on Canadian passenger vehicles and core auto parts to 35% from 25%, short of his threatened 50%; USMCA-qualifying goods pay only on non-U.S. content, effective within a week of a Federal Register notice (Reuters, White House). Prime Minister Mark Carney called the move "entirely unjustified" and a direct USMCA violation, saying Canada is reviewing and "will not hesitate" to act if implemented (Reuters). Ontario Premier Doug Ford called for Canada to match the tariffs (AP). A 15% tariff on refined copper imports starts Jan. 1, rising to 30% in 2028 (Reuters).
+- CANADA/U.S. TARIFFS: Trump raised tariffs on Canadian passenger vehicles and core auto parts to 35% from 25%, short of his threatened 50%; USMCA-qualifying goods pay only on non-U.S. content, effective within a week of a Federal Register notice (Reuters, White House). Prime Minister Mark Carney called it "entirely unjustified" and a direct USMCA violation, saying Canada "will not hesitate" to act if implemented (Reuters). A separate proclamation offers automakers that expand U.S. production imports at 10%, or 20% on non-U.S. content for USMCA cars, if construction starts by end-2027 (Argus Media, White House).
+
+- U.S./CHINA CARS: Trump signed the Connected Vehicle Security Act on Dec. 30, banning import, manufacture and sale of China-linked vehicles in the U.S. for at least 15 years from Jan. 1, extendable by Commerce; Chinese heavy trucks/buses are restricted to 2032 (Reuters). Beijing criticized the measure Dec. 31 (South Shore Press).
 
 - CANADA/CUBA: Ottawa is not organizing flights for Canadians in Cuba after U.S. strikes, saying some international commercial flights remain; 1,694 Canadians are registered (estimate), advisory is Level 4 avoid all travel, consider leaving while options remain (Global News, Global Affairs Canada). U.S. intelligence does not support Trump's claim Cuba is developing missiles that can hit the U.S. (Reuters).
 
-- RICHMOND/VANCOUVER: Richmond RCMP warn of rising catalytic-converter thefts, trucks/SUVs at greatest risk in poorly lit areas without cameras; park lit/secure (Richmond RCMP, Canadian Press). TransLink is free 5 p.m. Dec. 31 to 5 a.m. Jan. 1 (CBC British Columbia). Vancouver police renewed their appeal for 88-year-old Maria Teresa Defazio, missing two days, dementia, needs medication, last seen Tuesday 7:30 p.m. near Nanaimo SkyTrain Station; call 911 if seen (Vancouver Police Department).
+- RICHMOND/VANCOUVER: Richmond RCMP warn of rising catalytic-converter thefts, trucks/SUVs at greatest risk in poorly lit areas without cameras; park lit/secure (Richmond RCMP, Canadian Press). TransLink is free 5 p.m. Dec. 31 to 5 a.m. Jan. 1, with last Waterfront train to Richmond-Brighouse at 2:15 a.m. (CBC British Columbia, CanMen). Vancouver police renewed their appeal for 88-year-old Maria Teresa Defazio, missing two days, dementia, needs medication, last seen Tuesday 7:30 p.m. near Nanaimo SkyTrain Station; call 911 if seen (Vancouver Police Department).
 
 - CANADA: China will keep suspending tariffs on certain Canadian farm/seafood imports through 2028 (Reuters, Xinhua). India and Canada concluded CEPA trade negotiations, targeting US$50 billion trade by 2030 (IANS via New Kerala). Parks Canada says 800 jobs are spared after a funding boost (CanadaNext evening brief). Ottawa repealed mandatory zero-emission vehicle sales requirements, published Dec. 30 (The Northern Current).
 
-- IRAN/UKRAINE: Iran says tankers struck naval mines near Hormuz, unverified by Reuters; Brent rose near $90 as Trump weighed strikes and Iran said it is ready for war (Reuters, BBC News). Russia and Ukraine completed a two-day prisoner exchange, 700 each side, under a 48-hour New Year truce, though a Russian drone struck a car in Kharkiv Thursday killing a child (Reuters, Kyiv Independent, AP).
+- IRAN/UKRAINE: Trump told Axios Thursday he has not decided on resuming major strikes on Iran; Iran's foreign minister said Iran is ready for war, and Brent settled up 7.13% at $90.33 (Argus world briefing, Reuters). Ukraine counts 3,940 Russian truce infringements and three killed; Russia counts 420 Ukrainian violations, neither independently verified; the two-day prisoner exchange totalled 700 each side (Reuters).
 
 - WORLD: Militants attacked a Pakistani post at Ani near the Afghan border, killing 18 soldiers; military says 23 militants killed around Noshki (AP, ISPR via Dawn). An avalanche buried Gund Gul Sheikh village in Indian-administered Kashmir, at least 65 killed provisionally (Al Jazeera, Reuters). A tour bus plunged 50 metres near Erzurum, Turkey, killing at least 23 (Reuters, AP).
 
@@ -22,4 +24,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Canada auto tariffs
-4. Canadians in Cuba
+4. Chinese car ban
