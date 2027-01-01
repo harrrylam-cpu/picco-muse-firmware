@@ -391,6 +391,18 @@ int main(void)
         /* End to end: grown chapter demotes to 1, overlay keeps 1. */
         int grown = picco_manga_state_decide(44, true, 43, 50, &pg, &pgs);
         assert(grown == 1 && picco_journal_overlay_state(grown, true) == 1);
+        /* Book marker: replaced/grown after finishing demotes out
+         * of the Read deletion queue; untouched stays finished;
+         * unknown mtimes fail closed; no marker is unread. */
+        assert(picco_book_marker_state(5000, 2000, 1000) == 1);
+        assert(picco_book_marker_state(5000, 1000, 2000) == 2);
+        assert(picco_book_marker_state(5000, 1000, 1000) == 2);
+        assert(picco_book_marker_state(5000, 0, 1000) == 1);
+        assert(picco_book_marker_state(5000, 1000, 0) == 1);
+        assert(picco_book_marker_state(0, 2000, 1000) == 0);
+        /* End to end: replaced book demotes, journal keeps it out. */
+        int replaced = picco_book_marker_state(5000, 2000, 1000);
+        assert(picco_journal_overlay_state(replaced, true) == 1);
     }
 
     /* BMP header: good, top-down, truncated tail ok; crafted

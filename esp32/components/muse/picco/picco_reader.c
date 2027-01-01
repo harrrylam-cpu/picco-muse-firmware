@@ -769,23 +769,42 @@ static bool state_read_file(const char *sp, const char *owner,
  * file a failed/interrupted migration left behind. Writes
  * always go to the folded key. Remove the legacy leg only in a
  * later bundle, once no card can still hold exact-case files. */
-static bool state_read_present(const char *owner, const char *ext,
-                               unsigned *out)
+/* mtime_out (optional): mtime of the exact file that validated,
+ * 0 when stat fails -- the book-finish demotion compares it
+ * against the book file's mtime, so it must be the marker that
+ * actually holds the record, not a sibling copy. */
+static bool state_read_present_ex(const char *owner, const char *ext,
+                                  unsigned *out, int64_t *mtime_out)
 {
     picco_reader_state_migrate_once();
+    if (mtime_out) *mtime_out = 0;
     uint32_t keys[2] = {picco_reader_state_hash(owner),
                         picco_reader_state_hash_legacy(owner)};
     for (int key = 0; key < 2; key++) {
         if (key == 1 && keys[1] == keys[0]) break;
         char sp[128];
         state_path_hash_ext(keys[key], ext, sp, sizeof(sp));
-        if (state_read_file(sp, owner, out)) return true;
-        char bak[140];
-        snprintf(bak, sizeof(bak), "%s.bak", sp);
-        if (state_read_file(bak, owner, out)) return true;
+        const char *suffixes[2] = {"", ".bak"};
+        for (int i = 0; i < 2; i++) {
+            char path[140];
+            snprintf(path, sizeof(path), "%s%s", sp, suffixes[i]);
+            if (!state_read_file(path, owner, out)) continue;
+            if (mtime_out) {
+                struct stat st;
+                if (stat(path, &st) == 0)
+                    *mtime_out = (int64_t)st.st_mtime;
+            }
+            return true;
+        }
     }
     if (out) *out = 0;
     return false;
+}
+
+static bool state_read_present(const char *owner, const char *ext,
+                               unsigned *out)
+{
+    return state_read_present_ex(owner, ext, out, NULL);
 }
 
 /* Returns the stored position, or 0 if absent/corrupt/owned by
@@ -1215,10 +1234,21 @@ int picco_book_read_state(const char *book_path, int *pct)
      * record would read another book's state / lie on percent. */
     if (strlen(book_path) >= 192) return 0;
     char sp[128];
-    state_path_ext(book_path, "bread", sp, sizeof(sp));
-    if (state_read(book_path, "bread") > 0) {
-        if (pct) *pct = 100;
-        return 2;
+    unsigned bread = 0;
+    int64_t marker_mtime = 0;
+    if (state_read_present_ex(book_path, "bread", &bread,
+                              &marker_mtime) && bread > 0) {
+        /* Replaced/grown after finishing: the new edition is
+         * unread and must leave the Read deletion queue (the
+         * journal overlay keeps a demotion at 1). Percent stays
+         * unknown: the saved offset counts the old edition. */
+        struct stat bst;
+        int64_t book_mtime = stat(book_path, &bst) == 0
+                                 ? (int64_t)bst.st_mtime : 0;
+        int state = picco_book_marker_state(bread, book_mtime,
+                                            marker_mtime);
+        if (state == 2 && pct) *pct = 100;
+        return state;
     }
     state_path_for(book_path, sp, sizeof(sp));
     unsigned pos = 0;

@@ -461,6 +461,27 @@ static inline int picco_journal_overlay_state(int state,
     return state;
 }
 
+/* Book finish marker vs the book file itself: a .bread written
+ * before the file's mtime means the book was replaced or grew
+ * after finishing (sync re-download, USB copy) -- the new
+ * edition is unread, so demote to in-progress (1) instead of
+ * leaving it in the Read deletion queue for Delete-all-read.
+ * Manga chapters demote on page count; a book's converted length
+ * is unknown from the shelf, so mtime order is the proof, the
+ * same guard the .cbz shelf path uses. Unknown mtimes (stat
+ * failed) fail closed to 1: a flapping "Reading" label is
+ * recoverable, deleting an unread edition is not. Equal mtimes
+ * (FAT 2 s granularity, finished right after download) stay
+ * finished. */
+static inline int picco_book_marker_state(unsigned bread,
+                                          int64_t book_mtime,
+                                          int64_t marker_mtime)
+{
+    if (bread == 0) return 0;
+    if (book_mtime <= 0 || marker_mtime <= 0) return 1;
+    return book_mtime > marker_mtime ? 1 : 2;
+}
+
 /* Fit w x h into W x H keeping shape (upscaling small pages too:
  * a 240x400 BMP used to sit in the top-left corner), centred. */
 static inline void picco_bmp_fit_dims(int w, int h, int W, int H,
