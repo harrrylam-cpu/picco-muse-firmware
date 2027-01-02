@@ -1,22 +1,20 @@
-dash briefing - Fri Jan 1, 2027, 11:38 p.m. MST
+dash briefing - Sat Jan 2, 2027, 1:53 a.m. MST
 
-Hey Harry - dash: Israel told the U.S. it believes Khamenei was killed in Mashhad, still unconfirmed. Parliament speaker Ghalibaf and foreign minister Araqchi are alive and vowing retaliation; Iran has appealed to the UN.
+Hey Harry - dash: Khamenei's fate is still unconfirmed after the Mashhad strike. In Washington, House Democrats plan an early vote to end two U.S. tariffs on Canada, but not the car tariff.
 
-- WORLD/KHAMENEI: Israel told the U.S. it believes Supreme Leader Mojtaba Khamenei was killed in the Mashhad strike, a senior U.S. official said, death not confirmed (Axios). A senior Israeli official said "strong indications" he was inside the bombed compound; "If he was in that building, he's dead. The building was flattened" (Axios). Trump told the NYT odds he and IRGC chief Ahmad Vahidi were killed are "50-50, maybe 70-30," know in 24-48 hours; no Iranian confirmation (NYT via AFP/Reuters). Presser Sat 9 a.m. ET (AFP).
+- WORLD/KHAMENEI: Israel told the U.S. it believes Supreme Leader Mojtaba Khamenei was killed in the Mashhad strike, still not confirmed (Axios). Trump told the NYT odds he and IRGC chief Ahmad Vahidi were killed are "50-50, maybe 70-30," know in 24-48 hours (NYT via AFP/Reuters). Presser Sat 9 a.m. ET (AFP).
 
-- WORLD/IRAN LEADERS ALIVE: Parliament speaker Mohammad Bagher Ghalibaf, whose Tehran home was reportedly targeted, posted on X Iran will inflict "devastating blows" on enemies and allies "in the region and beyond" and "bury its enemies" (Ghalibaf via NDTV/ANI). Foreign minister Abbas Araqchi spoke live by phone to IRIB, vowing self-defence and continued retaliation (IRIB via Axios reporting). Iran's Supreme National Security Council said governing arrangements were pre-approved, saying nothing on Khamenei (IRIB via Fox News/ANI).
+- WORLD/IRAN LEADERS: Parliament speaker Mohammad Bagher Ghalibaf vowed "devastating blows" and to "bury its enemies" (Ghalibaf via NDTV/ANI). Foreign minister Abbas Araqchi vowed self-defence and continued retaliation (IRIB via Axios). Iran's Supreme National Security Council said governing arrangements were pre-approved, saying nothing on Khamenei (IRIB via Fox News/ANI). Iran appealed to the UN Security Council for an emergency meeting (ANI).
 
-- WORLD/UN: Iran sent an urgent letter to the UN Security Council president and caretaker secretary-general calling the strikes aggression and demanding an emergency meeting, immediate end and accountability (ANI). Trump said Friday the U.S. and Israel launched joint strikes, Operation True Alliance; attacks kept up after daybreak on missile and air-defence systems (Associated Press).
+- WORLD/IRGC CLAIMS: The IRGC claimed it destroyed Israel's Defence Ministry and fuel/radar sites at Al Minhad in the UAE and Al Udeid in Qatar (Fars/Defapress via ANI). No confirmation from Israel, UAE, Qatar or the U.S.; Qatar said it intercepted attacks, threat eliminated (Khaleej Times via Civil Aviation 24). Treat "destroyed" as unverified.
 
-- WORLD/IRGC CLAIMS: The IRGC claimed it destroyed Israel's Defence Ministry and infrastructure/fuel depots at Al Minhad in the UAE and radar/fuel tanks at Al Udeid in Qatar (Fars/Defapress via ANI). No confirmation from Israel, UAE, Qatar or the U.S.; Qatar said its forces intercepted attacks and the threat was eliminated, no casualties stated (Khaleej Times via Civil Aviation 24). Treat "destroyed" as unverified.
+- WORLD/CASUALTIES/FORDOW: Dubai Media Office said interception debris in Nad Al Sheba killed an Indian national, injured two (Dubai Media Office via Hindu BusinessLine). Fars deputy governor said 13 killed in Fars, 11 in Firuzabad (Daywide News); Red Crescent said more than 27 provinces targeted (The Reporters). Iran's Atomic Energy Organization said Fordow was attacked, no contamination risk, damage unknown (Fars via Al Jazeera). At least five PMF members killed in Iraq (Reuters).
 
-- WORLD/DUBAI: Dubai Media Office said interception debris fell on a building in Nad Al Sheba, killing an Indian national and injuring two others (Dubai Media Office via Hindu BusinessLine). Emirates suspended Dubai check-in after a partial UAE airspace closure (Emirates via Hindu BusinessLine). Saudi Arabia downed five ballistic missiles toward Al-Kharj (NBC News).
+- CANADA/TARIFF BILL: House Democrats released a bill Friday to cancel the 50% Section 338 tariffs and 10% Section 301 forced-labour tariff on Canadian goods, with an early vote planned in the new Congress opening Sunday; it does not touch Section 232 steel/auto tariffs, needs Senate and Trump's signature, and he could veto (SupplyQuant). So the ordered 35% Canadian car/core-parts tariff would stay even if it passed (SupplyQuant).
 
-- WORLD/CASUALTIES/FORDOW: A Fars deputy governor said 13 killed there, 11 in Firuzabad (Daywide News); Red Crescent said more than 27 provinces targeted (The Reporters). No confirmed overall toll (AP). Iran's Atomic Energy Organization said Fordow was attacked, no contamination risk; no damage estimate, IAEA silent (Fars via Al Jazeera; MED News). At least five PMF members killed in Iraq (Reuters). Israel: 80 treated for shelter-running injuries, no direct missile injuries (Times of Israel).
+- CANADA/TALKS: Trade minister Dominic LeBlanc expects weekend U.S. talks; the 35% auto tariff was not yet in effect Friday, no Federal Register notice yet (CBC News). 15% refined-copper tariff took effect Jan. 1, no Canada exemption (CBC); cabinet/vanity tariff doubled to 50% (The Canadian Wire). Ottawa raised its Israel warning to avoid all travel (Government of Canada via CanadaQuant).
 
-- WORLD/LEADERSHIP/U.S. WEAPONS: Press TV/Tasnim report Saeed Jalili killed with wife and son (CNN); Mehr/Raja News report Ali Bagheri Kani also killed (Xinhua), no government confirmation. U.S. Central Command dropped a GBU-43 MOAB on an IRGC-used island, reported as Farsi Island (Khaleej Times; Fox News). B-1Bs took part (Air & Space Forces Magazine).
-
-- CANADA/RICHMOND/MANGA: Ottawa raised its Israel warning to avoid all travel; Canadians shelter in place (Government of Canada via CanadaQuant). Trade minister Dominic LeBlanc expects weekend U.S. talks; 35% auto tariff not yet in effect Friday (CBC News). 15% refined-copper tariff took effect Jan. 1, no Canada exemption (CBC); cabinet/vanity tariff doubled to 50% (The Canadian Wire). Metro Vancouver living wage $28.55/hr (Richmond News). One-Punch Man Season 3 Part 2 streams Jan. 9, Disney+ in Canada (VIZ Media).
+- RICHMOND/MANGA: Metro Vancouver living wage $28.55/hr (Richmond News). One-Punch Man Season 3 Part 2 streams Jan. 9, Disney+ in Canada (VIZ Media). One Piece was named Japan's most-read manga of 2026 for the third straight year (Anime & Manga Weekly).
 
 Tap one
 
@@ -24,4 +22,4 @@ OPTIONS:
 1. New items
 2. Categories
 3. Iran strikes latest
-4. Khamenei and Fordow
+4. Canada tariffs and Khamenei
