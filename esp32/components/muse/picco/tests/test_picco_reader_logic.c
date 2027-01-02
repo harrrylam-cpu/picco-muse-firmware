@@ -357,26 +357,37 @@ int main(void)
     /* Manga read state: unread / in progress / read / grown. */
     {
         int pg = -1, pgs = -1;
-        assert(picco_manga_state_decide(0, false, 0, 48, &pg, &pgs) == 0);
+        assert(picco_manga_state_decide(0, false, 0, 48, false, &pg, &pgs) == 0);
         assert(pg == 0 && pgs == 0);
-        assert(picco_manga_state_decide(0, true, 0, 48, &pg, &pgs) == 1);
+        assert(picco_manga_state_decide(0, true, 0, 48, false, &pg, &pgs) == 1);
         assert(pg == 1 && pgs == 48);            /* page 1 counts */
-        assert(picco_manga_state_decide(0, true, 11, 48, &pg, &pgs) == 1);
+        assert(picco_manga_state_decide(0, true, 11, 48, false, &pg, &pgs) == 1);
         assert(pg == 12 && pgs == 48);
-        assert(picco_manga_state_decide(0, true, 11, 0, &pg, &pgs) == 1);
+        assert(picco_manga_state_decide(0, true, 11, 0, false, &pg, &pgs) == 1);
         assert(pg == 12 && pgs == 0);            /* cbz, total unknown */
-        assert(picco_manga_state_decide(48, true, 47, 48, &pg, &pgs) == 2);
+        assert(picco_manga_state_decide(48, true, 47, 48, false, &pg, &pgs) == 2);
         assert(pg == 48 && pgs == 48);
-        assert(picco_manga_state_decide(48, true, 47, 0, &pg, &pgs) == 2);
+        assert(picco_manga_state_decide(48, true, 47, 0, false, &pg, &pgs) == 2);
         /* Grew after finishing: in progress again at the old end. */
-        assert(picco_manga_state_decide(48, true, 47, 60, &pg, &pgs) == 1);
+        assert(picco_manga_state_decide(48, true, 47, 60, false, &pg, &pgs) == 1);
         assert(pg == 48 && pgs == 60);
-        assert(picco_manga_state_decide(48, false, 0, 60, &pg, &pgs) == 1);
+        assert(picco_manga_state_decide(48, false, 0, 60, false, &pg, &pgs) == 1);
         assert(pg == 48 && pgs == 60);
         /* Position past a shrunk chapter clamps. */
-        assert(picco_manga_state_decide(0, true, 99, 48, &pg, &pgs) == 1);
+        assert(picco_manga_state_decide(0, true, 99, 48, false, &pg, &pgs) == 1);
         assert(pg == 48 && pgs == 48);
-        assert(picco_manga_state_decide(48, true, 47, -3, NULL, NULL) == 2);
+        assert(picco_manga_state_decide(48, true, 47, -3, false, NULL, NULL) == 2);
+        /* Replaced after finishing, same page count: in progress,
+         * not Read -- Delete-all-read must not take the new
+         * edition. Also with no saved position, and shrunk. */
+        assert(picco_manga_state_decide(48, true, 47, 48, true, &pg, &pgs) == 1);
+        assert(pg == 48 && pgs == 48);
+        assert(picco_manga_state_decide(48, false, 0, 48, true, &pg, &pgs) == 1);
+        assert(pg == 48 && pgs == 48);
+        assert(picco_manga_state_decide(48, true, 47, 40, true, &pg, &pgs) == 1);
+        assert(pg == 40 && pgs == 40);
+        /* Replaced flag with no finish marker changes nothing. */
+        assert(picco_manga_state_decide(0, false, 0, 48, true, &pg, &pgs) == 0);
         /* Journal overlay: a journal finish restores Read only when
          * the marker state says unread (marker mirrored away). It
          * must never override a demotion to in-progress -- a grown,
@@ -389,8 +400,10 @@ int main(void)
         assert(picco_journal_overlay_state(2, true) == 2);
         assert(picco_journal_overlay_state(2, false) == 2);
         /* End to end: grown chapter demotes to 1, overlay keeps 1. */
-        int grown = picco_manga_state_decide(44, true, 43, 50, &pg, &pgs);
+        int grown = picco_manga_state_decide(44, true, 43, 50, false, &pg, &pgs);
         assert(grown == 1 && picco_journal_overlay_state(grown, true) == 1);
+        int swapped = picco_manga_state_decide(44, true, 43, 44, true, &pg, &pgs);
+        assert(swapped == 1 && picco_journal_overlay_state(swapped, true) == 1);
         /* Book marker: replaced/grown after finishing demotes out
          * of the Read deletion queue; untouched stays finished;
          * unknown mtimes fail closed; no marker is unread. */

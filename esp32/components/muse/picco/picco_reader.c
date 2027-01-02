@@ -1050,8 +1050,16 @@ static int manga_load_pos(void)
  * duplicates counted once (manga_dedupe_same_stem) -- or the
  * progress denominator lies (p. 50/44). Bounded scan. */
 #define MANGA_COUNT_SEEN_CAP 2048
+/* any_newer (optional): set when a page or nested-archive file is
+ * newer than newer_than (the .mread marker) -- the edition was
+ * replaced after finishing even if the count still matches. The
+ * walk already stats every file, so this costs nothing extra; it
+ * only runs when the folder-mtime gate already triggered a count,
+ * so an untouched finished chapter still skips the scan. */
 static void manga_chapter_pages_rec(const char *path, int depth, int *n,
-                                    char *seen, int *n_seen)
+                                    char *seen, int *n_seen,
+                                    time_t newer_than, bool *any_newer,
+                                    bool loose_root)
 {
     DIR *d = opendir(path);
     if (!d) return;
@@ -1070,9 +1078,15 @@ static void manga_chapter_pages_rec(const char *path, int depth, int *n,
              * deep are shown, so they must count here too or a
              * chapter that gained them reads as unchanged. */
             if (depth < 5)
-                manga_chapter_pages_rec(child, depth + 1, n, seen, n_seen);
+                manga_chapter_pages_rec(child, depth + 1, n, seen, n_seen,
+                                        newer_than, any_newer, false);
             continue;
         }
+        if (any_newer && st.st_mtime > newer_than &&
+            (picco_manga_page_ext(ent->d_name) ||
+             picco_manga_archive_unseen(ent->d_name,
+                                        loose_root && depth == 5)))
+            *any_newer = true;
         if (picco_manga_page_ext(ent->d_name)) {
             if (picco_manga_page_count_new(seen, 192, n_seen,
                                            MANGA_COUNT_SEEN_CAP, child))
@@ -1089,7 +1103,8 @@ static bool manga_loose_marker(const char *path)
     size_t n = path ? strlen(path) : 0;
     return n >= 2 && path[n - 2] == '/' && path[n - 1] == '.';
 }
-static int manga_chapter_pages(const char *path)
+static int manga_chapter_pages(const char *path, time_t newer_than,
+                               bool *any_newer)
 {
     int n = 0, n_seen = 0;
     /* Seen set for same-stem dedupe; allocation failure falls back
@@ -1098,8 +1113,9 @@ static int manga_chapter_pages(const char *path)
         (size_t)MANGA_COUNT_SEEN_CAP * 192, MALLOC_CAP_SPIRAM);
     /* Loose unit: direct pages only (depth cap stops recursion),
      * not every chapter under the series folder. */
-    manga_chapter_pages_rec(path, manga_loose_marker(path) ? 5 : 0,
-                            &n, seen, &n_seen);
+    bool loose = manga_loose_marker(path);
+    manga_chapter_pages_rec(path, loose ? 5 : 0, &n, seen, &n_seen,
+                            newer_than, any_newer, loose);
     free(seen);
     return n;
 }
@@ -1155,8 +1171,9 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
     }
     chapter_path = norm;
     char sp[128];
-    state_path_ext(chapter_path, "mread", sp, sizeof(sp));
-    unsigned total = state_read(chapter_path, "mread");
+    unsigned total = 0;
+    int64_t marker_mtime = 0;
+    state_read_present_ex(chapter_path, "mread", &total, &marker_mtime);
     if (total > 100000) total = 0;   /* torn .mread: no chapter is this long */
     state_path_ext(chapter_path, "mpos", sp, sizeof(sp));
     unsigned pos = 0;
@@ -1168,17 +1185,21 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
      * .mread was written skips the scan (mtime gate). */
     int actual = 0;
     bool need_actual = have_pos;
+    /* Unknown marker mtime fails closed like the book guard: a
+     * flapping in-progress label is recoverable, deleting an
+     * unread edition is not. */
+    bool pages_replaced = total > 0 && marker_mtime <= 0;
     if (total > 0) {
-        char rsp[128];
-        state_path_ext(chapter_path, "mread", rsp, sizeof(rsp));
-        struct stat cst, rst;
+        struct stat cst;
         bool have_stat = stat(chapter_path, &cst) == 0 &&
-                         stat(rsp, &rst) == 0;
-        need_actual = !have_stat || cst.st_mtime > rst.st_mtime;
+                         marker_mtime > 0;
+        need_actual = !have_stat ||
+                      cst.st_mtime > (time_t)marker_mtime;
         if (have_stat && !need_actual && S_ISDIR(cst.st_mode))
-            need_actual = chapter_subdir_newer(chapter_path, rst.st_mtime);
+            need_actual = chapter_subdir_newer(chapter_path,
+                                               (time_t)marker_mtime);
         if (have_stat && need_actual && S_ISREG(cst.st_mode) &&
-            cst.st_mtime > rst.st_mtime) {
+            cst.st_mtime > (time_t)marker_mtime) {
             /* A .cbz replaced since finishing may have grown; the
              * saved .mpag total is the OLD count, so trusting it
              * kept a grown chapter in the Read deletion queue.
@@ -1188,7 +1209,13 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
         }
     }
     if (need_actual) {
-        actual = manga_chapter_pages(chapter_path);
+        /* Same-count replacement: the count walk also flags any
+         * page/archive file newer than the .mread marker, so a
+         * re-downloaded edition leaves the Read deletion queue
+         * even when it has exactly as many pages as the old one. */
+        actual = manga_chapter_pages(chapter_path, (time_t)marker_mtime,
+                                     total > 0 && marker_mtime > 0
+                                         ? &pages_replaced : NULL);
         if (actual <= 0) {   /* .cbz: total saved beside the position */
             state_path_ext(chapter_path, "mpag", sp, sizeof(sp));
             unsigned saved = state_read(chapter_path, "mpag");
@@ -1196,7 +1223,7 @@ int picco_manga_read_state(const char *chapter_path, int *page, int *pages)
         }
     }
     int decided = picco_manga_state_decide(total, have_pos, pos, actual,
-                                           page, pages);
+                                           pages_replaced, page, pages);
     if (decided == 2) {
         char mp[224];
         snprintf(mp, sizeof(mp), "%s/.picco-incomplete", chapter_path);

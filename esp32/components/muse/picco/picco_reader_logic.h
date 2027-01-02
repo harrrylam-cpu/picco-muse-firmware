@@ -423,18 +423,24 @@ picco_reader_land_action(size_t offset_before, size_t offset_after)
  * count now (0 = unknown). A chapter that GREW after finishing
  * (pages added by a later sync) is in progress again, not Read --
  * the old code trusted .mread forever and the new pages sat in the
- * deletion queue. Page reported is 1-based. Returns 0 unread,
- * 1 in progress, 2 read. */
+ * deletion queue. pages_replaced is the same-count twin: a page (or
+ * nested archive) file newer than the .mread marker means the
+ * edition was replaced after finishing, so the count matching
+ * proves nothing -- demote like the .cbz/book mtime guards, or
+ * Delete-all-read deletes the unread edition. Page reported is
+ * 1-based. Returns 0 unread, 1 in progress, 2 read. */
 static inline int picco_manga_state_decide(unsigned mread_total,
                                            bool mpos_present,
                                            unsigned mpos,
                                            int actual_pages,
+                                           bool pages_replaced,
                                            int *page, int *pages)
 {
     if (page) *page = 0;
     if (pages) *pages = 0;
     if (actual_pages < 0) actual_pages = 0;
-    if (mread_total > 0 && actual_pages <= (int)mread_total) {
+    if (mread_total > 0 && !pages_replaced &&
+        actual_pages <= (int)mread_total) {
         if (page) *page = (int)mread_total;
         if (pages) *pages = (int)mread_total;
         return 2;
